@@ -1,7 +1,7 @@
 # ost — OST's bench and the series of patches we propose to it
 
 **Date** : 2026-10-27
-**Dernière révision** : 2026-11-29
+**Dernière révision** : 2026-12-02
 **Statut** : actif — le banc d'OST et la série de patchs ; chaque patch de la série s'y prouve et s'y juge, avant et après
 **Référencé par** : `CLAUDE.md`, `5_App/README.md`, `.gitea/workflows/ci.yml` (job `ost-bench`), `5_App/ost/bench.sh`
 
@@ -67,7 +67,8 @@ here too, in lots, with its index and its mechanical proof, which the job plays 
 1. **the source**: OST at the commit of `upstream.txt`, taken from the workshop's git copy of OST
    ([below](#the-source-and-nothing-of-ost-copied)), the copy and the commit's archive checked
    against the SHA-256 written there; before it, the check of the parts the job plays
-   (`tests/parts_test.py`, [below](#the-job-its-values-at-delivery)), every part but the stacker, and
+   (`tests/parts_test.py`, [below](#the-job-its-values-at-delivery)), every part but the stacker, the
+   report of a failed run (`tests/report_test.py`, [below](#what-it-does)), and
    the part `masters` on a scripted log (`tests/masters_test.py`, [below](#the-masters-in-their-workers));
 2. **the series**: [proved](#the-series-of-patches), its proof's self-test first, then applied by
    `git am` in the order of its index, `upstream-patches/index.txt`; then the envelope between
@@ -105,6 +106,17 @@ here too, in lots, with its index and its mechanical proof, which the job plays 
    its FIFO with the gap after each of its ends of file held open (`fifo`) —, compared with `expectations.json` (`ost_bench.py`). The
    [measures](#the-measures), numbers that compare with nothing, are played on demand only, and so
    is [the stacker](#the-stacker-in-its-worker), frozen (#573): the job no longer plays it.
+
+The end of the log says why a run failed, for it is read from its end (the tools that read a CI log keep its last
+150 lines). After everything observed, as JSON (also in `<work>/observed.json`, `<work>` the `runs` of the bench's
+directory), `ost_bench.py` gives, when a part failed, each failed part and, for each of its failures, the process it
+came under — the last the bench started before it in that part —: its state, noted before the bench's teardown kills
+it (`alive`, `exit <code>`, `signal <n>`, read where the bench reaped it: as a subreaper it reaps every child, and a
+Popen whose child it reaped says 0), ostserver running or not when that process is another (the unit's line of
+`notify`, `strace`), and the end of its `ostserver-<label>.out` and `.log` (the log's own lines, indiserver's
+counted), or a line that says the part started none; then the failures, « FAILED, against expectations.json ». The
+report holds in 90 lines; `bench.sh` prints it again last, after its table of the steps and the conformance's
+(`<work>/failures.txt`). `tests/report_test.py`, before the build, plays it on stubs that fail.
 
 Run it as the job does, in the job's image (the `container:` of `ost-bench` in
 `.gitea/workflows/ci.yml`; it installs system packages: never on a workstation), from the
@@ -2300,7 +2312,11 @@ socket systemd gives ostserver's unit for its notifications (`notify`).
   - `notify.start`: a client that connects from the moment the port opens is answered after its handshake waited at
     least `held_s` (25 s: the start really held), `READY=1` comes once, and not before that answer, within
     `ready_margin_s` (5 s: both come at the loop's first turns; `READY=1` sent at the `listen()` would come some
-    30 s before it);
+    30 s before it). Beside it, not judged, `notify.launch` tells a death from a slowness: the unit's line at the
+    check (`alive`, `exit <code>`, `signal <n>`: xargs's status, 123 to 125 when ostserver ended badly, xargs saying
+    how in `ostserver-notify.out`), ostserver running or not, and from the launch the port open (`port_open_s`, its
+    first connection accepted), the handshake answered (`answered_s`) and `READY=1` (`ready_s`), each absent when it
+    did not come; a start that fails says them in its line;
   - `notify.beats`: the period ostserver logs, 750 ms (a quarter of `WATCHDOG_USEC`); between the beats, never less
     than 0.9 of it (the timer, never faster) and never `WATCHDOG_USEC` or more (systemd's deadline), but one gap, while
     the hook holds the loop, of the hold less a period at least, and beyond the deadline; three beats or more after it;
@@ -3272,7 +3288,7 @@ With the count judged, the series without L17.8 is red on it whether or not a fa
 | `conformance.py` | the conformance suite of a worker: ostserver's part played against one worker per module, each judged on the envelope's page (standard library only) |
 | `ost_bench.py` | the bench: the database, the nominal run, the drops, the images, the INDI clients, the configuration saved, the navigator's failed capture, allsky, the logs of fixed names, the stacker, the masters and their delays, the relay of the modules' events, the envelope between ostserver and its workers, the probe of a module library, a key missed and a state not declared, the images of a shared camera pose by pose, the planner slave on its defaults, the libraries of each module's worker, OST's tools out of its core, the stars of the extraction, the preview on demand, the worker's host, the position, indiserver under systemd (the orphan's end, the absence, the unit driven, the package, its FIFO), the navigator's goto after a position at rest, the report; the measures M1 to M8 on demand, and what was observed in `<work>/observed.json` too |
 | `expectations.json` | what each part of the bench must give: OST's behaviour with the series |
-| `tests/` | the tests of `source.sh` (`source_test.sh`), the tests beside the run (`phd2guidelog_test.cpp`, `element_race_test.cpp`, `preview_decode_test.cpp`, `solver_parameters_test.cpp`), the comparison of the stars the part `stars` runs (`stars_compare.cpp`), the two module libraries a probe cannot describe that the part `probe` installs (`probe_library.cpp`), the three modules of an author's mistakes that the part `missing` installs (`missing_module.cpp`), the library the part `fifo` preloads into indiserver to hold the gap of its FIFO open (`fifo_reopen_delay.c`), the relay the part `gotoend` puts between indiserver and the telescope's driver (`stale_position.py`), `run.sh`, which builds them against OST and plays the tests, `parts_test.py`, the check of the parts the job plays (every part but the stacker, frozen), and `masters_test.py`, the part `masters` played on a scripted log whose lines come only as the part waits (each line it judges awaited, [the masters](#the-masters-in-their-workers)), which `bench.sh` plays before the source, and `front_proof.sh` and `front_proof.py`, the lot L15's proof in a real browser, and `sky_proof.sh`, `sky_proof.py` and `sky_reds.sh`, the lot L14's, each played by a trial, never by `bench.sh`; `envelope_doc.py`, the check of the envelope's documentation (the lot L5), and `module_contract_doc.py`, the check of the contract of a module (L5.12; its floor of members read, and the core's libraries and the tools' named, L11.10), which `bench.sh` plays after the series; `conformance_worker.py`, a worker written from the envelope's page, right or wrong one point at a time, and `conformance_test.py`, the conformance suite against it, which `bench.sh` plays after them |
+| `tests/` | the tests of `source.sh` (`source_test.sh`), the tests beside the run (`phd2guidelog_test.cpp`, `element_race_test.cpp`, `preview_decode_test.cpp`, `solver_parameters_test.cpp`), the comparison of the stars the part `stars` runs (`stars_compare.cpp`), the two module libraries a probe cannot describe that the part `probe` installs (`probe_library.cpp`), the three modules of an author's mistakes that the part `missing` installs (`missing_module.cpp`), the library the part `fifo` preloads into indiserver to hold the gap of its FIFO open (`fifo_reopen_delay.c`), the relay the part `gotoend` puts between indiserver and the telescope's driver (`stale_position.py`), `run.sh`, which builds them against OST and plays the tests, `parts_test.py`, the check of the parts the job plays (every part but the stacker, frozen), `report_test.py`, the report of a failed run (its end: each failure's process, its state, the end of its output, then the failures), and `masters_test.py`, the part `masters` played on a scripted log whose lines come only as the part waits (each line it judges awaited, [the masters](#the-masters-in-their-workers)), which `bench.sh` plays before the source, and `front_proof.sh` and `front_proof.py`, the lot L15's proof in a real browser, and `sky_proof.sh`, `sky_proof.py` and `sky_reds.sh`, the lot L14's, each played by a trial, never by `bench.sh`; `envelope_doc.py`, the check of the envelope's documentation (the lot L5), and `module_contract_doc.py`, the check of the contract of a module (L5.12; its floor of members read, and the core's libraries and the tools' named, L11.10), which `bench.sh` plays after the series; `conformance_worker.py`, a worker written from the envelope's page, right or wrong one point at a time, and `conformance_test.py`, the conformance suite against it, which `bench.sh` plays after them |
 | `bench.sh` | the job: the source, the series proved and applied, the envelope's documentation checked, the conformance suite's self-test, the build, the tests beside the run, the conformance of the workers, then the bench |
 | `issue-257/` | outside the series: two patches for OST's branch #257, on its base `d01f60e2` as it is (the module libraries' descriptions kept in OST's database, `MR`), and their proof, played by hand in OST's image (`prove.sh`); its own README |
 | `issue-258/` | outside the series: three patches for OST's issue #258, on the head of its `main` `05aa1ef0` as it is (OpenCV linked module by module), and their proof, played by hand in OST's image (`prove.sh`); its own README |

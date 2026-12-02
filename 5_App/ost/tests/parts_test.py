@@ -40,6 +40,7 @@ def played(ost_bench, parts):
     nominal = {"processes": 0, "indi_connections": 0, "device_lists": 0, "libraries": 0, "indiserver_inherited": 0}
     bench.work = tempfile.mkdtemp(prefix="parts-test-")
     bench.observed, bench.failures = {}, []
+    bench.part, bench.launches, bench.failed_parts = None, [], []
     bench.expect = {"nominal": nominal, "drops": {"ostserver": {}}}
     bench.seed = bench.teardown = lambda: None
     bench.show_log = lambda label: None

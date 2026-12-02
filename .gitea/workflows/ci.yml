@@ -4,11 +4,14 @@ name: CI
 # répertoire `scripts/ci/` : l'instrument que les steps appellent par leur `shell:`
 # (`scripts/ci/mesure.sh`), le socle et les recettes des chaînes d'outils (`scripts/ci/socle.sh`,
 # `scripts/ci/recettes/rust.sh`, `apt.sh`, `sysroot.sh`, et `node.sh`, qu'aucun step n'appelle : plus
-# bas, pourquoi), et leur mode d'emploi, `scripts/ci/README.md`, qui dit chaîne par chaîne ce qu'un
-# job colle ici et ce que le projet déclare. Le socle, les recettes et
-# l'instrument se gardent TELS QUE LE GABARIT LES DONNE (lcars-fleet les porte pour tous ses
-# projets) : ce qui leur manque se demande à lcars-fleet, rien ne s'y corrige ici. Rien ne dépend de
-# ci-banc, le banc où les recettes ont été mesurées : aucun `uses:`, aucune URL, aucun sous-module.
+# bas, pourquoi), l'amorce des images sans node (`scripts/ci/amorce.sh`, dont le texte est le `run:`
+# du step « Amorce » de `corpus` : plus bas), et leur mode d'emploi, `scripts/ci/README.md`, qui dit
+# chaîne par chaîne ce qu'un job colle ici et ce que le projet déclare. Le tout est celui de
+# lcars-fleet à c561110a9, sauf l'amorce et la section 4.12 du mode d'emploi, à bd883184b. Le socle,
+# les recettes, l'amorce et l'instrument se gardent TELS QUE LE GABARIT LES DONNE (lcars-fleet les
+# porte pour tous ses projets) : ce qui leur manque se demande à lcars-fleet, rien ne s'y corrige
+# ici. Rien ne dépend de ci-banc, le banc où les recettes ont été mesurées : aucun `uses:`, aucune
+# URL, aucun sous-module.
 #
 # CYCLOPS A SIX JOBS, LE GABARIT UN. Chacun des six jobs `ost-bench`, `test`, `stardb`, `corpus`,
 # `pi-camera` et `shc` est le job du gabarit : les mêmes steps, dans le même ordre (« Mesure —
@@ -35,10 +38,12 @@ name: CI
 # les images du corpus, le bundle INDI du banc d'OST hors de son image. Un job ne joue ni rustup,
 # ni `apt-get install`, ni `curl` d'un fichier épinglé, quand ses chaînes ont posé ses outils : ses
 # scripts prennent ce qu'elles ont posé, et refusent, rouges, de le chercher ailleurs dans un job.
+# Le seul `apt-get install` des six jobs est celui de l'amorce de `corpus`, avant le checkout, qui
+# pose dans l'image des paquets lus du cache (plus bas).
 # Pas d'action de setup, pas d'`actions/cache` : le step « Garde des actions » (job `test`) rougit
 # le job quand un workflow du dépôt en porte une.
 #
-# ⚠ CE QU'AUCUNE RECETTE NE POSE ENCORE, ET QUI SE PAIE À CHAQUE RUN. `debian:trixie` (`corpus`)
+# ⚠ L'AMORCE : LES OUTILS DE BASE D'UNE IMAGE SANS NODE, DEPUIS LE CACHE. `debian:trixie` (`corpus`)
 # n'a ni node, que `actions/checkout` exige, ni git, sans lequel le checkout n'a pas de `.git` (la
 # portée), ni curl, ni xz, ni python3, que les recettes appellent à leur préparation. Le step du
 # gabarit qui pose le node des actions depuis le cache (en tête de `scripts/ci/recettes/node.sh`) le
@@ -46,11 +51,13 @@ name: CI
 # de cette image (gcc, libc6-dev) ne passe pas par la recette apt : son jeu porte la libc et le
 # chargeur de l'image, à une version plus récente, et la recette refuse de le publier (« le jeu
 # porterait la libc ou le chargeur dynamique de l'image », `apt.sh`, run d'essai 6750). Le step
-# « Amorce » de `corpus` les installe donc comme avant, par `apt-get`, avant tout autre step : c'est
-# le seul `apt-get` qui reste dans les six jobs, et lcars-fleet le portera au gabarit. Il précède
-# « Mesure — début » : ce qu'il reçoit est dans `recus_avant_steps_octets` de la ligne `job`. `shc`,
-# qui avait la sienne sur `ubuntu:26.04`, est passé à l'image du gabarit à #652 : elle porte node,
-# git, les outils des recettes et les compilateurs.
+# « Amorce » de `corpus`, l'amorce du gabarit (`scripts/ci/amorce.sh`, `scripts/ci/README.md`
+# section 4.12), les installe dans l'image par apt, depuis une entrée immuable du cache de la CI,
+# résolue et vérifiée au froid : à chaud, elle ne lit ni index ni paquet sur le réseau. Il suit
+# « Mesure — début », et imprime lui-même sa ligne `step=amorce` (l'instrument n'est pas encore
+# là). Ce qu'il installe, et pourquoi le compilateur y est, est dans le commentaire du step. `shc`,
+# qui avait son `apt-get` sur `ubuntu:26.04`, est passé à l'image du gabarit à #652 : elle porte
+# node, git, les outils des recettes et les compilateurs.
 #
 # ⚠ LES DEUX SAUTS : LE CHEMIN COURT DE LA DOCUMENTATION, ET LE RUN QUOTIDIEN QUI NE REJOUE PAS UN
 # COMMIT DÉJÀ VERT. Deux steps de chaque job, juste après son checkout, posent les deux sorties que
@@ -142,8 +149,8 @@ name: CI
 #     `documentation-seule`, `rust`, `rust-deps`, `suite`, `ci-scope-tests`, `zurp-o-matic`, `job` ;
 #     `stardb` : `checkout`, `portee-du-diff`, `deja-vert`, `documentation-seule`, `rust`,
 #     `rust-deps`, `stardb`, `job` ;
-#     `corpus` : `checkout`, `portee-du-diff`, `deja-vert`, `documentation-seule`, `rust`,
-#     `rust-deps`, `apt`, `corpus`, `job` ;
+#     `corpus` : `amorce`, `checkout`, `portee-du-diff`, `deja-vert`, `documentation-seule`,
+#     `rust`, `rust-deps`, `apt`, `corpus`, `job` ;
 #     `pi-camera` : `checkout`, `portee-du-diff`, `deja-vert`, `documentation-seule`, `rust`,
 #     `rust-deps`, `apt`, `sysroot`, `pi-camera`, `upload-artifact`, `job` ;
 #     `shc` : `checkout`, `portee-du-diff`, `deja-vert`, `documentation-seule`, `rust`, `rust-deps`,
@@ -165,7 +172,8 @@ name: CI
 #   · LA PHASE POST des actions tourne après le dernier step : elle n'est dans aucune ligne.
 #   · La ligne `job` : `ecrits_octets` est la somme des `run` ; `recus_octets`, `envoyes_octets` sont
 #     les compteurs du réseau du job depuis sa création, à « Mesure — job » (checkout compris), dont
-#     `recus_avant_steps_octets` avant « Mesure — début » (l'« Amorce » des images sans node) ;
+#     `recus_avant_steps_octets` avant « Mesure — début » (l'amorce de `corpus` le suit : ce
+#     qu'elle reçoit est dans sa ligne `step=amorce`) ;
 #     `duree_ms` va de « Mesure — début » à « Mesure — job » ; `attente_ms` et `mise_en_place_ms`
 #     viennent de l'API des jobs de la forge (curl et python3 : `non-mesurable`, avec leur `raison=`,
 #     dans une image qui ne les a pas) ; `instrument_*_octets`, ce que l'instrument a écrit, reçu et
@@ -606,27 +614,15 @@ jobs:
   # sont listés. Le rapport (écarts, étoiles appariées, temps, échecs connus) est dans le journal ; le
   # temps de chaque image y est une information, aucun verdict n'en dépend. Image `debian:trixie` :
   # astrometry.net et ses index Tycho-2 sont dans sa section `main`. Elle n'a ni node ni git, que
-  # `actions/checkout` exige : « Amorce » les installe, avec l'éditeur de liens (en tête, pourquoi).
-  # 45 minutes : le froid
-  # prépare la toolchain, les crates et le jeu apt (astrometry.net et ses index), puis télécharge
-  # le catalogue et les images ; à chaud le job tient en quelques minutes.
+  # `actions/checkout` exige : « Amorce », l'amorce du gabarit, les installe dans l'image depuis le
+  # cache de la CI, avec l'éditeur de liens (en tête, pourquoi). 45 minutes : le froid prépare
+  # l'entrée de l'amorce, la toolchain, les crates et le jeu apt (astrometry.net et ses index), puis
+  # télécharge le catalogue et les images ; à chaud le job tient en quelques minutes.
   corpus:
     runs-on: shell
     container: debian:trixie
     timeout-minutes: 45
     steps:
-      # >>> projet : avant le checkout
-      # Ce qu'aucune recette ne pose encore dans une image sans node (en tête) : le node des actions et
-      # git pour le checkout, curl, xz et python3 pour la préparation des recettes, et gcc et
-      # libc6-dev, l'éditeur de liens de Rust, que la recette apt refuse de publier (leur jeu porte la
-      # libc de l'image, plus récente : `4_Firmware/corpus/paquets-ci`). Avant « Mesure — début » : ce
-      # qu'il reçoit est dans `recus_avant_steps_octets` de la ligne `job`.
-      - name: Amorce — node, git, les outils des recettes et l'éditeur de liens (apt-get, l'image n'en a pas)
-        shell: bash
-        run: |
-          apt-get update -qq
-          apt-get install -y -qq --no-install-recommends nodejs git ca-certificates curl xz-utils python3 gcc libc6-dev >/dev/null
-      # <<< projet : avant le checkout
       - name: Mesure — début
         shell: bash
         run: |
@@ -634,6 +630,229 @@ jobs:
           { d=/dev/shm/banc-mesure; t="${EPOCHREALTIME//[.,]/}"; mkdir -p "$d" &&
             read -r rx tx < <(awk 'NR>2 { sub(/^ +/, ""); split($0, a, /[: ]+/); if (a[1] != "lo") { r += a[2]; s += a[10] } } END { print r+0, s+0 }' /proc/net/dev) &&
             echo "$t $rx $tx" >"$d/debut" && echo "$t $rx $tx" >"$d/point"; } || echo "Mesure — début : premier point non posé."
+      # >>> projet : avant le checkout
+      # L'amorce du gabarit (`scripts/ci/README.md`, section 4.12) : les outils de base que l'image
+      # n'a pas (en tête) — node pour `actions/checkout`, git pour sa copie et la portée, curl, xz et
+      # python3 pour la préparation des recettes, et gcc et libc6-dev, l'éditeur de liens de Rust,
+      # que la recette apt refuse de publier (leur jeu porte la libc de l'image, plus récente :
+      # `4_Firmware/corpus/paquets-ci`). Installés par apt dans l'image, depuis une entrée immuable
+      # du cache de la CI résolue et vérifiée au froid : à chaud, ni index ni paquet téléchargé. Le
+      # texte du `run:` est celui de `scripts/ci/amorce.sh` entre ses marques, copié tel quel et
+      # recopié de même quand le gabarit le change ; il ne porte aucune expression d'Actions, que le
+      # moteur interpolerait dans tout le `run:`. Après « Mesure — début » : elle imprime sa ligne
+      # `step=amorce`, la range pour le bilan et pose le point d'où « Mesure — checkout » compte.
+      # Aucun `if:` : le checkout en a besoin dans tous les cas.
+      - name: Amorce
+        shell: bash
+        env:
+          # Les paquets, séparés par des blancs : <nom>[:<architecture>][=<version>].
+          AMORCE_PAQUETS: "nodejs git ca-certificates curl xz-utils python3 gcc libc6-dev"
+          # N'agit que sur la clé : la changer, c'est résoudre de nouveau sur les index du jour.
+          AMORCE_REVISION: "1"
+        run: |
+          set -euo pipefail
+          # L'amorce du gabarit de CI de la fleet : sa méthode, en tête de scripts/ci/amorce.sh dans le dépôt.
+          FORMAT=1
+          R="${AMORCE_RACINE:-}"
+          m="${BANC_MESURE_DIR:-/dev/shm/banc-mesure}"
+          prepa="" etat=""
+
+          # `t rx tx w c` : l'instant (µs), les octets reçus et envoyés du job (hors `lo`), écrits et annulés
+          # de ce bash (ses enfants terminés compris).
+          compteurs() {
+            local rx tx w=0 c=0 k v
+            read -r rx tx < <(awk 'NR>2 { sub(/^ +/, ""); split($0, a, /[: ]+/); if (a[1] != "lo") { r += a[2]; s += a[10] } } END { print r+0, s+0 }' /proc/net/dev)
+            { while read -r k v; do
+              case "$k" in write_bytes:) w="$v" ;; cancelled_write_bytes:) c="$v" ;; esac
+            done; } 2>/dev/null <"/proc/$$/io" || true
+            echo "${EPOCHREALTIME//[.,]/} $rx $tx $w $c"
+          }
+          read -r t0 rx0 tx0 w0 c0 < <(compteurs)
+
+          fin() {
+            local rc=$? t1 rx1 tx1 w1 c1 l
+            [ -z "$prepa" ] || rm -rf "$prepa"
+            [ -z "$etat" ] || rm -rf "$etat"
+            read -r t1 rx1 tx1 w1 c1 < <(compteurs)
+            l="BANC-MESURE v1 step=amorce type=run ecrits_octets=$((w1 - w0)) annules_octets=$((c1 - c0)) recus_octets=$((rx1 - rx0)) envoyes_octets=$((tx1 - tx0)) duree_ms=$(((t1 - t0) / 1000)) code_sortie=$rc"
+            echo "$l"
+            if [ -d "$m" ]; then
+              { echo "$l" >>"$m/lignes" && echo "$((w1 - w0))" >>"$m/ecrits" && echo "$t1 $rx1 $tx1" >"$m/point"; } 2>/dev/null || true
+            fi
+            exit "$rc"
+          }
+          trap fin EXIT
+
+          refus() {
+            echo "amorce : $*"
+            exit 1
+          }
+
+          decl=()
+          read -r -d '' -a decl <<<"${AMORCE_PAQUETS:-}" || true
+          [ "${#decl[@]}" -gt 0 ] || refus "AMORCE_PAQUETS ne déclare aucun paquet."
+          for p in "${decl[@]}"; do
+            [[ "$p" =~ ^[a-z0-9][a-z0-9+.-]*(:[a-z0-9]+)?(=[A-Za-z0-9.+:~-]+)?$ ]] ||
+              refus "« $p » n'est pas un paquet, <nom>[:<architecture>][=<version>]."
+          done
+          [ -r "$R/etc/os-release" ] && [ -r "$R/var/lib/dpkg/status" ] ||
+            refus "pas de $R/etc/os-release ou de $R/var/lib/dpkg/status lisible : ce n'est pas une image Debian ou Ubuntu."
+          arch=$(dpkg --print-architecture)
+          export DEBIAN_FRONTEND=noninteractive
+
+          # Les paquets installés dans l'image, `<nom>:<architecture> <version>`, triés.
+          paquets_image() {
+            awk '
+              function fin() { if (s ~ / installed$/ && p != "") print p ":" a, v; p = a = v = s = "" }
+              /^Package:/ { p = $2 }
+              /^Architecture:/ { a = $2 }
+              /^Version:/ { v = $2 }
+              /^Status:/ { s = $0 }
+              /^$/ { fin() }
+              END { fin() }' "$R/var/lib/dpkg/status" | LC_ALL=C sort
+          }
+
+          cle=$({
+            echo "amorce format $FORMAT"
+            echo "$arch"
+            grep -E '^(ID|VERSION_ID|VERSION_CODENAME)=' "$R/etc/os-release" || true
+            for f in "$R"/etc/apt/sources.list "$R"/etc/apt/sources.list.d/* "$R"/etc/apt/preferences "$R"/etc/apt/preferences.d/*; do
+              [ -f "$f" ] || continue
+              echo "== ${f#"$R"}"
+              cat "$f"
+            done
+            echo "== paquets de l'image"
+            paquets_image
+            echo "== AMORCE_PAQUETS"
+            printf '%s\n' "${decl[@]}" | LC_ALL=C sort -u
+            echo "== AMORCE_REVISION ${AMORCE_REVISION:-}"
+          } | sha256sum | cut -c1-16)
+
+          r="${LCARS_CI_CACHE_DIR:-}"
+          if [ -n "$r" ] && [ -d "$r" ] && [ -w "$r" ] && [[ "${GITHUB_REPOSITORY:-}" == */* ]]; then
+            parent="$r/$GITHUB_REPOSITORY/amorce"
+          else
+            parent="${RUNNER_TEMP:-/tmp}/outils-sans-cache/amorce"
+            echo "amorce : LCARS_CI_CACHE_DIR inutilisable : les paquets sont pris sans cache, et seront retéléchargés au prochain job."
+          fi
+          e="$parent/$cle"
+          echo "amorce : ${decl[*]} (révision « ${AMORCE_REVISION:-} »), image $(grep -E '^PRETTY_NAME=' "$R/etc/os-release" | cut -d= -f2- | tr -d '"') ($arch, $(paquets_image | wc -l) paquets installés) : clé $cle"
+
+          somme() {
+            (
+              cd "$1" || exit 1
+              {
+                find . -path ./.contenu -prune -o -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum
+                find . -type l -printf '%p -> %l\n' | LC_ALL=C sort
+              } | sha256sum | cut -d' ' -f1
+            )
+          }
+          valide() {
+            [ -f "$e/.paquets" ] && [ -f "$e/.contenu" ] && [ -d "$e/debs" ] && [ "$(cat "$e/.contenu")" = "$(somme "$e")" ]
+          }
+
+          etat=$(mktemp -d "${RUNNER_TEMP:-/tmp}/amorce-etat.XXXXXX")
+
+          # `apt-get -q` dans l'état privé de la résolution, borné et rejoué jusqu'à trois fois : une
+          # récupération bloquée au milieu des index est coupée et reprise (la règle de `recettes/apt.sh`).
+          o=()
+          apt_borne() {
+            local n
+            for n in 1 2 3; do
+              timeout --kill-after=10 "${AMORCE_BORNE:-300}" apt-get -q "${o[@]}" "$@" && return 0
+              echo "amorce : apt-get $1, essai $n : en échec ou coupé après ${AMORCE_BORNE:-300} s."
+            done
+            refus "apt-get $1 n'a pas abouti en trois essais : rien n'est publié."
+          }
+
+          # Prépare dans `$1` (un répertoire vide) l'entrée : la résolution d'apt sur les index du jour, chaque
+          # `.deb` vérifié contre la somme SHA256 de l'index signé.
+          preparer() {
+            local d="$1" a="$etat/froid/archives" f n v ar s restes
+            mkdir -p "$etat/froid/lists/partial" "$a/partial" "$etat/froid/cache" "$d/debs"
+            o=(-o "Dir::State::Lists=$etat/froid/lists" -o "Dir::Cache=$etat/froid/cache" -o "Dir::Cache::archives=$a"
+              -o "APT::Sandbox::User=root" -o "APT::Install-Recommends=false" -o "APT::Install-Suggests=false")
+            echo "amorce : résolution dans un état apt privé ($etat/froid), sources de l'image."
+            apt_borne update --error-on=any
+            # Les `.deb` de la résolution, par leur nom dans le cache d'archives.
+            apt-get -qq "${o[@]}" -y --print-uris install "${decl[@]}" | awk '{ print $2 }' >"$etat/attendus"
+            apt_borne install -y --download-only "${decl[@]}"
+            : >"$etat/vus"
+            while read -r f; do
+              [ -f "$a/$f" ] || refus "$f, dans la résolution, n'a pas été téléchargé : rien n'est publié."
+              read -r n v ar < <(dpkg-deb --show --showformat='${Package} ${Version} ${Architecture}\n' "$a/$f")
+              s=$(sha256sum "$a/$f" | cut -d' ' -f1)
+              echo "$n $v $ar $f SHA256:$s" >>"$etat/vus"
+              mv "$a/$f" "$d/debs/$f"
+            done <"$etat/attendus"
+            restes=$(find "$a" -maxdepth 1 -name '*.deb' -printf '%f ')
+            [ -z "$restes" ] || refus "téléchargés hors de la résolution : $restes: rien n'est publié."
+            # La somme que l'index signé donne de chaque version téléchargée, lue en un appel d'apt-cache.
+            if [ -s "$etat/vus" ]; then
+              awk '{ print $1 "=" $2 }' "$etat/vus" | xargs apt-cache "${o[@]}" show |
+                awk '/^Package:/ { p = $2 } /^Version:/ { v = $2 } /^Architecture:/ { a = $2 } /^SHA256:/ { print p, v, a, $2 }' >"$etat/index"
+            fi
+            while read -r n v ar f s; do
+              grep -qxF "$n $v $ar ${s#SHA256:}" "$etat/index" ||
+                refus "$f ne porte pas la somme SHA256 que donne l'index signé de $n $v : rien n'est publié."
+            done <"$etat/vus"
+            LC_ALL=C sort "$etat/vus" >"$d/.paquets"
+            somme "$d" >"$d/.contenu"
+            echo "amorce : l'entrée fait $(du -sb "$d" | cut -f1) octets, $(wc -l <"$d/.paquets") paquet(s)."
+          }
+
+          if valide; then
+            echo "amorce : paquets en cache, rien de téléchargé : $e"
+            echo "amorce : à chaud : aucun index apt lu ni téléchargé, aucun paquet téléchargé."
+          else
+            [ ! -e "$e" ] || refus "$e existe mais n'est pas une entrée valide (incomplète, ou modifiée depuis sa publication) : je n'y touche pas. Réglage du cache : l'effacer."
+            echo "amorce : absent du cache : résolution, téléchargement, puis publication dans $e"
+            mkdir -p "$parent"
+            prepa=$(mktemp -d "$parent/.prepa.XXXXXX")
+            preparer "$prepa"
+            chmod 755 "$prepa"
+            if mv -T "$prepa" "$e" 2>/dev/null; then
+              prepa=""
+            elif valide; then
+              echo "amorce : un autre job a publié l'entrée entre-temps : la sienne est lue, la mienne jetée."
+              rm -rf "$prepa"
+              prepa=""
+            else
+              refus "publication de $e impossible."
+            fi
+          fi
+
+          # La pose, la même à froid et à chaud : les `.deb` de l'entrée, sans source ni index.
+          avant=$(paquets_image)
+          debs=()
+          while read -r _ _ _ f _; do debs+=("$e/debs/$f"); done <"$e/.paquets"
+          if [ "${#debs[@]}" -eq 0 ]; then
+            echo "amorce : l'image porte déjà tous les paquets déclarés : rien à poser."
+          else
+            mkdir -p "$etat/pose/lists/partial" "$etat/pose/archives/partial" "$etat/pose/cache" "$etat/pose/sources.list.d"
+            : >"$etat/pose/sources.list"
+            apt-get -qq -y -o "Dir::State::Lists=$etat/pose/lists" -o "Dir::Cache=$etat/pose/cache" \
+              -o "Dir::Cache::archives=$etat/pose/archives" -o "Dir::Etc::SourceList=$etat/pose/sources.list" \
+              -o "Dir::Etc::SourceParts=$etat/pose/sources.list.d" -o "APT::Sandbox::User=root" \
+              -o "APT::Install-Recommends=false" -o "APT::Install-Suggests=false" \
+              -o "Acquire::http::Proxy-Auto-Detect=" -o "Acquire::http::Proxy=http://127.0.0.1:9" \
+              -o "Acquire::https::Proxy=http://127.0.0.1:9" install "${debs[@]}"
+          fi
+          apres=$(paquets_image)
+          for p in "${decl[@]}"; do
+            v=""
+            [[ "$p" != *=* ]] || v="${p#*=}"
+            awk -v n="${p%%=*}" -v v="$v" '
+              { split($1, k, ":") }
+              (k[1] == n || $1 == n) && (v == "" || $2 == v) { ok = 1 }
+              END { exit !ok }' <<<"$apres" || refus "$p n'est pas installé après la pose."
+          done
+          echo "amorce : posés, $(wc -l <"$e/.paquets") paquet(s) de l'entrée ; de l'image, mis à jour (ancienne -> nouvelle) :"
+          while read -r n v a _ _; do
+            old=$(awk -v k="$n:$a" '$1 == k { print $2 }' <<<"$avant")
+            [ -z "$old" ] || [ "$old" = "$v" ] || echo "         $n:$a $old -> $v"
+          done <"$e/.paquets"
+      # <<< projet : avant le checkout
       - uses: actions/checkout@v4
         with:
           fetch-depth: 1

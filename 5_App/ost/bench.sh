@@ -11,7 +11,9 @@
 # MODE (default `all`):
 #   source  1. the self-test of the series' proof (series.py selftest: the proof on example
 #              patches, where it must pass and where it must fail), the parts the job plays
-#              (tests/parts_test.py: every part but the stacker, frozen), the part masters awaiting each
+#              (tests/parts_test.py: every part but the stacker, frozen), the report of a failed run (tests/
+#              report_test.py: the process each failure came under, its state and the end of its output, last,
+#              after what was observed), the part masters awaiting each
 #              line it judges (tests/masters_test.py, on a scripted log), and the tests of source.sh
 #              (tests/source_test.sh); 2. OST at the commit of upstream.txt, taken by source.sh from
 #              the git copy of OST the workshop keeps (never from OST's forge), the copy and the
@@ -47,7 +49,9 @@
 #              indiserver's FIFO with the gap after each of its ends of file held open (fifo), the navigator's goto
 #              after the mount's position at rest sent again (gotoend), ostserver started by its unit's line under
 #              systemd's notification protocol, READY=1, its watchdog's beats, an MR off its loop (notify), each checked against
-#              expectations.json, and the report. Not the stacker: frozen (#573), it went red at
+#              expectations.json, and the report: what was observed (JSON, also in observed.json), then, when
+#              a part failed, each failed part with the state of the ostserver its failures came under and the end of
+#              its output, then the failures (failures.txt, printed again at the end of the log). Not the stacker: frozen (#573), it went red at
 #              random on a loaded runner, the code unchanged (runs 5159, 5171, 5196); played on
 #              demand only, OST_BENCH_ONLY=stacker (below).
 #
@@ -123,6 +127,10 @@ OST_MEASURE_TARGETS=(ostblindpec ostdummy ostindipanel ostmeteo ostpolar fronten
 CONFORMANCE_EXTRA="$BUILD/conformance-modules"
 CONFORMANCE_SUMMARY="$WORK/conformance-summary.txt"
 rm -f "$CONFORMANCE_SUMMARY"
+# The report of the bench's failures (ost_bench.py, in its work directory `runs`, written when a part failed): printed
+# again by finish(), last, where the end of the log is read.
+BENCH_FAILURES="$WORK/runs/failures.txt"
+rm -f "$BENCH_FAILURES"
 ENVELOPE_PAGE=documentation/content/dev/dev-worker/_index.en.md
 
 fail() {
@@ -160,6 +168,12 @@ finish() {
         echo "ost-bench: the conformance of the workers (its full report above, the step « the conformance of the workers »):" >&2
         cat "$CONFORMANCE_SUMMARY" >&2
     fi
+    # The bench's failures again, last: each failed part, the state of the ostserver its failures came under and the
+    # end of its output, then the failures (its report above, after what was observed).
+    if [ -f "$BENCH_FAILURES" ]; then
+        echo "ost-bench: the bench's failures (its report above, after what was observed; the step « the bench »):" >&2
+        cat "$BENCH_FAILURES" >&2
+    fi
     [ "$status" -eq 0 ] || echo "ost-bench: FAILED" >&2
     return "$status"
 }
@@ -193,6 +207,10 @@ python3 -I "$BENCH_DIR/series.py" selftest ||
 step "the parts the job plays"
 python3 -I "$BENCH_DIR/tests/parts_test.py" ||
     fail "the job does not play every part of the bench but the stacker, frozen (above: the difference)"
+
+step "the report of a failed part"
+python3 -I "$BENCH_DIR/tests/report_test.py" ||
+    fail "the report of a failed run does not say, last, a failure's process and the end of its output (above: the difference)"
 
 step "the part masters awaits each line it judges"
 python3 -I "$BENCH_DIR/tests/masters_test.py" ||

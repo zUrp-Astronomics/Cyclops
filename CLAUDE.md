@@ -282,15 +282,18 @@ scripts/ci/socle.sh
   pinned toolchain on the PATH and the crates of `Cargo.lock`, read from the runner's cache, so
   that it downloads nothing (`rust-env.sh` takes a pinned toolchain on the PATH as it is when there
   is no rustup). Change that image in `ci.yml` and in the probe together.
-- The CI follows LCARS's template (`scripts/ci/README.md`, at lcars-fleet's c561110a9): each job
-  poses its tools by the template's recipes, kept as received (`scripts/ci/`: `socle.sh`,
-  `mesure.sh`, `recettes/rust.sh`, `recettes/apt.sh`, `recettes/sysroot.sh`, and
-  `recettes/node.sh`, which no step calls), the versions and sums declared in `4_Firmware/sommes-ci`
+- The CI follows LCARS's template (`scripts/ci/README.md`, at lcars-fleet's c561110a9, its
+  section 4.12 at bd883184b): each job poses its tools by the template's recipes, kept as received
+  (`scripts/ci/`: `socle.sh`, `mesure.sh`, `recettes/rust.sh`, `recettes/apt.sh`,
+  `recettes/sysroot.sh`, `recettes/node.sh`, which no step calls, and `amorce.sh`, at bd883184b),
+  the versions and sums declared in `4_Firmware/sommes-ci`
   (with the `rust-std` of the `targets` of `rust-toolchain.toml`, aarch64, which every job's
   toolchain thus carries), in the `paquets-ci` of each apt set and in `4_Firmware/pi/sysroot-ci`,
   the Pi's sysroot; its scripts read the files they pin once per SHA-256 (`ci/pinned.sh`), and
-  install nothing in a CI job (`ci/system-packages.sh`). What no recipe poses yet is in the head of
-  `.gitea/workflows/ci.yml`: the Amorce of the image without node (`corpus`).
+  install nothing in a CI job (`ci/system-packages.sh`). The image without node (`corpus`,
+  `debian:trixie`) gets node, git and its linker from the template's amorce: the step `Amorce`,
+  whose `run:` is the text of `scripts/ci/amorce.sh` between its marks, installs them in the image
+  by apt from an entry of the CI's cache (the head of `.gitea/workflows/ci.yml`).
 - The hand controller is not in the suite either: `check.sh` builds and tests the Rust workspace,
   the bridge included, and the relevance probe does not see it (assumed, #82 and #100). Its build
   and tests run in `CI / shc` only (the images build the hand controller again, without its tests).

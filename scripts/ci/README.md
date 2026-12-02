@@ -1,7 +1,7 @@
 # La CI de ce dépôt : le gabarit, ses recettes, et comment poser sa suite
 
 **Date** : 2026-11-30
-**Dernière révision** : 2026-11-30
+**Dernière révision** : 2026-12-02
 **Statut** : actif — mode d'emploi du gabarit de CI que la fleet a posé dans ce dépôt, chaîne par chaîne
 **Référencé par** : `.gitea/workflows/ci.yml`, `scripts/ci/socle.sh`, `scripts/ci/recettes/`
 
@@ -1505,6 +1505,149 @@ Ce que l'essai a établi, run 7282 de lcars-fleet :
 - **les lignes de « Suite » ci-dessus**, extraites de cette section et jouées telles quelles (job
   `chaud`) : sans `SYSROOT_ARM64`, elles sortent en 75 sans rien construire ; avec, vertes, jusqu'au
   binaire sous qemu-user.
+
+### 4.12 L'amorce : une image sans node ni git
+
+Une Debian ou une Ubuntu nue (`debian:trixie`, `ubuntu:26.04`) n'a ni node, dont
+`actions/checkout` a besoin, ni git, ni curl, ni python3. Un job qui la prend commençait par un
+`apt-get update` et un `apt-get install` de ces outils, rejoués à chaque run : chez cyclops, à
+chaud, 131 946 962 octets reçus avant les steps pour son job `corpus` (`debian:trixie`, gcc et
+libc6-dev compris) et 176 326 902 pour son job `shc` (`ubuntu:26.04`, build-essential compris)
+(run 6812 de cyclops). L'amorce fait la même installation, une vraie installation par apt dans
+l'image du job, mais prend les paquets du cache de la CI : à chaud, elle ne retélécharge ni index
+ni paquet.
+
+Cette section ne vient pas de ci-banc : elle est écrite par lcars-fleet (ses tickets #450 et
+#474), et ses runs sont des runs de lcars-fleet.
+
+**Quand la coller** : l'image du job n'a pas node, ou pas git, et c'est une Debian ou une Ubuntu
+(l'amorce lit son `/etc/os-release` et son `/var/lib/dpkg/status`, et refuse une autre image). Une
+image qui n'a que node en moins (`espressif/idf:v5.3.2`) prend le node des actions (section 4.8).
+
+**Script**, dans le dépôt, à garder tel quel : `scripts/ci/amorce.sh`. Aucun step ne le joue :
+avant le checkout, le dépôt n'est pas là. Le step porte son propre texte, celui d'`amorce.sh` entre
+ses marques `# >>> amorce` et `# <<< amorce`, copié tel quel, sans les marques, sous `run: |`. Il
+ne lit ni le dépôt, ni une recette, ni le socle. Une mise à jour du gabarit qui change ce texte se
+recopie de même.
+
+**Step**, dans la partie `avant le checkout`, après « Mesure — début », sans `if:` (le checkout en
+a besoin dans tous les cas) :
+
+```yaml
+      # L'amorce : les outils de base de l'image, installés par apt depuis le cache de la CI ; le
+      # texte du `run:` est celui de scripts/ci/amorce.sh, entre ses marques.
+      - name: Amorce
+        shell: bash
+        env:
+          # Les paquets, séparés par des blancs : <nom>[:<architecture>][=<version>].
+          AMORCE_PAQUETS: "nodejs git ca-certificates curl xz-utils python3 gcc libc6-dev"
+          # N'agit que sur la clé : la changer, c'est résoudre de nouveau sur les index du jour.
+          AMORCE_REVISION: "1"
+        run: |
+          set -euo pipefail
+          …
+```
+
+Le texte ne porte aucune expression d'Actions (`${{ … }}`) : le moteur les interpolerait dans tout
+le `run:`, commentaires compris.
+
+**Déclare**, dans le step :
+
+- `AMORCE_PAQUETS` : les paquets de son ancien `apt-get install` d'amorce, node compris
+  (`nodejs`), et le compilateur s'il en faut un (`gcc` et `libc6-dev`, ou `build-essential`) ; au
+  besoin la version d'un paquet, `<nom>=<version>`, que l'index doit alors porter. Les paquets
+  recommandés ne sont pas pris, comme sous `--no-install-recommends` ;
+- `AMORCE_REVISION` : une étiquette, lue par la clé seule (ci-dessous, « Rafraîchir »).
+
+Le projet ajoute aussi `amorce` à sa partie `steps mesurés`, avant `checkout`.
+
+**Pose** : les paquets, dans l'image du job, par `apt-get install`. Ils sont sous `/usr` : rien
+sur `$GITHUB_PATH` ni `$GITHUB_ENV`. Les paquets de l'image dont la résolution demande une version
+plus récente sont mis à jour, la libc comprise, et le journal les liste, « ancienne -> nouvelle ».
+C'est ce qui sépare l'amorce de la chaîne apt (section 4.7) : un jeu apt est extrait à côté de
+l'image et ne peut pas porter la libc, l'amorce installe dans l'image. Le conteneur du job est
+jetable : l'installation n'en déborde pas.
+
+**Retire** : le step qui jouait `apt-get update` et `apt-get install` avant le checkout, et le node
+des actions s'il en avait un (node vient de `nodejs`).
+
+**La mesure.** L'amorce précède l'instrument (`scripts/ci/mesure.sh` n'est pas encore là) : elle
+imprime elle-même sa ligne, `BANC-MESURE v1 step=amorce type=run …`, au format de l'instrument, la
+range pour le bilan de « Mesure — job », et pose le point d'où « Mesure — checkout » compte. Le
+checkout ne porte pas ses octets.
+
+**L'entrée, sa clé.** `$LCARS_CI_CACHE_DIR/<dépôt>/amorce/<clé>/` : les `.deb` de la résolution,
+`.paquets` (une ligne par `.deb` : nom, version, architecture, fichier, sa somme SHA256) et
+`.contenu` (la somme de l'entrée). Une entrée immuable au sens du socle : préparée à côté, publiée
+par `mv -T`, jamais réécrite ; de deux jobs qui la préparent ensemble, un seul publie, l'autre pose
+l'entrée publiée. La clé lit ce dont l'installation dépend, et jamais un index : l'architecture,
+l'`ID`, la `VERSION_ID` et le `VERSION_CODENAME` de `/etc/os-release`, les sources et les
+préférences d'apt de l'image, **chaque paquet installé dans l'image avec sa version**, et la
+déclaration, triée. Une image réémise avec une libc plus récente donne une autre clé : l'entrée
+résolue pour l'ancienne n'est ni relue ni réécrite.
+
+**La sécurité.** À froid, la résolution se fait dans un état apt privé, sur les sources de l'image
+(le proxy du runner compris) : `apt-get update` vérifie la signature de chaque index, et une erreur
+ou un avertissement d'index rougit le job ; apt vérifie chaque `.deb` téléchargé contre l'index,
+et l'amorce le revérifie contre la somme SHA256 que l'index signé donne de sa version (un `.deb`
+qui ne la porte pas, qui manque, ou qui n'est pas de la résolution, et rien n'est publié). À chaud,
+l'entrée n'est relue que si son contenu est celui de sa publication (`.contenu`, recalculé à chaque
+lecture). La pose, la même au froid et au chaud, installe les `.deb` de l'entrée par leur chemin,
+sans aucune source ni aucun index, le proxy d'apt fermé : apt ne connaît pas d'autre paquet que
+ceux de l'entrée et de l'image, et rien ne peut venir du réseau. Les paquets posés à chaud sont
+donc ceux qu'apt a vérifiés au froid. Une entrée altérée est refusée, rouge, ni relue ni réécrite :
+le journal dit de l'effacer. Ce que cela ne couvre pas, comme pour toutes les entrées du gabarit :
+qui peut écrire dans `$LCARS_CI_CACHE_DIR` peut réécrire une entrée et sa somme.
+
+**Rafraîchir.** La clé ne lit aucun index : la même image et la même déclaration relisent la même
+entrée, aux versions de sa résolution, tant que l'image n'est pas réémise. Une mise à jour de
+l'index (une correction de sécurité) n'entre qu'avec une nouvelle `AMORCE_REVISION` ou une
+nouvelle image.
+
+**Volume** : aucun. Sans `LCARS_CI_CACHE_DIR` utilisable, l'amorce prépare dans le temporaire du job
+et le dit : le job reste vert, et retélécharge à chaque run.
+
+**Ce qu'elle paie**, en octets écrits / octets reçus / durée, sur le runner de code (runs 7896 et
+7905 de lcars-fleet ; chaque froid sous une racine de cache neuve) :
+
+| Image, déclaration (l'entrée) | Au froid | À chaud |
+|---|---|---|
+| `debian:trixie`, `nodejs git ca-certificates curl xz-utils python3 gcc libc6-dev` (99 paquets, 114 016 687 octets) | 771 420 160 / 124 442 993 / 60,0 s (run 7896) | 506 642 432 / 856 / 48,2 s (run 7896) |
+| `ubuntu:26.04`, `nodejs git ca-certificates curl xz-utils python3 build-essential` (125 paquets, 145 949 375 octets) | 997 298 176 / 173 905 028 / 109,3 s (run 7905) | 624 603 136 / 880 / 60,6 s (run 7905) |
+| `debian:13.0`, la déclaration de `debian:trixie` (105 paquets, 122 269 723 octets) | 868 737 024 / 134 547 390 / 104,0 s (run 7905) | 586 506 240 / 852 / 57,2 s (run 7905) |
+
+À chaud, l'amorce ne reçoit que quelques centaines d'octets (le réseau du job, sans aucun
+téléchargement : son journal ne porte ni index ni « Get: ») ; elle écrit encore, et prend encore
+une minute : c'est dpkg qui installe une centaine de paquets dans l'image, ce que l'`apt-get
+install` d'avant payait aussi. Ce qu'elle ne paie plus, c'est le réseau.
+
+**Les runs qui la prouvent** (runs 7896 et 7905 de lcars-fleet, chacun sous une racine d'essai
+neuve, retirée à la fin) :
+
+- **le froid puis le chaud**, sur `debian:trixie` (run 7896, jobs `froid-trixie` et `chaud-trixie`)
+  et sur `ubuntu:26.04` (run 7905, jobs `froid-ubuntu` et `chaud-ubuntu`), avec les déclarations
+  des jobs `corpus` et `shc` de cyclops : au chaud, « paquets en cache, rien de téléchargé » et « à
+  chaud : aucun index apt lu ni téléchargé, aucun paquet téléchargé », aucune ligne « Get: » dans
+  le journal de l'amorce, 856 et 880 octets reçus. Puis `actions/checkout` tourne (node 20.19.2 sur
+  trixie, 22.22.1 sur ubuntu), git, curl, xz et python3 répondent, gcc compile et lance un
+  programme, et une recette du gabarit (`apt.sh`) prépare et relit son jeu ;
+- **le compilateur sur une libc plus ancienne que l'index** : `debian:13.0` (run 7905, jobs
+  `froid-ancienne` et `chaud-ancienne`) porte `libc6` 2.41-12 ; l'index en a 2.41-12+deb13u5. Avec
+  gcc et libc6-dev, l'amorce passe au froid comme au chaud, et l'image porte ensuite `libc6`
+  2.41-12+deb13u5 (avec elle `libc-bin`, `libssl3t64`, `perl-base`…, listés « ancienne ->
+  nouvelle »). De même sur `ubuntu:26.04` avec build-essential : `libc6` 2.43-2ubuntu2.4, puis
+  2.43-2ubuntu2.7 ;
+- **deux préparations en course** (run 7905, jobs `course-a` et `course-b`, `debian:trixie`, tenus
+  à une barrière jusqu'à 12:03:12) : les deux résolvent et téléchargent ; `course-a` publie
+  (« l'entrée fait 114 016 687 octets » à 12:03:18.489), `course-b` dit à 12:03:18.538 « un autre job
+  a publié l'entrée entre-temps : la sienne est lue, la mienne jetée », et pose l'entrée publiée.
+  Une entrée, aucun `.prepa.*` ;
+- **une liste d'index périmée** : au run 7896, le cache apt du runner a servi pour `ubuntu:26.04`
+  une liste `resolute-updates/main` d'une autre taille que celle de son `InRelease` (« File has
+  unexpected size … Mirror sync in progress? »). L'amorce a fait ses trois essais puis rougi, sans
+  rien publier : une résolution sur un index qu'apt n'a pas vérifié n'est pas publiée. Le run
+  suivant (7905), la liste remise d'aplomb, est vert. Un projet qui rencontre ce rouge relance le
+  job : l'`apt-get update` d'avant l'amorce lisait la même liste, par le même cache.
 
 ## 5. La borne de temps
 

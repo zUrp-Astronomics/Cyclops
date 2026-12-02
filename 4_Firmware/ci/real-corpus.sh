@@ -21,11 +21,12 @@
 # Its tools. In CI (the job `corpus`), the steps of the chains pose them, read from the cache: the
 # pinned Rust (rust-env.sh), and the apt set of corpus/paquets-ci — netpbm; astrometry.net and its
 # Tycho-2 index files, both pinned there (another version could solve differently, so it is
-# re-pinned on purpose, never floated) —, the job's Amorce gcc and libc6-dev, Rust's linker; the
-# script installs nothing (system-packages.sh). The catalogue's archive and the images are downloaded once per
-# SHA-256 and read again afterwards (pinned.sh). Elsewhere it runs as root in a fresh `debian:trixie`
-# amd64 container, where it installs that set by apt-get: never on a workstation. Replay, from the
-# repository's root:
+# re-pinned on purpose, never floated) —, and the job's step Amorce, the template's amorce
+# (scripts/ci/amorce.sh), gcc and libc6-dev, Rust's linker, installed in the image from the CI's
+# cache; the script installs nothing (system-packages.sh). The catalogue's archive and the images
+# are downloaded once per SHA-256 and read again afterwards (pinned.sh). Elsewhere it runs as root
+# in a fresh `debian:trixie` amd64 container, where it installs that set by apt-get: never on a
+# workstation. Replay, from the repository's root:
 #   docker run --rm -v "$PWD":/cyclops -w /cyclops debian:trixie bash 4_Firmware/ci/real-corpus.sh
 # Needs the network, the first time: Debian, rustup and crates, files.pythonhosted.org (the
 # catalogue), raw.githubusercontent.com (the images).
@@ -44,7 +45,7 @@ fail() {
 [ "${VERSION_CODENAME:-}" = trixie ] || fail "this is ${PRETTY_NAME:-an unknown system}, not Debian trixie"
 
 echo "== system packages" >&2
-# gcc and libc6-dev, the linker Rust needs: in CI, the Amorce of the job (corpus/paquets-ci, why).
+# gcc and libc6-dev, the linker Rust needs: in CI, the job's step Amorce (corpus/paquets-ci, why).
 bash "$FIRMWARE_DIR/ci/system-packages.sh" ca-certificates curl gcc libc6-dev
 bash "$FIRMWARE_DIR/ci/system-packages.sh" --declared "$FIRMWARE_DIR/corpus/paquets-ci"
 # solve-field's Python (image2pnm, removelines) imports astrometry.net's modules and numpy from the apt

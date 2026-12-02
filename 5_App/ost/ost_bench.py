@@ -121,12 +121,18 @@ By default it names every part but the frozen (`FROZEN`, the stacker, #573): tho
    What the front serves (M9, `measures:m9`): the built tree's bytes, the page by its posts, then each
    screen at its first opening, plain and after gzip; no process started (L15).
 
-Everything observed is printed, then compared with expectations.json: a difference fails the run.
+Everything observed is printed, then compared with expectations.json: a difference fails the run. The end of its
+output is the report, read from there (a CI log is read by its last lines): what was observed, as JSON, then, when a
+part failed, each failed part with the process its failures came under — its state before the bench's teardown,
+`alive`, `exit <code>` or `signal <n>`, and the end of its ostserver-<label>.out and .log — and last the failures,
+« FAILED, against expectations.json ». The JSON is also written to <work>/observed.json, the report to
+<work>/failures.txt.
 """
 
 import argparse
 import array
 import calendar
+import contextlib
 import ctypes
 import datetime
 import hashlib
@@ -335,6 +341,16 @@ TOOLS_SAMPLE_S = 0.25
 TOOLS_SETTLE_S = 10
 
 
+# The report of a run that failed (Bench.failure_report()), read from the end of the log: the tools that read a CI
+# log keep its last 150 lines, and after the bench come bench.sh's last lines and the job's. The lines the ends of
+# ostserver's files share, the most of each kept and shown, the least shown; the file it is written to, in the
+# work directory, which bench.sh prints again at its end.
+REPORT_LINES = 90
+REPORT_TAIL_KEEP = 40
+REPORT_TAIL_MIN = 4
+FAILURES_FILE = "failures.txt"
+
+
 def say(text):
     print(f"ost-bench: {text}", flush=True)
 
@@ -353,6 +369,20 @@ def died(part, e):
     return f"{part}: {e!r}" + (f" at {', '.join(at)}" if at else "")
 
 
+def notify_start_failure(limit, start, launch):
+    """The line of the part notify when its start fails: what it judged (`start`, observed["start"]), then what
+    tells a death from a slowness (`launch`, observed["launch"]): the process the bench started, the unit's line,
+    alive or ended (its status is xargs's: 123 to 125 when ostserver ended badly, xargs saying how in
+    ostserver-notify.out), ostserver among the processes or not, and the instants from the launch, each said
+    missing when it did not come."""
+    def at(key, what):
+        return f"{what} after {launch[key]} s" if key in launch else f"{what} never"
+    return (f"no client answered or no READY=1 within {limit} s: {start}; then the unit's line {launch['unit_line']}, "
+            f"ostserver {'running' if launch['ostserver_running'] else 'not running'}; from the launch: "
+            f"{at('port_open_s', 'the port open')}, {at('answered_s', 'the handshake answered')}, "
+            f"{at('ready_s', 'READY=1')}")
+
+
 def become_subreaper():
     """Orphans (indiserver when ostserver dies) become this process's children, which it reaps, as
     an init or systemd would: the job's container has no init that reaps."""
@@ -365,6 +395,10 @@ def become_subreaper():
 # While the bench traces a process (ThreadHolder), the stops of the threads it traces are reported
 # to its waits: reaping then would take them from the tracer.
 REAP_PAUSED = threading.Event()
+# The wait status of each child reap() took, by its PID. reap() takes every child, the Popen's of an ostserver
+# the bench started among them, and that Popen's poll() then says 0 (ECHILD), whatever the end of its process:
+# exit_state() reads it here.
+REAPED = {}
 
 
 def reap():
@@ -372,11 +406,24 @@ def reap():
         return
     while True:
         try:
-            pid, _ = os.waitpid(-1, os.WNOHANG)
+            pid, status = os.waitpid(-1, os.WNOHANG)
         except ChildProcessError:
             return
         if pid == 0:
             return
+        REAPED[pid] = status
+
+
+def exit_state(proc):
+    """How the process of `proc` (a Popen of the bench's) stands: `alive`, `exit <code>` or `signal <n>`. Its
+    end is the one reap() noted when reap() took it before the Popen could (REAPED): the Popen's returncode
+    would say `exit 0` for a process killed. launched() forgets a former process of the same PID."""
+    code = proc.poll()
+    if code is None:
+        return "alive"
+    if proc.pid in REAPED:
+        code = os.waitstatus_to_exitcode(REAPED[proc.pid])
+    return f"signal {-code}" if code < 0 else f"exit {code}"
 
 
 def processes(reaping=True):
@@ -1759,6 +1806,9 @@ class Bench:
         self.failures = []
         self.waits = []  # the attentes of events journaled by timed(): (part, what, seconds, limit, seen)
         self.passes = []  # the labels of the ostserver logs of the current run, in order (run_log)
+        self.part = None  # the part run() plays (playing())
+        self.launches = []  # the ostservers the bench started, in order (launched())
+        self.failed_parts = []  # the parts that failed: (part, index of its first failure, of the one after its last)
 
     def clock(self):
         return time.monotonic() - self.t0
@@ -1776,6 +1826,25 @@ class Bench:
             [*prefix, os.path.join(bindir, "ostserver"), *self.ostserver_options(configuration, label, bindir, webroot, extra)],
             cwd=self.run_dir, env=self.env, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
         out.close()
+        self.launched(label, os.path.basename(prefix[0]) if prefix else "ostserver")
+
+    def launched(self, label, what):
+        """Notes the process the bench just started, self.ost: `what` it is (ostserver itself, or the command it
+        runs under), the label of its files ostserver-<label>.out and .log, the failures counted so far (the
+        failures that follow are appended while it is the last started). The report of a failed part
+        (failure_report()) says its state and the end of its files."""
+        REAPED.pop(self.ost.pid, None)  # a former child of the same PID's end
+        self.launches.append({"part": self.part, "label": label, "what": what, "run_dir": self.run_dir,
+                              "proc": self.ost, "failures": len(self.failures), "state": None})
+
+    def note_state(self, launch=None):
+        """The state of `launch`, by default the last process the bench started, noted once, before anything of the
+        bench's kills it: teardown() notes it first, and the end of a part that left it running (playing())."""
+        launch = launch or (self.launches[-1] if self.launches else None)
+        if launch is None or launch["state"] is not None:
+            return
+        launch["state"] = exit_state(launch["proc"])
+        launch["ostserver"] = processes().get("ostserver", [])
 
     def ostserver_options(self, configuration, label, bindir, webroot=None, extra=()):
         """ostserver's options as start_ostserver() gives them (the part notify writes them in an ostserver.parms)."""
@@ -1788,7 +1857,8 @@ class Bench:
 
     def teardown(self):
         """Everything of the bench killed, as a stop of the whole unit would: no process left, no
-        FIFO, nothing on the ports."""
+        FIFO, nothing on the ports. The state of the last process the bench started noted first (note_state())."""
+        self.note_state()
         for _ in range(50):
             alive = processes()
             if not alive:
@@ -9275,11 +9345,13 @@ exec cat > /dev/null
                                     cwd=self.run_dir, env=env, stdout=out, stderr=subprocess.STDOUT,
                                     stdin=subprocess.DEVNULL)
         out.close()
+        self.launched("notify", "the unit's line, /bin/sh")
         shell = self.ost.pid
 
         # A client from the moment the port opens: its handshake waits while the start is held.
         limit = cfg["within_s"]
-        ost, opened, answered = None, None, None
+        # `port`: the first attempt the port accepted, its handshake answered or not (observed["launch"]).
+        ost, opened, answered, port = None, None, None, None
         while time.monotonic() < launched + limit and self.ost.poll() is None:
             attempt = time.monotonic()
             try:
@@ -9288,15 +9360,19 @@ exec cat > /dev/null
                 time.sleep(0.05)
                 continue
             except TimeoutError:
+                port = port or attempt
                 break
             except OSError:
+                port = port or attempt
                 time.sleep(0.05)
                 continue
             opened, answered = attempt, time.monotonic()
+            port = port or attempt
             break
         ready = self.timed("notify", "READY=1", limit, lambda: self.poll(
             lambda: listener.messages("READY=1"), max(0.1, launched + limit - time.monotonic())))
         ready_at = listener.messages("READY=1")[0][0] if ready else None
+        line_state = exit_state(self.ost)  # before ost_pid(), whose processes() reaps
         pid = self.ost_pid()
         def since(t):
             return None if t is None else round(t - launched, 2)
@@ -9308,8 +9384,15 @@ exec cat > /dev/null
             "held": opened is not None and answered is not None and answered - opened >= cfg["held_s"],
             "ready_not_before_answer": ready_at is not None and answered is not None
             and ready_at >= answered - cfg["ready_margin_s"]}
+        # What tells a death from a slowness, beside `start` (judged as a whole, its keys those of expectations.json):
+        # the process the bench started (the unit's line: its status is xargs's, which says ostserver's end in
+        # ostserver-notify.out), ostserver among the processes, and the instants from the launch, each absent when
+        # it did not come.
+        observed["launch"] = {"unit_line": line_state, "ostserver_running": bool(processes().get("ostserver")),
+                              **{key: since(t) for key, t in (("port_open_s", port), ("answered_s", answered),
+                                                              ("ready_s", ready_at)) if t is not None}}
         if ost is None or ready_at is None:
-            raise RuntimeError(f"no client answered or no READY=1 within {limit} s: {observed['start']}")
+            raise RuntimeError(notify_start_failure(limit, observed["start"], observed["launch"]))
         ost.ws.sock.settimeout(1.0)
 
         # The beats, the loop held by the hook (from its start, READY=1's turn), then again.
@@ -10825,44 +10908,141 @@ exec -a "{host}" "{host}.real" "$@"
 
     # -- the end ---------------------------------------------------------------------------
 
+    @contextlib.contextmanager
+    def playing(self, part):
+        """`part` played by run(): the failures appended meanwhile are its own in the report (failure_report()).
+        At its end, when it failed, the state of each process its failures came under, if nothing of the bench's
+        noted it before (a part that left it running, or killed it itself and started another), and the end of its
+        files, read now (a later run of the same name would take them away)."""
+        self.part, first = part, len(self.failures)
+        try:
+            yield
+        finally:
+            self.note_state()
+            if len(self.failures) > first:
+                self.failed_parts.append((part, first, len(self.failures)))
+                for launch in self.under(part, first, len(self.failures)).values():
+                    if launch is not None:
+                        self.note_state(launch)
+                        launch.setdefault("tails", self.tails(launch))
+            self.part = None
+
+    def under(self, part, first, end):
+        """{index of a failure: the launch it came under, the last the bench started before it, or None when `part`
+        had started none before it}, for the failures first..end-1 of `part`."""
+        got = {}
+        for i in range(first, end):
+            before = [launch for launch in self.launches if launch["failures"] <= i]
+            got[i] = before[-1] if before and before[-1]["part"] == part else None
+        return got
+
+    @staticmethod
+    def tails(launch):
+        """The end of the files of `launch`, ostserver-<label>.out and .log: per file its last REPORT_TAIL_KEEP
+        lines and how many it has, the log without indiserver's lines (counted); None, a file that is not
+        there."""
+        got = {}
+        for kind in ("out", "log"):
+            try:
+                with open(os.path.join(launch["run_dir"], f"ostserver-{launch['label']}.{kind}"), errors="replace") as f:
+                    lines = [line.rstrip("\n") for line in f]
+            except OSError:
+                got[kind] = None
+                continue
+            own = [line for line in lines if "[indiserver]" not in line] if kind == "log" else lines
+            got[kind] = {"lines": own[-REPORT_TAIL_KEEP:], "count": len(own), "indiserver": len(lines) - len(own)}
+        return got
+
+    def failure_report(self):
+        """The end of a run that failed, read from its end (the tools that read a CI log keep its last 150 lines):
+        each failed part, each process its failures came under — its state, noted before the bench's teardown
+        killed it, and the end of its output, ostserver-<label>.out and .log —, or a line that says it started none;
+        then the failures, as « FAILED, against expectations.json » always gave them. The files' ends share
+        REPORT_LINES; each keeps REPORT_TAIL_MIN lines at least. Its lines, as printed."""
+        blocks, files = [], 0
+        for part, first, end in self.failed_parts:
+            launches = {}
+            for i, launch in self.under(part, first, end).items():
+                launches.setdefault(id(launch), (launch, []))[1].append(i - first + 1)
+            blocks.append((part, end - first, list(launches.values())))
+            files += sum(2 for launch, _ in launches.values() if launch is not None)
+        fixed = 2 + len(self.failures) + sum(1 + len(ls) + 2 * sum(1 for l, _ in ls if l is not None) for _, _, ls in blocks)
+        per_file = max(REPORT_TAIL_MIN, min(REPORT_TAIL_KEEP, (REPORT_LINES - fixed) // files)) if files else 0
+        out = [f"ost-bench: == the failed parts: the process each failure came under, its state before the bench's "
+               f"teardown, the end of its output (the whole files in {self.work})"]
+        for part, count, launches in blocks:
+            out.append(f"ost-bench: -- {part}: {count} failure{'s' if count > 1 else ''} (below, « FAILED »)")
+            for launch, which in launches:
+                failures = f"its failure{'s' if len(which) > 1 else ''} {', '.join(map(str, which))}"
+                if launch is None:
+                    out.append(f"ost-bench:   {failures}: no ostserver started by {part} before it, no output nor state of one")
+                    continue
+                state = f"{launch['state']}"
+                if launch["what"] != "ostserver":
+                    running = launch.get("ostserver") or []
+                    state += f", ostserver {'running ' + str(running) if running else 'not running'}"
+                out.append(f"ost-bench:   {failures}: ostserver-{launch['label']}, started as {launch['what']}: "
+                           f"{state}; in {os.path.relpath(launch['run_dir'], self.work)}/")
+                for kind in ("out", "log"):
+                    name = f"ostserver-{launch['label']}.{kind}"
+                    tail = launch["tails"][kind]
+                    if tail is None:
+                        out.append(f"ost-bench:     {name}: not there, no output")
+                        continue
+                    shown = tail["lines"][-per_file:]
+                    but = f" but indiserver's ({tail['indiserver']}, not shown)" if tail["indiserver"] else ""
+                    out.append(f"ost-bench:     {name}: empty{but}" if not shown else
+                               f"ost-bench:     {name}, its last {len(shown)} of {tail['count']} lines{but}:")
+                    out += [f"      {line}" for line in shown]
+        out.append("ost-bench: == FAILED, against expectations.json:")
+        out += [f"ost-bench:   {failure}" for failure in self.failures]
+        return out
+
     def run(self, parts):
         become_subreaper()
         os.makedirs(self.work, exist_ok=True)
+        report = os.path.join(self.work, FAILURES_FILE)
+        if os.path.exists(report):
+            os.unlink(report)
         try:
             self.seed()
             if "nominal" in parts:
-                self.nominal()
-                want = self.expect["nominal"]
-                got = self.observed["nominal"]
-                for key in ("processes", "indi_connections", "device_lists", "libraries", "indiserver_inherited"):
-                    if got[key] != want[key]:
-                        self.failures.append(f"nominal: {key} is {got[key]}, expectations.json says {want[key]}")
-                if self.observed["nominal_client_exit"] != 0:
-                    self.failures.append("the client failed on the nominal run")
-                if self.observed["client_must_fail_exit"] != 1:
-                    self.failures.append("the client did not fail when a module it expects is absent")
+                with self.playing("nominal"):
+                    self.nominal()
+                    want = self.expect["nominal"]
+                    got = self.observed["nominal"]
+                    for key in ("processes", "indi_connections", "device_lists", "libraries", "indiserver_inherited"):
+                        if got[key] != want[key]:
+                            self.failures.append(f"nominal: {key} is {got[key]}, expectations.json says {want[key]}")
+                    if self.observed["nominal_client_exit"] != 0:
+                        self.failures.append("the client failed on the nominal run")
+                    if self.observed["client_must_fail_exit"] != 1:
+                        self.failures.append("the client did not fail when a module it expects is absent")
             for target in self.expect["drops"]:
                 if "drops" not in parts and f"drops:{target}" not in parts:
                     continue
-                try:
-                    self.drop(target)
-                except Exception as e:  # a pass that breaks is a failure, the others still run
-                    self.failures.append(died(f"drop {target}", e))
-                    self.show_log(f"drop-{target}")
-                    self.teardown()
+                with self.playing(f"drop {target}"):
+                    try:
+                        self.drop(target)
+                    except Exception as e:  # a pass that breaks is a failure, the others still run
+                        self.failures.append(died(f"drop {target}", e))
+                        self.show_log(f"drop-{target}")
+                        self.teardown()
             if "blobs" in parts:
-                try:
-                    self.blobs()
-                except Exception as e:
-                    self.failures.append(died("images", e))
-                    self.show_log("blobs")
-                    self.teardown()
+                with self.playing("images"):
+                    try:
+                        self.blobs()
+                    except Exception as e:
+                        self.failures.append(died("images", e))
+                        self.show_log("blobs")
+                        self.teardown()
             if "clients" in parts:
-                try:
-                    self.clients()
-                except Exception as e:
-                    self.failures.append(died("clients", e))
-                    self.show_log("clients")
+                with self.playing("clients"):
+                    try:
+                        self.clients()
+                    except Exception as e:
+                        self.failures.append(died("clients", e))
+                        self.show_log("clients")
             # `restart` waits for the navigator to see the mount (wait_ready()), and `park` leaves the mount
             # parked: it comes before (the first full run, 4359, had it after: « did not reach its nominal
             # state »).
@@ -10873,14 +11053,16 @@ exec -a "{host}" "{host}.real" "$@"
                 if part == "stacker":
                     passes = [p for p in STACKER_PASSES if "stacker" in parts or f"stacker:{p}" in parts]
                     if passes:
-                        self.stacker(passes)
+                        with self.playing("stacker"):
+                            self.stacker(passes)
                 elif part in parts:
-                    try:
-                        getattr(self, part)()
-                    except Exception as e:
-                        self.failures.append(died(part, e))
-                        self.show_log(part)
-                        self.teardown()
+                    with self.playing(part):
+                        try:
+                            getattr(self, part)()
+                        except Exception as e:
+                            self.failures.append(died(part, e))
+                            self.show_log(part)
+                            self.teardown()
             which = {int(p.split(":")[1][1:]) for p in parts if p.startswith("measures:m")}
             if "measures" in parts:
                 which = {1, 2, 3, 4, 5, 6, 7, 8, 9}
@@ -10901,9 +11083,13 @@ exec -a "{host}" "{host}.real" "$@"
             json.dump(self.observed, f, indent=1, sort_keys=True)
         say(f"what was observed is also in {os.path.join(self.work, 'observed.json')}")
         if self.failures:
-            say("== FAILED, against expectations.json:")
-            for failure in self.failures:
-                say(f"  {failure}")
+            # Last, where the end of the log is read: what failed, and why when ostserver says it. The same in a
+            # file, which bench.sh prints again after its own lines.
+            lines = self.failure_report()
+            for line in lines:
+                print(line, flush=True)
+            with open(report, "w") as f:
+                f.write("\n".join(lines) + "\n")
             return 1
         say("== every observation as expectations.json says")
         return 0

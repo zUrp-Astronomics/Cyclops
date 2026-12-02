@@ -82,7 +82,7 @@ done
 
 if [ "${GITHUB_ACTIONS:-}" = true ]; then
     say "prerequisite unavailable: in a CI job, the job's image and chains pose these packages, and they did not: ${missing[*]}"
-    say "(the job's image, the step Outils — apt of .gitea/workflows/ci.yml, or the job's Amorce): nothing is installed here"
+    say "(the job's image, the step Outils — apt of .gitea/workflows/ci.yml, or the job's step Amorce, the template's amorce): nothing is installed here"
     exit 75
 fi
 [ "$(id -u)" = 0 ] || { say "not there, and not root to install them: ${missing[*]}"; exit 1; }

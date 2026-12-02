@@ -6,7 +6,8 @@
 # netpbm: how solve-field reads a JPEG. (gcc and libc6-dev, the linker Rust needs, are not here: their
 # set carries the libc and the dynamic loader the image already has, at a newer version, which the
 # recipe refuses to publish — scripts/ci/recettes/apt.sh, « le jeu porterait la libc ou le chargeur
-# dynamique de l'image », trial run 6750 —, so the job's Amorce installs them by apt-get, and
+# dynamique de l'image », trial run 6750 —, so the job's step Amorce, the template's amorce
+# (scripts/ci/amorce.sh), installs them in the image from its entry of the CI's cache, and
 # real-corpus.sh asks for them beside this set.)
 paquet netpbm
 # The reference: astrometry.net and its Tycho-2 index files for quads of 60′ to 2000′ (fields of a
