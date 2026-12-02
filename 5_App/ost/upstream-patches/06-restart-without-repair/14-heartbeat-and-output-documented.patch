@@ -1,0 +1,558 @@
+From a260cda5c053fa2de99e67d895e51838999d3403 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Mon, 16 Nov 2026 23:44:33 +0100
+Subject: [PATCH] documentation: a worker's heartbeat and its output
+
+Problem: the envelope's page (dev-worker) and the contract of a module
+(dev-module/contract) say what ostserver and a module's worker exchange and
+what binds a module and the core. With the heartbeat and the worker's output
+read into ostserver's log, they no longer say what OST does: the contract
+says that a frozen worker is not seen, the envelope's page knows neither
+`beat` nor `--module-worker-beat`, and gives version 3.
+
+Fix: on the envelope's page, in its five languages: the argument
+--module-worker-beat, the worker's standard error read into the log and a
+worker that cannot start logged, version 4, and the message `beat` - who
+sends it, from which loop, the period and the deadline, where they are
+defined, what ostserver does with a frozen worker and what it never watches.
+On the contract's page, in its five languages: what the worker writes to its
+standard error, the freeze among a module's states, a frozen worker seen
+among the guarantees, a module alive that has gone silent among what the
+core does not guarantee, and the event loop held 30 s among what breaks the
+framework.
+
+Verification: the bench's check of the envelope's documentation
+(tests/envelope_doc.py) names `beat` and `--module-worker-beat` on the
+envelope's page in each language; the check of the contract
+(tests/module_contract_doc.py) still classifies every member. Without this
+patch: envelope_doc fails on both names, in the five languages.
+
+Rebased on 2579a243 without change.
+
+Lot: L6
+Depends on: L5.11 05-core-module-boundary/11-probe-documented.patch (the envelope's page)
+Depends on: L5.12 05-core-module-boundary/12-module-contract-documented.patch (the contract's page)
+Depends on: L6.8 06-restart-without-repair/08-worker-heartbeat.patch (the heartbeat)
+Depends on: L6.12 06-restart-without-repair/12-worker-output-in-log.patch (the worker's output)
+Depends on: L6.13 06-restart-without-repair/13-worker-not-started-logged.patch (a worker that does not start)
+---
+ documentation/content/dev/dev-module/contract.de.md |  9 ++++++---
+ documentation/content/dev/dev-module/contract.en.md |  9 ++++++---
+ documentation/content/dev/dev-module/contract.es.md |  9 ++++++---
+ documentation/content/dev/dev-module/contract.fr.md |  9 ++++++---
+ documentation/content/dev/dev-module/contract.it.md |  9 ++++++---
+ documentation/content/dev/dev-worker/_index.de.md   | 13 ++++++++++---
+ documentation/content/dev/dev-worker/_index.en.md   | 13 ++++++++++---
+ documentation/content/dev/dev-worker/_index.es.md   | 13 ++++++++++---
+ documentation/content/dev/dev-worker/_index.fr.md   | 13 ++++++++++---
+ documentation/content/dev/dev-worker/_index.it.md   | 13 ++++++++++---
+ 10 files changed, 80 insertions(+), 30 deletions(-)
+
+diff --git a/documentation/content/dev/dev-module/contract.de.md b/documentation/content/dev/dev-module/contract.de.md
+index 67d94185..d87ff51b 100644
+--- a/documentation/content/dev/dev-module/contract.de.md
++++ b/documentation/content/dev/dev-module/contract.de.md
+@@ -38,6 +38,7 @@ Die Einordnung der Member (API oder intern, unten) ist eine erste, aufgeschriebe
+ 
+ - **Die Ereignisse seiner Properties**: jede Änderung eines Elements oder einer Property, von seinem Worker an die Seiten gesendet, und an die Module, die zuhören.
+ - **Seine Protokolle** (`logInfo()` und die anderen): an das Protokoll von ostserver und an die Seiten.
++- **Was sein Worker auf seine Standardfehlerausgabe schreibt** (`qDebug()`, `qWarning()`, die Meldungen einer Bibliothek): an das Protokoll von ostserver, unter dem Namen des Moduls, auf der Stufe seines Typs; nicht an die Seiten ([der Prozess des Workers]({{% relref "../dev-worker/_index.de.md" %}})).
+ - **Seine Anfragen** an andere Module: `otherModuleSetValue()`, `otherModuleCreateLine()`, `otherModuleRequestPropertyDump()`, `otherModuleRequestProfileLoad()`, `otherModuleQuery()`. Jede wird von ostserver an den Worker ihres Ziels geleitet.
+ - **Seine Lesezugriffe auf den GlobalDatastore** über `mGlobalDatastore`: nur die drei Lesezugriffe über einen Schlüssel, `getGridString()`, `getGridFloat()` und `getGridInt()` mit einer Schlüsselspalte und einem Schlüsselwert, erreichen den GlobalDatastore von ostserver. Jeder **blockiert das Modul bis zu 1 s**, während es auf die Antwort wartet.
+ 
+@@ -54,7 +55,8 @@ Was der Leitfaden sagt, gilt ([Die Profile]({{% relref "basics/profiles.de.md" %
+ | **In Betrieb** | Sein Worker leitet seine Befehle und seine Ereignisse weiter | Die Befehle, der Reihe nach; die Ereignisse der anderen Module, wenn es zuhört | — |
+ | **Die Ruhe** | Für ein Modul, das *auf Abruf* markiert ist (durch seine Konfiguration oder sein `ML`), nachdem es während der Ruheverzögerung nichts getan hat (`--restdelay`, standardmäßig 60 s): ostserver bittet es zu ruhen. Es nimmt nur an, wenn sein Zustand weder `Busy` noch `Error` ist und es während dieser Verzögerung keinen Befehl empfangen und seinen Zustand nicht geändert hat; sonst wird es später erneut gefragt. Es nimmt an, indem es seinen vollständigen Dump und seine Werte sendet, dann endet sein Prozess | Nichts vor seinem Ende: sein Destruktor läuft | Seine letzten Worte: was es nach der Annahme sagt, liest niemand. Während es ruht, gibt ein `DU` seinen letzten Dump, ein Befehl weckt es, ein Abbruch (`actions.abort*`, `actions.stop`) oder die Dump-Anfrage einer Property (`DP`) wird verworfen |
+ | **Das Wecken** | Ein Befehl für ein ruhendes Modul: ostserver startet seinen Worker wieder und behält den Befehl, und die folgenden, bis das Modul sie ausführen kann | Ein neuer Prozess, sein Start von neuem, mit `resumingFromRest()` wahr. Über seinem Profil wiederhergestellt: die Werte seines Profils, wie sie waren, und die der Properties, die eine Seite schreibt und die kein Profil behält (nicht schreibgeschützt, ohne Gitter) | Der Rest seines Zustands: seine Member, seine Gitter außerhalb seines Profils, seine INDI-Verbindung, die neu ist. Seine Befehle kommen nach seinem `ready`: sofort für ein `Basemodule`, sobald seine INDI-Geräte zurück sind für ein `IndiModule`, höchstens 10 s. Ein Wecken, das länger als 30 s dauert, zählt als Absturz |
+-| **Der Absturz** | Sein Prozess endet, ohne dass man ihn darum gebeten hätte (ein Absturz, ein eigenes Beenden) | Nichts: kein Destruktor, kein letztes Wort | — Die Seiten und die anderen Module erhalten sein Verschwinden (`dm`); die Anfrage eines Masters, die ostserver noch für es hielt, erhält `nt` |
++| **Der Absturz** | Sein Prozess endet, ohne dass man ihn darum gebeten hätte (ein Absturz, ein eigenes Beenden, das harte Beenden eines eingefrorenen Workers, unten) | Nichts: kein Destruktor, kein letztes Wort | — Die Seiten und die anderen Module erhalten sein Verschwinden (`dm`); die Anfrage eines Masters, die ostserver noch für es hielt, erhält `nt` |
++| **Das Einfrieren** | Sein Worker sendet 30 s lang keinen Herzschlag: seine Ereignisschleife, die, in der seine Handler laufen, ist blockiert (ein Handler, der nie zurückkehrt, eine Verklemmung, ein angehaltener Prozess). ostserver protokolliert es als kritisch und beendet ihn hart: ein Absturz | Nichts: kein Destruktor, kein letztes Wort | — Wie bei einem Absturz: sein Verschwinden (`dm`), dann sein Neustart. Kürzer als 30 s blockiert: nichts, der Worker läuft weiter |
+ | **Der Neustart** | Nach einem Absturz lädt ostserver es allein wieder, auf seinem aktuellen Profil, nach 1 s, dann 2, 4, 8, 16 s, wenn es wieder abstürzt. Sein sechster Absturz in Folge legt es beiseite: nichts startet es neu, bis es wieder geladen wird. Ein Absturz zählt in Folge, außer der Worker war seit 60 s registriert | Ein neuer Prozess und sein Start, auf seinem aktuellen Profil | Seine nicht gespeicherten Werte: ein Absturz verliert sie, anders als eine Ruhe. Während der Neustartverzögerung fehlt das Modul: der Befehl einer Seite an es wird als unbekanntes Modul abgelehnt, die Anfrage eines Masters erhält `nt` |
+ | **Die Ablehnung** | Ein Worker, der eine andere Version des Umschlags spricht ([die Version und die Ablehnung]({{% relref "../dev-worker/_index.de.md" %}})): nicht registriert, zum Beenden aufgefordert, nie neu gestartet. Eine Sonde einer anderen Version: die Bibliothek wird nicht gelesen | Sein Prozess endet | Seine Befehle: als Fehler protokolliert, nicht zugestellt |
+ | **Das Entfernen** | `MK`: ostserver bittet seinen Worker zu enden und beendet ihn nach 2 s, wenn er es nicht getan hat | Sein Destruktor läuft, wenn er innerhalb von 2 s endet | — Die Seiten und die anderen Module erhalten sein Verschwinden (`dm`); eine Anfrage, die auf es wartete, erhält `nt` |
+@@ -62,6 +64,7 @@ Was der Leitfaden sagt, gilt ([Die Profile]({{% relref "basics/profiles.de.md" %
+ ## Was der Kern garantiert
+ 
+ - **Der Absturz eines Moduls reißt weder ostserver noch ein anderes Modul mit**: jedes Modul ist ein eigener Prozess. ostserver protokolliert ihn als kritisch, entfernt es aus den Listen der geladenen Module und Familien und startet es neu (oben).
++- **Ein eingefrorener Worker wird gesehen**: ein Worker, dessen Ereignisschleife 30 s blockiert ist, wird hart beendet, als kritisch protokolliert und wie nach einem Absturz neu gestartet ([sein Herzschlag]({{% relref "../dev-worker/_index.de.md" %}})). Der Herzschlag ist der des Workers: ein Modul muss dafür nichts tun.
+ - **Eine Bibliothek, deren Konstruktor abstürzt oder nie zurückkehrt, reißt ostserver nicht mit**: ihre Sonde ist ein eigener Prozess, auf 30 s begrenzt. Die Bibliothek wird nicht veröffentlicht, und das Protokoll sagt warum, als Fehler.
+ - **Die anderen werden benachrichtigt**, wenn ein Modul verschwindet, durch ein `dm` bei einem Absturz und bei einem Entfernen; die Anfrage eines Masters ohne Ziel erhält `nt`.
+ - **Die Befehle werden der Reihe nach zugestellt**, die während eines Weckens behaltenen eingeschlossen.
+@@ -71,7 +74,7 @@ Was der Leitfaden sagt, gilt ([Die Profile]({{% relref "basics/profiles.de.md" %
+ 
+ ## Was der Kern nicht garantiert
+ 
+-- **Ein eingefrorener Worker wird nicht gesehen.** Nur das Ende seines Prozesses zählt als Absturz: ein lebender Worker, dessen Ereignisschleife blockiert ist, wird weder neu gestartet noch gemeldet. Er beantwortet keinen `DU` innerhalb von 1 s (das Modul wird dann in diesem `DU` als `null` angegeben), und seine Befehle warten.
++- **Ein lebendes Modul, das verstummt ist, wird nicht gesehen.** Die Schleife seines Workers läuft, also schlägt er: eine Berechnung in einem Thread, die nie endet, ein Gerät, das nie antwortet, ein Zustand, der nie kommt, werden weder neu gestartet noch gemeldet; nur die Frist eines Masters sieht einen solchen Slave. Ebenso wenig eine Schleife, die kürzer als 30 s blockiert ist: der Worker beantwortet keinen `DU` innerhalb von 1 s (das Modul wird dann in diesem `DU` als `null` angegeben), und seine Befehle warten.
+ - **Ein Absturz sendet nichts an INDI**: eine Belichtung, eine Bewegung, die Einstellungen, die das Modul gegeben hatte, laufen weiter wie sie waren. ostserver weiß nicht, welche Befehle das Modul gesendet hatte.
+ - **Ein Absturz verliert die nicht gespeicherten Werte**: das neu gestartete Modul beginnt mit seinem aktuellen Profil. Nur eine Ruhe behält sie.
+ - **Der Befehl einer Seite an ein Modul, dessen Worker noch nicht verbunden ist, wird verworfen**, ohne ein Wort.
+@@ -89,7 +92,7 @@ Was der Leitfaden sagt, gilt ([Die Profile]({{% relref "basics/profiles.de.md" %
+ | Eine Belichtung, die ohne `sendModNewNumber()` (oder `requestCapture()`, das es aufruft) gestartet wird, zum Beispiel direkt durch `sendNewNumber()` | Der Empfang der Bilder einer Kamera öffnet sich nur durch `sendModNewNumber()` auf `CCD_EXPOSURE`, für diese Aufnahme, und schließt sich, wenn ihr Bild ankommt oder ihre Belichtung fehlschlägt | **Nichts**: das Bild erreicht das Modul nie |
+ | `onOtherModuleEvent()` überschrieben ohne `listenToOtherModules()` | ostserver leitet kein Ereignis eines anderen Moduls an seinen Worker weiter | **Nichts**: die Überschreibung wird nie aufgerufen (außer für `nt`) |
+ | Eine Überschreibung von `onAfterInit()` oder `updateProperty()` in einem `IndiModule`, die nicht zuerst die von `IndiModule` aufruft | Die eigene Arbeit von `IndiModule` wird übersprungen: die Verbindung beim Start (`startup`), die Gerätelisten bei einer Verbindung, das Schließen des Empfangs einer Aufnahme | **Nichts**: Geräte fehlen in seinen Listen, Bilder anderer Aufnahmen |
+-| Die Ereignisschleife länger als 1 s blockiert (eine lange Berechnung in einem Handler) | Ein `DU` wartet 1 s auf den Dump des Moduls und gibt das Modul dann als `null` an; seine Befehle warten | **Nichts**, aber eine Seite, die den Eintrag des Moduls als Objekt liest, trifft auf `null` |
++| Die Ereignisschleife länger als 1 s blockiert (eine lange Berechnung in einem Handler) | Ein `DU` wartet 1 s auf den Dump des Moduls und gibt das Modul dann als `null` an; seine Befehle warten. 30 s blockiert, hört sein Herzschlag auf | **Nichts** unter 30 s, aber eine Seite, die den Eintrag des Moduls als Objekt liest, trifft auf `null`. **Der Worker** bei 30 s: als eingefroren hart beendet, dann neu gestartet |
+ | Ein in `Error` belassener Zustand | `isBusy()` ist in `Error` wahr wie in `Busy` | **Nichts**: ein Modul auf Abruf ruht nie |
+ | Ein Aufruf von `saveOstPropertiesToFile()`, `sendDump()`, `requestProfile()` oder `setProfile()` | In den Headern deklariert, nirgends definiert: die Bibliothek des Moduls lässt sich bauen, und sein Worker lädt sie, ohne ihre Symbole aufzulösen | **Der Worker**, beim Aufruf: « symbol lookup error », Exit-Code 127 |
+ | `findGridRow()`, `getGridSize()` oder ein `getGrid*()` über einen Index auf `mGlobalDatastore` | In einem Worker leitet `mGlobalDatastore` nur die drei Lesezugriffe über einen Schlüssel weiter; die anderen lesen eine leere lokale Kopie | **Nichts**: `-1`, `0` oder leere Werte, ohne ein Wort |
+diff --git a/documentation/content/dev/dev-module/contract.en.md b/documentation/content/dev/dev-module/contract.en.md
+index 24d296b0..64ee7e31 100644
+--- a/documentation/content/dev/dev-module/contract.en.md
++++ b/documentation/content/dev/dev-module/contract.en.md
+@@ -38,6 +38,7 @@ The classification of the members (API or internal, below) is a first one, writt
+ 
+ - **Its properties' events**: every change of an element or a property, sent by its worker to the pages, and to the modules that listen.
+ - **Its logs** (`logInfo()` and the others): to ostserver's log and to the pages.
++- **What its worker writes to its standard error** (`qDebug()`, `qWarning()`, a library's messages): to ostserver's log, under the module's name, at the level of its type; not to the pages ([the worker's process]({{% relref "../dev-worker/_index.en.md" %}})).
+ - **Its requests** to other modules: `otherModuleSetValue()`, `otherModuleCreateLine()`, `otherModuleRequestPropertyDump()`, `otherModuleRequestProfileLoad()`, `otherModuleQuery()`. Each is routed by ostserver to its target's worker.
+ - **Its reads of the GlobalDatastore** through `mGlobalDatastore`: only the three key-based reads, `getGridString()`, `getGridFloat()` and `getGridInt()` with a key column and a key value, reach ostserver's GlobalDatastore. Each **blocks the module up to 1 s**, waiting for the answer.
+ 
+@@ -54,7 +55,8 @@ What the guide says holds ([Profiles]({{% relref "basics/profiles.en.md" %}}), a
+ | **Running** | Its worker relays its orders and its events | The orders, in order; the other modules' events if it listens | — |
+ | **The rest** | For a module marked *on demand* (by its configuration or its `ML`), after doing nothing for the rest delay (`--restdelay`, 60 s by default): ostserver asks it to rest. It accepts only if its state is neither `Busy` nor `Error` and, for that delay, it received no order and its state did not change; otherwise it is asked again later. It accepts by sending its whole dump and its values, then its process ends | Nothing before its end: its destructor runs | Its last words: what it says after accepting is read by nobody. While it rests, a `DU` gives its last dump, an order wakes it, an abort (`actions.abort*`, `actions.stop`) or a property's dump request (`DP`) is dropped |
+ | **The wake** | An order for a module at rest: ostserver starts its worker again and keeps the order, and those that follow, until the module can execute them | A new process, its start again, with `resumingFromRest()` true. Restored over its profile: its profile's values as they were, and those of the properties a page writes that no profile keeps (not read-only, without a grid) | The rest of its state: its members, its grids out of its profile, its INDI connection, which is new. Its orders come after its `ready`: at once for a `Basemodule`, once its INDI devices are back for an `IndiModule`, 10 s at most. A wake that takes more than 30 s counts as a fall |
+-| **The fall** | Its process ends without being asked (a crash, an exit of its own) | Nothing: no destructor, no last word | — The pages and the other modules receive its disappearance (`dm`); a master's request ostserver still held for it is answered `nt` |
++| **The fall** | Its process ends without being asked (a crash, an exit of its own, the kill of a frozen worker, below) | Nothing: no destructor, no last word | — The pages and the other modules receive its disappearance (`dm`); a master's request ostserver still held for it is answered `nt` |
++| **The freeze** | Its worker sends no heartbeat for 30 s: its event loop, the one its handlers run in, is held (a handler that never returns, a deadlock, a stopped process). ostserver logs it as critical and kills it: a fall | Nothing: no destructor, no last word | — As at a fall: its disappearance (`dm`), then its restart. Held less than 30 s, nothing: the worker goes on |
+ | **The restart** | After a fall, ostserver loads it again alone, on its current profile, after 1 s, then 2, 4, 8, 16 s if it falls again. Its sixth fall in a row sets it aside: nothing restarts it until it is loaded again. A fall counts in a row unless the worker had been registered for 60 s | A new process and its start, on its current profile | Its values not saved: a fall loses them, unlike a rest. During the restart delay the module is absent: a page's order to it is refused as an unknown module, a master's request answered `nt` |
+ | **The refusal** | A worker that speaks another version of the envelope ([the version, and the refusal]({{% relref "../dev-worker/_index.en.md" %}})): not registered, asked to end, never restarted. A probe of another version: the library is not read | Its process ends | Its orders: logged as errors, not delivered |
+ | **The removal** | `MK`: ostserver asks its worker to end, then ends it after 2 s if it has not | Its destructor runs, if it ends within 2 s | — The pages and the other modules receive its disappearance (`dm`); a request that was waiting for it is answered `nt` |
+@@ -62,6 +64,7 @@ What the guide says holds ([Profiles]({{% relref "basics/profiles.en.md" %}}), a
+ ## What the core guarantees
+ 
+ - **A module's fall takes neither ostserver nor another module with it**: each module is a process of its own. ostserver logs it as critical, removes it from the lists of loaded modules and families, and restarts it (above).
++- **A frozen worker is seen**: a worker whose event loop is held 30 s is killed, logged as critical, and restarted as after a fall ([its heartbeat]({{% relref "../dev-worker/_index.en.md" %}})). The heartbeat is the worker's: a module has nothing to do for it.
+ - **A library whose constructor crashes or never returns does not take ostserver with it**: its probe is a process of its own, bounded to 30 s. The library is not published, and the log says why, as an error.
+ - **The others are told** of a module's disappearance, by a `dm` at a fall and at a removal; a master's request without a target is answered `nt`.
+ - **Orders are delivered in order**, those kept during a wake included.
+@@ -71,7 +74,7 @@ What the guide says holds ([Profiles]({{% relref "basics/profiles.en.md" %}}), a
+ 
+ ## What the core does not guarantee
+ 
+-- **A frozen worker is not seen.** Only the end of its process counts as a fall: a worker alive whose event loop is held is neither restarted nor reported. It answers no `DU` within 1 s (the module is then given as `null` in that `DU`), and its orders wait.
++- **A module alive that has gone silent is not seen.** Its worker's loop turns, so it beats: a computation in a thread that never ends, a device that never answers, a state that never comes are neither restarted nor reported; only a master's delay sees such a slave. Nor is a loop held less than 30 s: the worker answers no `DU` within 1 s (the module is then given as `null` in that `DU`), and its orders wait.
+ - **A fall sends nothing to INDI**: an exposure, a move, the settings the module had given go on as they were. ostserver does not know what orders the module had sent.
+ - **A fall loses the values not saved**: the restarted module starts from its current profile. Only a rest keeps them.
+ - **An order from a page to a module whose worker is not connected yet is dropped**, without a word.
+@@ -89,7 +92,7 @@ What the guide says holds ([Profiles]({{% relref "basics/profiles.en.md" %}}), a
+ | An exposure started without `sendModNewNumber()` (or `requestCapture()`, which calls it), for instance by `sendNewNumber()` directly | The reception of a camera's images opens only through `sendModNewNumber()` on `CCD_EXPOSURE`, for that capture, and closes when its image arrives or its exposure fails | **Nothing**: the image never reaches the module |
+ | `onOtherModuleEvent()` overridden without `listenToOtherModules()` | ostserver relays no other module's event to its worker | **Nothing**: the override is never called (but for `nt`) |
+ | An override of `onAfterInit()` or `updateProperty()` in an `IndiModule` that does not call `IndiModule`'s first | `IndiModule`'s own work is skipped: the connection at start (`startup`), the lists of devices on a connection, the close of a capture's reception | **Nothing**: devices missing from its lists, images of other captures |
+-| The event loop held more than 1 s (a long computation in a handler) | A `DU` waits 1 s for the module's dump, then gives the module as `null`; its orders wait | **Nothing**, but a page that reads the module's entry as an object meets `null` |
++| The event loop held more than 1 s (a long computation in a handler) | A `DU` waits 1 s for the module's dump, then gives the module as `null`; its orders wait. Held 30 s, its heartbeat stops | **Nothing** under 30 s, but a page that reads the module's entry as an object meets `null`. **The worker** at 30 s: killed as frozen, then restarted |
+ | A state left in `Error` | `isBusy()` is true in `Error` as in `Busy` | **Nothing**: an on-demand module never rests |
+ | A call to `saveOstPropertiesToFile()`, `sendDump()`, `requestProfile()` or `setProfile()` | Declared in the headers, defined nowhere: the module's library builds, and its worker loads it without resolving its symbols | **The worker**, at the call: « symbol lookup error », exit status 127 |
+ | `findGridRow()`, `getGridSize()` or an index-based `getGrid*()` on `mGlobalDatastore` | In a worker, `mGlobalDatastore` relays only the three key-based reads; the others read an empty local copy | **Nothing**: `-1`, `0` or empty values, without a word |
+diff --git a/documentation/content/dev/dev-module/contract.es.md b/documentation/content/dev/dev-module/contract.es.md
+index 13f83ee1..3031aa1f 100644
+--- a/documentation/content/dev/dev-module/contract.es.md
++++ b/documentation/content/dev/dev-module/contract.es.md
+@@ -38,6 +38,7 @@ La clasificación de los miembros (API o interno, más abajo) es una primera cla
+ 
+ - **Los eventos de sus propiedades**: cada cambio de un elemento o de una propiedad, enviado por su worker a las páginas, y a los módulos que escuchan.
+ - **Sus registros** (`logInfo()` y los demás): hacia el registro de ostserver y hacia las páginas.
++- **Lo que su worker escribe en su salida de error estándar** (`qDebug()`, `qWarning()`, los mensajes de una biblioteca): hacia el registro de ostserver, bajo el nombre del módulo, en el nivel de su tipo; no hacia las páginas ([el proceso del worker]({{% relref "../dev-worker/_index.es.md" %}})).
+ - **Sus peticiones** a otros módulos: `otherModuleSetValue()`, `otherModuleCreateLine()`, `otherModuleRequestPropertyDump()`, `otherModuleRequestProfileLoad()`, `otherModuleQuery()`. Cada una es encaminada por ostserver hacia el worker de su destino.
+ - **Sus lecturas del GlobalDatastore** por `mGlobalDatastore`: solo las tres lecturas por clave, `getGridString()`, `getGridFloat()` y `getGridInt()` con una columna de clave y un valor de clave, llegan al GlobalDatastore de ostserver. Cada una **bloquea el módulo hasta 1 s**, esperando la respuesta.
+ 
+@@ -54,7 +55,8 @@ Lo que dice la guía se mantiene ([Los perfiles]({{% relref "basics/profiles.es.
+ | **En marcha** | Su worker transmite sus órdenes y sus eventos | Las órdenes, en orden; los eventos de los otros módulos si escucha | — |
+ | **El reposo** | Para un módulo marcado *a demanda* (por su configuración o su `ML`), tras no hacer nada durante el retardo de reposo (`--restdelay`, 60 s por defecto): ostserver le pide que repose. Solo acepta si su estado no es ni `Busy` ni `Error` y si, durante ese retardo, no recibió ninguna orden y su estado no cambió; si no, se le vuelve a pedir más tarde. Acepta enviando su dump completo y sus valores, y luego su proceso termina | Nada antes de su fin: su destructor se ejecuta | Sus últimas palabras: lo que dice después de aceptar no lo lee nadie. Mientras reposa, un `DU` da su último dump, una orden lo despierta, una cancelación (`actions.abort*`, `actions.stop`) o una petición de dump de una propiedad (`DP`) se descarta |
+ | **El despertar** | Una orden para un módulo en reposo: ostserver vuelve a iniciar su worker y guarda la orden, y las que siguen, hasta que el módulo pueda ejecutarlas | Un nuevo proceso, su arranque de nuevo, con `resumingFromRest()` verdadero. Restaurados sobre su perfil: los valores de su perfil tal como estaban, y los de las propiedades que una página escribe y que ningún perfil guarda (no de solo lectura, sin cuadrícula) | El resto de su estado: sus miembros, sus cuadrículas fuera de su perfil, su conexión INDI, que es nueva. Sus órdenes llegan después de su `ready`: enseguida para un `Basemodule`, una vez de vuelta sus dispositivos INDI para un `IndiModule`, 10 s como máximo. Un despertar que tarda más de 30 s cuenta como una caída |
+-| **La caída** | Su proceso termina sin que se le haya pedido (un fallo, una salida propia) | Nada: ni destructor, ni última palabra | — Las páginas y los otros módulos reciben su desaparición (`dm`); la petición de un maestro que ostserver aún guardaba para él recibe `nt` |
++| **La caída** | Su proceso termina sin que se le haya pedido (un fallo, una salida propia, la muerte de un worker congelado, abajo) | Nada: ni destructor, ni última palabra | — Las páginas y los otros módulos reciben su desaparición (`dm`); la petición de un maestro que ostserver aún guardaba para él recibe `nt` |
++| **La congelación** | Su worker no envía ningún latido durante 30 s: su bucle de eventos, aquel en el que corren sus manejadores, está retenido (un manejador que nunca devuelve el control, un interbloqueo, un proceso detenido). ostserver lo registra como crítico y lo mata: una caída | Nada: ni destructor, ni última palabra | — Como en una caída: su desaparición (`dm`), y luego su reinicio. Retenido menos de 30 s, nada: el worker continúa |
+ | **El reinicio** | Tras una caída, ostserver lo vuelve a cargar solo, sobre su perfil actual, tras 1 s, luego 2, 4, 8, 16 s si vuelve a caer. Su sexta caída seguida lo aparta: nada lo reinicia hasta que se cargue de nuevo. Una caída cuenta como seguida salvo si el worker llevaba 60 s registrado | Un nuevo proceso y su arranque, sobre su perfil actual | Sus valores no guardados: una caída los pierde, a diferencia de un reposo. Durante el retardo de reinicio el módulo está ausente: la orden de una página hacia él se rechaza como módulo desconocido, la petición de un maestro recibe `nt` |
+ | **El rechazo** | Un worker que habla otra versión del sobre ([la versión, y el rechazo]({{% relref "../dev-worker/_index.es.md" %}})): no registrado, invitado a terminar, nunca reiniciado. Una sonda de otra versión: la biblioteca no se lee | Su proceso termina | Sus órdenes: registradas como errores, no entregadas |
+ | **La retirada** | `MK`: ostserver pide a su worker que termine, y lo termina al cabo de 2 s si no lo ha hecho | Su destructor se ejecuta, si termina en 2 s | — Las páginas y los otros módulos reciben su desaparición (`dm`); una petición que lo esperaba recibe `nt` |
+@@ -62,6 +64,7 @@ Lo que dice la guía se mantiene ([Los perfiles]({{% relref "basics/profiles.es.
+ ## Lo que el núcleo garantiza
+ 
+ - **La caída de un módulo no arrastra ni a ostserver ni a otro módulo**: cada módulo es un proceso propio. ostserver la registra como crítica, lo retira de las listas de módulos y familias cargados, y lo reinicia (arriba).
++- **Un worker congelado se ve**: un worker cuyo bucle de eventos está retenido 30 s se mata, se registra como crítico y se reinicia como tras una caída ([su latido]({{% relref "../dev-worker/_index.es.md" %}})). El latido es del worker: un módulo no tiene nada que hacer para él.
+ - **Una biblioteca cuyo constructor falla o nunca devuelve el control no arrastra a ostserver**: su sonda es un proceso propio, limitado a 30 s. La biblioteca no se publica, y el registro dice por qué, como un error.
+ - **Los demás son avisados** de la desaparición de un módulo, por un `dm` en una caída y en una retirada; la petición de un maestro sin destino recibe `nt`.
+ - **Las órdenes se entregan en orden**, incluidas las guardadas durante un despertar.
+@@ -71,7 +74,7 @@ Lo que dice la guía se mantiene ([Los perfiles]({{% relref "basics/profiles.es.
+ 
+ ## Lo que el núcleo no garantiza
+ 
+-- **Un worker congelado no se ve.** Solo el fin de su proceso cuenta como una caída: un worker vivo cuyo bucle de eventos está retenido no se reinicia ni se señala. No responde a ningún `DU` en 1 s (el módulo se da entonces como `null` en ese `DU`), y sus órdenes esperan.
++- **Un módulo vivo que se ha callado no se ve.** El bucle de su worker gira, así que late: un cálculo en un hilo que nunca termina, un equipo que nunca responde, un estado que nunca llega no se reinician ni se señalan; solo el plazo de un maestro ve a tal esclavo. Tampoco un bucle retenido menos de 30 s: el worker no responde a ningún `DU` en 1 s (el módulo se da entonces como `null` en ese `DU`), y sus órdenes esperan.
+ - **Una caída no envía nada a INDI**: una exposición, un movimiento, los ajustes que el módulo había dado continúan tal cual. ostserver no sabe qué órdenes había enviado el módulo.
+ - **Una caída pierde los valores no guardados**: el módulo reiniciado parte de su perfil actual. Solo un reposo los guarda.
+ - **La orden de una página hacia un módulo cuyo worker aún no está conectado se descarta**, sin una palabra.
+@@ -89,7 +92,7 @@ Lo que dice la guía se mantiene ([Los perfiles]({{% relref "basics/profiles.es.
+ | Una exposición lanzada sin `sendModNewNumber()` (ni `requestCapture()`, que lo llama), por ejemplo por `sendNewNumber()` directamente | La recepción de las imágenes de una cámara solo se abre por `sendModNewNumber()` sobre `CCD_EXPOSURE`, para esa captura, y se cierra cuando llega su imagen o falla su exposición | **Nada**: la imagen nunca llega al módulo |
+ | `onOtherModuleEvent()` sobrecargado sin `listenToOtherModules()` | ostserver no transmite a su worker ningún evento de otro módulo | **Nada**: la sobrecarga nunca se llama (salvo para `nt`) |
+ | Una sobrecarga de `onAfterInit()` o de `updateProperty()` en un `IndiModule` que no llama antes a la de `IndiModule` | Se salta el trabajo propio de `IndiModule`: la conexión al arranque (`startup`), las listas de dispositivos en una conexión, el cierre de la recepción de una captura | **Nada**: dispositivos ausentes de sus listas, imágenes de otras capturas |
+-| El bucle de eventos retenido más de 1 s (un cálculo largo en un manejador) | Un `DU` espera 1 s el dump del módulo, y luego da el módulo como `null`; sus órdenes esperan | **Nada**, pero una página que lee la entrada del módulo como un objeto encuentra `null` |
++| El bucle de eventos retenido más de 1 s (un cálculo largo en un manejador) | Un `DU` espera 1 s el dump del módulo, y luego da el módulo como `null`; sus órdenes esperan. Retenido 30 s, su latido se detiene | **Nada** por debajo de 30 s, pero una página que lee la entrada del módulo como un objeto encuentra `null`. **El worker** a los 30 s: matado como congelado, y luego reiniciado |
+ | Un estado dejado en `Error` | `isBusy()` es verdadero en `Error` como en `Busy` | **Nada**: un módulo a demanda nunca reposa |
+ | Una llamada a `saveOstPropertiesToFile()`, `sendDump()`, `requestProfile()` o `setProfile()` | Declarados en las cabeceras, definidos en ninguna parte: la biblioteca del módulo se construye, y su worker la carga sin resolver sus símbolos | **El worker**, en la llamada: « symbol lookup error », código de salida 127 |
+ | `findGridRow()`, `getGridSize()` o un `getGrid*()` por índice sobre `mGlobalDatastore` | En un worker, `mGlobalDatastore` solo transmite las tres lecturas por clave; las demás leen una copia local vacía | **Nada**: `-1`, `0` o valores vacíos, sin una palabra |
+diff --git a/documentation/content/dev/dev-module/contract.fr.md b/documentation/content/dev/dev-module/contract.fr.md
+index 57fc36ab..fb94f606 100644
+--- a/documentation/content/dev/dev-module/contract.fr.md
++++ b/documentation/content/dev/dev-module/contract.fr.md
+@@ -38,6 +38,7 @@ La classification des membres (API ou interne, plus bas) est une première class
+ 
+ - **Les événements de ses propriétés** : chaque changement d'un élément ou d'une propriété, envoyé par son worker aux pages, et aux modules qui écoutent.
+ - **Ses journaux** (`logInfo()` et les autres) : vers le journal d'ostserver et vers les pages.
++- **Ce que son worker écrit sur sa sortie d'erreur** (`qDebug()`, `qWarning()`, les messages d'une bibliothèque) : vers le journal d'ostserver, sous le nom du module, au niveau de son type ; pas vers les pages ([le processus du worker]({{% relref "../dev-worker/_index.fr.md" %}})).
+ - **Ses requêtes** aux autres modules : `otherModuleSetValue()`, `otherModuleCreateLine()`, `otherModuleRequestPropertyDump()`, `otherModuleRequestProfileLoad()`, `otherModuleQuery()`. Chacune est routée par ostserver vers le worker de sa cible.
+ - **Ses lectures du GlobalDatastore** par `mGlobalDatastore` : seules les trois lectures par clé, `getGridString()`, `getGridFloat()` et `getGridInt()` avec une colonne de clé et une valeur de clé, atteignent le GlobalDatastore d'ostserver. Chacune **bloque le module jusqu'à 1 s**, en attendant la réponse.
+ 
+@@ -54,7 +55,8 @@ Ce que dit le guide tient ([Les profils]({{% relref "basics/profiles.fr.md" %}})
+ | **En marche** | Son worker relaie ses ordres et ses événements | Les ordres, dans l'ordre ; les événements des autres modules s'il écoute | — |
+ | **Le repos** | Pour un module marqué *à la demande* (par sa configuration ou son `ML`), après n'avoir rien fait pendant le délai de repos (`--restdelay`, 60 s par défaut) : ostserver lui demande de se reposer. Il n'accepte que si son état n'est ni `Busy` ni `Error` et si, pendant ce délai, il n'a reçu aucun ordre et son état n'a pas changé ; sinon on le lui redemande plus tard. Il accepte en envoyant son dump complet et ses valeurs, puis son processus se termine | Rien avant sa fin : son destructeur s'exécute | Ses derniers mots : ce qu'il dit après avoir accepté, personne ne le lit. Pendant son repos, un `DU` donne son dernier dump, un ordre le réveille, un abandon (`actions.abort*`, `actions.stop`) ou une demande de dump d'une propriété (`DP`) est écarté |
+ | **Le réveil** | Un ordre pour un module au repos : ostserver redémarre son worker et garde l'ordre, et ceux qui suivent, jusqu'à ce que le module puisse les exécuter | Un nouveau processus, son démarrage à nouveau, avec `resumingFromRest()` vrai. Restaurées par-dessus son profil : les valeurs de son profil telles qu'elles étaient, et celles des propriétés qu'une page écrit et qu'aucun profil ne garde (pas en lecture seule, sans grille) | Le reste de son état : ses membres, ses grilles hors de son profil, sa connexion INDI, qui est neuve. Ses ordres arrivent après son `ready` : tout de suite pour un `Basemodule`, une fois ses appareils INDI revenus pour un `IndiModule`, 10 s au plus. Un réveil qui prend plus de 30 s compte comme une chute |
+-| **La chute** | Son processus se termine sans qu'on le lui ait demandé (un plantage, une sortie de lui-même) | Rien : pas de destructeur, pas de dernier mot | — Les pages et les autres modules reçoivent sa disparition (`dm`) ; une requête d'un maître qu'ostserver gardait encore pour lui reçoit `nt` |
++| **La chute** | Son processus se termine sans qu'on le lui ait demandé (un plantage, une sortie de lui-même, la mise à mort d'un worker figé, plus bas) | Rien : pas de destructeur, pas de dernier mot | — Les pages et les autres modules reçoivent sa disparition (`dm`) ; une requête d'un maître qu'ostserver gardait encore pour lui reçoit `nt` |
++| **Le gel** | Son worker n'envoie aucun battement pendant 30 s : sa boucle d'événements, celle où tournent ses gestionnaires, est tenue (un gestionnaire qui ne rend jamais la main, un interblocage, un processus arrêté). ostserver le journalise au niveau critique et le tue : une chute | Rien : pas de destructeur, pas de dernier mot | — Comme à une chute : sa disparition (`dm`), puis sa relance. Tenue moins de 30 s, rien : le worker continue |
+ | **La relance** | Après une chute, ostserver le recharge seul, sur son profil courant, après 1 s, puis 2, 4, 8, 16 s s'il retombe. Sa sixième chute d'affilée le met de côté : rien ne le relance jusqu'à ce qu'il soit chargé à nouveau. Une chute compte d'affilée sauf si le worker était enregistré depuis 60 s | Un nouveau processus et son démarrage, sur son profil courant | Ses valeurs non enregistrées : une chute les perd, à la différence d'un repos. Pendant le délai de relance le module est absent : l'ordre d'une page vers lui est refusé comme module inconnu, la requête d'un maître reçoit `nt` |
+ | **Le refus** | Un worker qui parle une autre version de l'enveloppe ([la version, et le refus]({{% relref "../dev-worker/_index.fr.md" %}})) : pas enregistré, prié de se terminer, jamais relancé. Une sonde d'une autre version : la bibliothèque n'est pas lue | Son processus se termine | Ses ordres : journalisés comme erreurs, pas remis |
+ | **Le retrait** | `MK` : ostserver demande à son worker de se terminer, puis le termine au bout de 2 s s'il ne l'a pas fait | Son destructeur s'exécute, s'il se termine dans les 2 s | — Les pages et les autres modules reçoivent sa disparition (`dm`) ; une requête qui l'attendait reçoit `nt` |
+@@ -62,6 +64,7 @@ Ce que dit le guide tient ([Les profils]({{% relref "basics/profiles.fr.md" %}})
+ ## Ce que le cœur garantit
+ 
+ - **La chute d'un module n'emporte ni ostserver ni un autre module** : chaque module est un processus à lui. ostserver la journalise au niveau critique, le retire des listes de modules et de familles chargés, et le relance (plus haut).
++- **Un worker figé est vu** : un worker dont la boucle d'événements est tenue 30 s est tué, journalisé au niveau critique, et relancé comme après une chute ([son battement]({{% relref "../dev-worker/_index.fr.md" %}})). Le battement est celui du worker : un module n'a rien à faire pour lui.
+ - **Une bibliothèque dont le constructeur plante ou ne rend jamais la main n'emporte pas ostserver** : sa sonde est un processus à elle, bornée à 30 s. La bibliothèque n'est pas publiée, et le journal dit pourquoi, comme une erreur.
+ - **Les autres sont prévenus** de la disparition d'un module, par un `dm` à une chute et à un retrait ; la requête d'un maître sans cible reçoit `nt`.
+ - **Les ordres sont remis dans l'ordre**, ceux gardés pendant un réveil compris.
+@@ -71,7 +74,7 @@ Ce que dit le guide tient ([Les profils]({{% relref "basics/profiles.fr.md" %}})
+ 
+ ## Ce que le cœur ne garantit pas
+ 
+-- **Un worker figé n'est pas vu.** Seule la fin de son processus compte comme une chute : un worker vivant dont la boucle d'événements est tenue n'est ni relancé ni signalé. Il ne répond à aucun `DU` dans la seconde (le module est alors donné `null` dans ce `DU`), et ses ordres attendent.
++- **Un module vivant qui s'est tu n'est pas vu.** La boucle de son worker tourne, donc il bat : un calcul dans un thread qui ne finit jamais, un équipement qui ne répond jamais, un état qui ne vient jamais ne sont ni relancés ni signalés ; seul le délai d'un maître voit un tel esclave. Une boucle tenue moins de 30 s ne l'est pas non plus : le worker ne répond à aucun `DU` dans la seconde (le module est alors donné `null` dans ce `DU`), et ses ordres attendent.
+ - **Une chute n'envoie rien à INDI** : une pose, un mouvement, les réglages que le module avait donnés continuent tels quels. ostserver ne sait pas quels ordres le module avait envoyés.
+ - **Une chute perd les valeurs non enregistrées** : le module relancé repart de son profil courant. Seul un repos les garde.
+ - **L'ordre d'une page vers un module dont le worker n'est pas encore connecté est écarté**, sans un mot.
+@@ -89,7 +92,7 @@ Ce que dit le guide tient ([Les profils]({{% relref "basics/profiles.fr.md" %}})
+ | Une pose lancée sans `sendModNewNumber()` (ni `requestCapture()`, qui l'appelle), par exemple par `sendNewNumber()` directement | La réception des images d'une caméra ne s'ouvre que par `sendModNewNumber()` sur `CCD_EXPOSURE`, pour cette capture, et se ferme quand son image arrive ou que sa pose échoue | **Rien** : l'image n'atteint jamais le module |
+ | `onOtherModuleEvent()` surchargé sans `listenToOtherModules()` | ostserver ne relaie à son worker aucun événement d'un autre module | **Rien** : la surcharge n'est jamais appelée (sauf pour `nt`) |
+ | Une surcharge d'`onAfterInit()` ou d'`updateProperty()` dans un `IndiModule` qui n'appelle pas d'abord celle d'`IndiModule` | Le travail propre d'`IndiModule` est sauté : la connexion au démarrage (`startup`), les listes d'appareils à une connexion, la fermeture de la réception d'une capture | **Rien** : des appareils absents de ses listes, des images d'autres captures |
+-| La boucle d'événements tenue plus d'1 s (un long calcul dans un gestionnaire) | Un `DU` attend 1 s le dump du module, puis donne le module `null` ; ses ordres attendent | **Rien**, mais une page qui lit l'entrée du module comme un objet rencontre `null` |
++| La boucle d'événements tenue plus d'1 s (un long calcul dans un gestionnaire) | Un `DU` attend 1 s le dump du module, puis donne le module `null` ; ses ordres attendent. Tenue 30 s, son battement s'arrête | **Rien** sous 30 s, mais une page qui lit l'entrée du module comme un objet rencontre `null`. **Le worker** à 30 s : tué comme figé, puis relancé |
+ | Un état laissé en `Error` | `isBusy()` est vrai en `Error` comme en `Busy` | **Rien** : un module à la demande ne se repose jamais |
+ | Un appel à `saveOstPropertiesToFile()`, `sendDump()`, `requestProfile()` ou `setProfile()` | Déclarés dans les en-têtes, définis nulle part : la bibliothèque du module se construit, et son worker la charge sans résoudre ses symboles | **Le worker**, à l'appel : « symbol lookup error », code de sortie 127 |
+ | `findGridRow()`, `getGridSize()` ou un `getGrid*()` par indice sur `mGlobalDatastore` | Dans un worker, `mGlobalDatastore` ne relaie que les trois lectures par clé ; les autres lisent une copie locale vide | **Rien** : `-1`, `0` ou des valeurs vides, sans un mot |
+diff --git a/documentation/content/dev/dev-module/contract.it.md b/documentation/content/dev/dev-module/contract.it.md
+index 0c14317c..91d8f132 100644
+--- a/documentation/content/dev/dev-module/contract.it.md
++++ b/documentation/content/dev/dev-module/contract.it.md
+@@ -38,6 +38,7 @@ La classificazione dei membri (API o interno, più sotto) è una prima classific
+ 
+ - **Gli eventi delle sue proprietà**: ogni cambiamento di un elemento o di una proprietà, inviato dal suo worker alle pagine, e ai moduli che ascoltano.
+ - **I suoi log** (`logInfo()` e gli altri): verso il log di ostserver e verso le pagine.
++- **Ciò che il suo worker scrive sul suo standard error** (`qDebug()`, `qWarning()`, i messaggi di una libreria): verso il log di ostserver, sotto il nome del modulo, al livello del suo tipo; non verso le pagine ([il processo del worker]({{% relref "../dev-worker/_index.it.md" %}})).
+ - **Le sue richieste** agli altri moduli: `otherModuleSetValue()`, `otherModuleCreateLine()`, `otherModuleRequestPropertyDump()`, `otherModuleRequestProfileLoad()`, `otherModuleQuery()`. Ognuna è instradata da ostserver verso il worker del suo destinatario.
+ - **Le sue letture del GlobalDatastore** tramite `mGlobalDatastore`: solo le tre letture per chiave, `getGridString()`, `getGridFloat()` e `getGridInt()` con una colonna di chiave e un valore di chiave, raggiungono il GlobalDatastore di ostserver. Ognuna **blocca il modulo fino a 1 s**, in attesa della risposta.
+ 
+@@ -54,7 +55,8 @@ Ciò che dice la guida vale ([I profili]({{% relref "basics/profiles.it.md" %}})
+ | **In funzione** | Il suo worker inoltra i suoi ordini e i suoi eventi | Gli ordini, in ordine; gli eventi degli altri moduli se ascolta | — |
+ | **Il riposo** | Per un modulo segnato *su richiesta* (dalla sua configurazione o dal suo `ML`), dopo non aver fatto nulla per il ritardo di riposo (`--restdelay`, 60 s per impostazione predefinita): ostserver gli chiede di riposare. Accetta solo se il suo stato non è né `Busy` né `Error` e se, durante quel ritardo, non ha ricevuto alcun ordine e il suo stato non è cambiato; altrimenti gli viene richiesto più tardi. Accetta inviando il suo dump completo e i suoi valori, poi il suo processo termina | Nulla prima della sua fine: il suo distruttore viene eseguito | Le sue ultime parole: ciò che dice dopo aver accettato non lo legge nessuno. Mentre riposa, un `DU` dà il suo ultimo dump, un ordine lo risveglia, un annullamento (`actions.abort*`, `actions.stop`) o una richiesta di dump di una proprietà (`DP`) viene scartato |
+ | **Il risveglio** | Un ordine per un modulo a riposo: ostserver riavvia il suo worker e tiene l'ordine, e quelli che seguono, finché il modulo può eseguirli | Un nuovo processo, il suo avvio di nuovo, con `resumingFromRest()` vero. Ripristinati sopra il suo profilo: i valori del suo profilo come erano, e quelli delle proprietà che una pagina scrive e che nessun profilo tiene (non in sola lettura, senza griglia) | Il resto del suo stato: i suoi membri, le sue griglie fuori dal suo profilo, la sua connessione INDI, che è nuova. I suoi ordini arrivano dopo il suo `ready`: subito per un `Basemodule`, una volta tornati i suoi dispositivi INDI per un `IndiModule`, 10 s al massimo. Un risveglio che richiede più di 30 s conta come una caduta |
+-| **La caduta** | Il suo processo termina senza che gli sia stato chiesto (un crash, un'uscita propria) | Nulla: né distruttore, né ultima parola | — Le pagine e gli altri moduli ricevono la sua scomparsa (`dm`); la richiesta di un master che ostserver teneva ancora per lui riceve `nt` |
++| **La caduta** | Il suo processo termina senza che gli sia stato chiesto (un crash, un'uscita propria, l'uccisione di un worker bloccato, sotto) | Nulla: né distruttore, né ultima parola | — Le pagine e gli altri moduli ricevono la sua scomparsa (`dm`); la richiesta di un master che ostserver teneva ancora per lui riceve `nt` |
++| **Il blocco** | Il suo worker non invia alcun battito per 30 s: il suo ciclo di eventi, quello in cui girano i suoi gestori, è trattenuto (un gestore che non restituisce mai il controllo, uno stallo, un processo fermato). ostserver lo registra come critico e lo uccide: una caduta | Nulla: né distruttore, né ultima parola | — Come a una caduta: la sua scomparsa (`dm`), poi il suo riavvio. Trattenuto meno di 30 s, nulla: il worker continua |
+ | **Il riavvio** | Dopo una caduta, ostserver lo ricarica da solo, sul suo profilo corrente, dopo 1 s, poi 2, 4, 8, 16 s se ricade. La sua sesta caduta di fila lo mette da parte: nulla lo riavvia finché non viene caricato di nuovo. Una caduta conta di fila salvo se il worker era registrato da 60 s | Un nuovo processo e il suo avvio, sul suo profilo corrente | I suoi valori non salvati: una caduta li perde, a differenza di un riposo. Durante il ritardo di riavvio il modulo è assente: l'ordine di una pagina verso di lui è rifiutato come modulo sconosciuto, la richiesta di un master riceve `nt` |
+ | **Il rifiuto** | Un worker che parla un'altra versione della busta ([la versione, e il rifiuto]({{% relref "../dev-worker/_index.it.md" %}})): non registrato, invitato a terminare, mai riavviato. Una sonda di un'altra versione: la libreria non viene letta | Il suo processo termina | I suoi ordini: registrati come errori, non consegnati |
+ | **La rimozione** | `MK`: ostserver chiede al suo worker di terminare, poi lo termina dopo 2 s se non l'ha fatto | Il suo distruttore viene eseguito, se termina entro 2 s | — Le pagine e gli altri moduli ricevono la sua scomparsa (`dm`); una richiesta che lo attendeva riceve `nt` |
+@@ -62,6 +64,7 @@ Ciò che dice la guida vale ([I profili]({{% relref "basics/profiles.it.md" %}})
+ ## Ciò che il nucleo garantisce
+ 
+ - **La caduta di un modulo non trascina né ostserver né un altro modulo**: ogni modulo è un processo suo. ostserver la registra come critica, lo toglie dalle liste dei moduli e delle famiglie caricati, e lo riavvia (sopra).
++- **Un worker bloccato viene visto**: un worker il cui ciclo di eventi è trattenuto 30 s viene ucciso, registrato come critico, e riavviato come dopo una caduta ([il suo battito]({{% relref "../dev-worker/_index.it.md" %}})). Il battito è del worker: un modulo non ha nulla da fare per esso.
+ - **Una libreria il cui costruttore va in crash o non restituisce mai il controllo non trascina ostserver**: la sua sonda è un processo suo, limitato a 30 s. La libreria non viene pubblicata, e il log dice perché, come errore.
+ - **Gli altri sono avvisati** della scomparsa di un modulo, con un `dm` a una caduta e a una rimozione; la richiesta di un master senza destinatario riceve `nt`.
+ - **Gli ordini sono consegnati in ordine**, compresi quelli tenuti durante un risveglio.
+@@ -71,7 +74,7 @@ Ciò che dice la guida vale ([I profili]({{% relref "basics/profiles.it.md" %}})
+ 
+ ## Ciò che il nucleo non garantisce
+ 
+-- **Un worker bloccato non viene visto.** Solo la fine del suo processo conta come caduta: un worker vivo il cui ciclo di eventi è trattenuto non viene né riavviato né segnalato. Non risponde ad alcun `DU` entro 1 s (il modulo viene allora dato `null` in quel `DU`), e i suoi ordini attendono.
++- **Un modulo vivo che si è zittito non viene visto.** Il ciclo del suo worker gira, quindi batte: un calcolo in un thread che non finisce mai, un dispositivo che non risponde mai, uno stato che non arriva mai non vengono né riavviati né segnalati; solo la scadenza di un master vede un tale slave. Né un ciclo trattenuto meno di 30 s: il worker non risponde ad alcun `DU` entro 1 s (il modulo viene allora dato `null` in quel `DU`), e i suoi ordini attendono.
+ - **Una caduta non invia nulla a INDI**: una posa, un movimento, le impostazioni che il modulo aveva dato continuano così come sono. ostserver non sa quali ordini il modulo avesse inviato.
+ - **Una caduta perde i valori non salvati**: il modulo riavviato riparte dal suo profilo corrente. Solo un riposo li tiene.
+ - **L'ordine di una pagina verso un modulo il cui worker non è ancora collegato viene scartato**, senza una parola.
+@@ -89,7 +92,7 @@ Ciò che dice la guida vale ([I profili]({{% relref "basics/profiles.it.md" %}})
+ | Una posa avviata senza `sendModNewNumber()` (né `requestCapture()`, che lo chiama), per esempio direttamente con `sendNewNumber()` | La ricezione delle immagini di una camera si apre solo con `sendModNewNumber()` su `CCD_EXPOSURE`, per quella cattura, e si chiude quando la sua immagine arriva o la sua posa fallisce | **Nulla**: l'immagine non raggiunge mai il modulo |
+ | `onOtherModuleEvent()` sovrascritto senza `listenToOtherModules()` | ostserver non inoltra al suo worker alcun evento di un altro modulo | **Nulla**: la sovrascrittura non viene mai chiamata (salvo per `nt`) |
+ | Una sovrascrittura di `onAfterInit()` o di `updateProperty()` in un `IndiModule` che non chiama prima quella di `IndiModule` | Il lavoro proprio di `IndiModule` viene saltato: la connessione all'avvio (`startup`), le liste dei dispositivi a una connessione, la chiusura della ricezione di una cattura | **Nulla**: dispositivi assenti dalle sue liste, immagini di altre catture |
+-| Il ciclo di eventi trattenuto più di 1 s (un lungo calcolo in un gestore) | Un `DU` attende 1 s il dump del modulo, poi dà il modulo `null`; i suoi ordini attendono | **Nulla**, ma una pagina che legge la voce del modulo come un oggetto incontra `null` |
++| Il ciclo di eventi trattenuto più di 1 s (un lungo calcolo in un gestore) | Un `DU` attende 1 s il dump del modulo, poi dà il modulo `null`; i suoi ordini attendono. Trattenuto 30 s, il suo battito si ferma | **Nulla** sotto 30 s, ma una pagina che legge la voce del modulo come un oggetto incontra `null`. **Il worker** a 30 s: ucciso come bloccato, poi riavviato |
+ | Uno stato lasciato in `Error` | `isBusy()` è vero in `Error` come in `Busy` | **Nulla**: un modulo su richiesta non riposa mai |
+ | Una chiamata a `saveOstPropertiesToFile()`, `sendDump()`, `requestProfile()` o `setProfile()` | Dichiarati negli header, definiti da nessuna parte: la libreria del modulo si compila, e il suo worker la carica senza risolverne i simboli | **Il worker**, alla chiamata: « symbol lookup error », codice d'uscita 127 |
+ | `findGridRow()`, `getGridSize()` o un `getGrid*()` per indice su `mGlobalDatastore` | In un worker, `mGlobalDatastore` inoltra solo le tre letture per chiave; le altre leggono una copia locale vuota | **Nulla**: `-1`, `0` o valori vuoti, senza una parola |
+diff --git a/documentation/content/dev/dev-worker/_index.de.md b/documentation/content/dev/dev-worker/_index.de.md
+index 27028f44..60a4452e 100644
+--- a/documentation/content/dev/dev-worker/_index.de.md
++++ b/documentation/content/dev/dev-worker/_index.de.md
+@@ -22,12 +22,15 @@ ostserver startet `ost-worker`, neben ihm installiert, mit diesen Argumenten (`-
+ | `--webroot` | der Ordner der Dateien, die es veröffentlicht |
+ | `--dbpath` | der Ordner der Datenbank von OST |
+ | `--minfree` | der freie Speicherplatz in Prozent, unter dem es kein Bild schreibt |
++| `--module-worker-beat` | die Periode seines Herzschlags in ms: einmal registriert, sendet der Worker in diesem Abstand `beat` (unten) |
+ | `--module-worker-resume` | vorhanden, wenn der Worker aus einer Ruhe zurückkommt (unten, `ready`) |
+ | `--module-worker-restore` | eine JSON-Datei der wiederherzustellenden Werte, von ostserver geschrieben, zu lesen und dann zu löschen (unten, `restAnswer`) |
+ | `--module-worker-probe` | der Pfad einer Modulbibliothek: der Worker ist eine Sonde, die nur die Beschreibung dieser Bibliothek sendet (unten, `description`); nur mit `--module-worker-socket` angegeben |
+ 
+ ostserver startet immer `ost-worker`: ein Worker, der als anderes Programm geschrieben ist, wird von OST heute nicht gestartet.
+ 
++Seine **Standardfehlerausgabe** liest ostserver Zeile für Zeile in sein Protokoll, unter dem Namen des Moduls, vom Start des Workers an, auch vor seiner Registrierung: eine Bibliothek, die sich nicht laden lässt, sagt dort warum. `ost-worker` schreibt die Meldungen von Qt dort als `<type> <message>`, deren Typ (`debug`, `info`, `warning`, `critical`, `fatal`) die Stufe angibt; jede andere Zeile ist eine Warnung. Diese Zeilen gehen nur ins Protokoll, nicht an die Seiten. Seine Standardausgabe geht in die von ostserver. Ein Worker, den ostserver gar nicht starten kann, wird als Fehler protokolliert, der das Modul und die Ursache nennt.
++
+ ## Der Socket und die Rahmung
+ 
+ - **Der Socket**: ostserver lauscht auf einem lokalen Qt-Server mit dem Namen aus `--module-worker-socket`. Unter Linux ist es ein Unix-Domain-Socket im Stream-Modus, dessen Pfad dieser Name im temporären Verzeichnis von ostserver ist (`$TMPDIR` oder `/tmp`), es sei denn, der Name ist selbst ein absoluter Pfad. Der Worker verbindet sich einmal, bei seinem Start.
+@@ -36,18 +39,18 @@ ostserver startet immer `ost-worker`: ein Worker, der als anderes Programm gesch
+ 
+ ## Die Version und die Ablehnung
+ 
+-Die erste Nachricht eines Workers ist `register`, und ihr Feld `envelope` ist die Version des Umschlags, die er spricht. **Die aktuelle Version ist 3.** ostserver vergleicht sie mit seiner eigenen:
++Die erste Nachricht eines Workers ist `register`, und ihr Feld `envelope` ist die Version des Umschlags, die er spricht. **Die aktuelle Version ist 4.** ostserver vergleicht sie mit seiner eigenen:
+ 
+ - dieselbe: der Worker wird registriert;
+ - eine andere (oder keine: ein Worker, der älter als die Version ist, hat Version 0): der Worker wird **abgelehnt**. ostserver protokolliert es als Fehler und nennt beide Versionen; das Modul wird nicht registriert (keine Liste der geladenen Module nennt es, ein `DU` lässt es aus); ostserver sendet `terminate`, und das Ende des Workers gilt nicht als Absturz: **nichts startet ihn wieder**, weder der Neustart nach einem Absturz noch das Wecken eines Moduls auf Abruf. Das Modul bleibt in der Konfiguration von ostserver (ein `CS` speichert es), ein an es gerichteter Befehl wird protokolliert und nicht zugestellt, `MK` entfernt es, und das nächste `ML` oder `CL` startet wieder einen Worker.
+ 
+-Die Version ändert sich, wenn sich eine Nachricht, ein Feld oder seine Bedeutung ändert. Version 2 hat die `id` von `requestDump` und `dumpAnswer` hinzugefügt; Version 3 `description`, die Antwort einer Sonde.
++Die Version ändert sich, wenn sich eine Nachricht, ein Feld oder seine Bedeutung ändert. Version 2 hat die `id` von `requestDump` und `dumpAnswer` hinzugefügt; Version 3 `description`, die Antwort einer Sonde; Version 4 `beat`, den Herzschlag des Workers.
+ 
+ ## Der Ablauf einer Sitzung
+ 
+ 1. ostserver startet den Worker; der Worker lädt sein Modul und verbindet sich.
+ 2. Der Worker sendet `register`, dann den vollständigen Dump des Moduls als Modulereignis `aa`: er kündigt das Modul allen Clients an.
+-3. Danach, in beliebiger Reihenfolge: die Ereignisse des Moduls, seine Protokollzeilen, seine Anfragen an andere Module, die Befehle und Anfragen von ostserver.
++3. Danach, in beliebiger Reihenfolge: die Ereignisse des Moduls, seine Protokollzeilen, seine Anfragen an andere Module, die Befehle und Anfragen von ostserver, und der `beat` des Workers.
+ 4. Das Ende: `terminate`, der von ostserver geschlossene Socket (der Worker beendet sich dann), oder eine Ruhe (`rest`, `restAnswer`).
+ 
+ ## Eine Sonde: die Beschreibung einer Bibliothek
+@@ -162,6 +165,10 @@ Angenommen, beendet sich der Worker gleich danach; ostserver behält `dump` und
+ 
+ `{"cmd": "ready"}`, einmal, von einem mit `--module-worker-resume` gestarteten Worker, wenn sein Modul Befehle annehmen kann (verbunden, seine Geräte zurück). ostserver stellt dann die zurückgehaltenen Befehle in ihrer Reihenfolge zu. Ohne es binnen 30 s gilt der Worker als abgestürzt.
+ 
++### `beat`
++
++`{"cmd": "beat"}`, der Herzschlag des Workers: ab seinem `register` alle `--module-worker-beat` ms, gesendet aus der Ereignisschleife, in der die Handler seines Moduls laufen, sodass ein Handler, der diese Schleife blockiert, auch den Herzschlag blockiert. ostserver gibt die Periode vor (5 000 ms) und hält die Frist (30 000 ms): beide sind einmal definiert, in `src/moduleenvelope.h`, und ostserver protokolliert sie bei seinem Start (« Worker heartbeat »). Ein registrierter Worker, von dem während der Frist kein `beat` gekommen ist, ist **eingefroren**: ostserver protokolliert es auf der kritischen Stufe (« Module X frozen: no heartbeat from its worker for N s »), beendet ihn hart, und sein Ende ist ein Absturz wie jeder andere: die anderen Module werden benachrichtigt (`dm`), und das Modul wird neu gestartet, mit der Wartezeit und der Obergrenze eines Absturzes. Was ostserver empfangen und noch nicht gelesen hat, zählt: eine blockierte Schleife von ostserver selbst ist kein Einfrieren des Workers. Nichts wird überwacht, solange kein Worker läuft (ein ruhendes Modul), noch bei einem abgelehnten Worker, einem, dessen Ende angefordert wurde, oder einem, der die Ruhe angenommen hat.
++
+ ## Von ostserver an den Worker
+ 
+ ### Der Befehl
+diff --git a/documentation/content/dev/dev-worker/_index.en.md b/documentation/content/dev/dev-worker/_index.en.md
+index f84ddeb2..d48d369e 100644
+--- a/documentation/content/dev/dev-worker/_index.en.md
++++ b/documentation/content/dev/dev-worker/_index.en.md
+@@ -22,12 +22,15 @@ ostserver starts `ost-worker`, installed beside it, with these arguments (`--nam
+ | `--webroot` | the folder of the files it publishes |
+ | `--dbpath` | the folder of OST's database |
+ | `--minfree` | the free disk space, in percent, under which it writes no image |
++| `--module-worker-beat` | the period of its heartbeat, in ms: once registered, the worker sends `beat` that often (below) |
+ | `--module-worker-resume` | present when the worker comes back from a rest (below, `ready`) |
+ | `--module-worker-restore` | a JSON file of the values to restore, written by ostserver, to read then delete (below, `restAnswer`) |
+ | `--module-worker-probe` | the path of a module library: the worker is a probe, which only sends that library's description (below, `description`); given with `--module-worker-socket` alone |
+ 
+ ostserver always starts `ost-worker`: a worker written as another executable is not started by OST today.
+ 
++Its **standard error** is read by ostserver, line by line, into its log under the module's name, from the worker's start, before its registration too: a library that does not load says why there. `ost-worker` writes Qt's messages there as `<type> <message>`, whose type (`debug`, `info`, `warning`, `critical`, `fatal`) gives the level; any other line is a warning. These lines go to the log only, not to the pages. Its standard output goes to ostserver's own. A worker that ostserver cannot start at all is logged as an error that names the module and the cause.
++
+ ## The socket and the framing
+ 
+ - **The socket**: ostserver listens on a Qt local server named by `--module-worker-socket`. On Linux it is a Unix-domain stream socket whose path is that name in ostserver's temporary directory (`$TMPDIR`, or `/tmp`), unless the name is itself an absolute path. The worker connects to it once, at its start.
+@@ -36,18 +39,18 @@ ostserver always starts `ost-worker`: a worker written as another executable is
+ 
+ ## The version, and the refusal
+ 
+-The first message a worker sends is `register`, and its field `envelope` is the version of the envelope it speaks. **The current version is 3.** ostserver compares it with its own:
++The first message a worker sends is `register`, and its field `envelope` is the version of the envelope it speaks. **The current version is 4.** ostserver compares it with its own:
+ 
+ - the same: the worker is registered;
+ - another (or none: a worker older than the version is version 0): the worker is **refused**. ostserver logs it as an error, naming both versions; the module is not registered (no list of loaded modules names it, a `DU` leaves it out); ostserver sends `terminate`, and the end of the worker is not taken for a fall: **nothing starts it again**, neither the restart of a fall nor the wake of a module on demand. The module stays in ostserver's configuration (a `CS` saves it), an order addressed to it is logged and not delivered, `MK` removes it, and the next `ML` or `CL` starts a worker again.
+ 
+-The version changes when a message, a field or its meaning changes. Version 2 added the `id` of `requestDump` and `dumpAnswer`; version 3, `description`, a probe's answer.
++The version changes when a message, a field or its meaning changes. Version 2 added the `id` of `requestDump` and `dumpAnswer`; version 3, `description`, a probe's answer; version 4, `beat`, the worker's heartbeat.
+ 
+ ## The order of a session
+ 
+ 1. ostserver starts the worker; the worker loads its module and connects.
+ 2. The worker sends `register`, then the module's full dump as a module event `aa`: it announces the module to every client.
+-3. Then, in any order: the module's events, its logs, its requests to other modules, ostserver's orders and requests.
++3. Then, in any order: the module's events, its logs, its requests to other modules, ostserver's orders and requests, and the worker's `beat`.
+ 4. The end: `terminate`, the socket closed by ostserver (the worker then exits), or a rest (`rest`, `restAnswer`).
+ 
+ ## A probe: a library's description
+@@ -162,6 +165,10 @@ Accepted, the worker exits right after it; ostserver keeps `dump` and `restore`,
+ 
+ `{"cmd": "ready"}`, once, from a worker started with `--module-worker-resume`, when its module can take orders (connected, its devices back). ostserver then delivers the orders it held, in order. Without it within 30 s, the worker is taken for fallen.
+ 
++### `beat`
++
++`{"cmd": "beat"}`, the worker's heartbeat: from its `register` on, every `--module-worker-beat` ms, sent from the event loop its module's handlers run in, so that a handler that holds that loop holds the beat too. ostserver gives the period (5 000 ms) and holds the deadline (30 000 ms): both are defined once, in `src/moduleenvelope.h`, and ostserver logs them at its start (« Worker heartbeat »). A registered worker from which no `beat` has come for the deadline is **frozen**: ostserver logs it at the critical level (« Module X frozen: no heartbeat from its worker for N s »), kills it, and its end is a fall like any other: the other modules are told (`dm`), and the module is restarted, with the backoff and the cap of a fall. What ostserver has received and not read yet counts: ostserver's own loop held is no freeze of the worker. Nothing is watched while no worker runs (a module at rest), nor for a worker refused, asked to end, or that accepted to rest.
++
+ ## From ostserver to the worker
+ 
+ ### The order
+diff --git a/documentation/content/dev/dev-worker/_index.es.md b/documentation/content/dev/dev-worker/_index.es.md
+index 3073dd84..16dc6746 100644
+--- a/documentation/content/dev/dev-worker/_index.es.md
++++ b/documentation/content/dev/dev-worker/_index.es.md
+@@ -22,12 +22,15 @@ ostserver lanza `ost-worker`, instalado a su lado, con estos argumentos (`--nomb
+ | `--webroot` | la carpeta de los archivos que publica |
+ | `--dbpath` | la carpeta de la base de datos de OST |
+ | `--minfree` | el espacio libre en disco, en porcentaje, por debajo del cual no escribe ninguna imagen |
++| `--module-worker-beat` | el período de su latido, en ms: una vez registrado, el worker envía `beat` con ese intervalo (abajo) |
+ | `--module-worker-resume` | presente cuando el worker vuelve de un reposo (más abajo, `ready`) |
+ | `--module-worker-restore` | un archivo JSON de los valores que restaurar, escrito por ostserver, que se lee y luego se borra (más abajo, `restAnswer`) |
+ | `--module-worker-probe` | la ruta de una biblioteca de módulo: el worker es una sonda, que solo envía la descripción de esa biblioteca (más abajo, `description`); dado solo con `--module-worker-socket` |
+ 
+ ostserver lanza siempre `ost-worker`: un worker escrito como otro ejecutable no lo lanza OST hoy.
+ 
++Su **salida de error estándar** la lee ostserver, línea a línea, en su registro bajo el nombre del módulo, desde el lanzamiento del worker, también antes de su registro: una biblioteca que no se carga dice ahí por qué. `ost-worker` escribe ahí los mensajes de Qt como `<type> <message>`, cuyo tipo (`debug`, `info`, `warning`, `critical`, `fatal`) da el nivel; cualquier otra línea es una advertencia. Estas líneas van solo al registro, no a las páginas. Su salida estándar va a la de ostserver. Un worker que ostserver no puede lanzar en absoluto se registra como un error que nombra el módulo y la causa.
++
+ ## El socket y el encuadre
+ 
+ - **El socket**: ostserver escucha en un servidor local de Qt con el nombre de `--module-worker-socket`. En Linux es un socket de dominio Unix en modo flujo, cuya ruta es ese nombre en el directorio temporal de ostserver (`$TMPDIR`, o `/tmp`), salvo que el nombre sea él mismo una ruta absoluta. El worker se conecta una vez, al arrancar.
+@@ -36,18 +39,18 @@ ostserver lanza siempre `ost-worker`: un worker escrito como otro ejecutable no
+ 
+ ## La versión, y el rechazo
+ 
+-El primer mensaje que envía un worker es `register`, y su campo `envelope` es la versión del sobre que habla. **La versión actual es 3.** ostserver la compara con la suya:
++El primer mensaje que envía un worker es `register`, y su campo `envelope` es la versión del sobre que habla. **La versión actual es 4.** ostserver la compara con la suya:
+ 
+ - la misma: el worker queda registrado;
+ - otra (o ninguna: un worker anterior a la versión tiene la versión 0): el worker es **rechazado**. ostserver lo registra en su diario como un error, nombrando ambas versiones; el módulo no queda registrado (ninguna lista de módulos cargados lo nombra, un `DU` lo deja fuera); ostserver envía `terminate`, y el fin del worker no se toma por una caída: **nada lo vuelve a lanzar**, ni el relanzamiento de una caída ni el despertar de un módulo bajo demanda. El módulo sigue en la configuración de ostserver (un `CS` lo guarda), una orden dirigida a él se registra y no se entrega, `MK` lo retira, y el `ML` o el `CL` siguiente vuelve a lanzar un worker.
+ 
+-La versión cambia cuando cambia un mensaje, un campo o su sentido. La versión 2 añadió el `id` de `requestDump` y de `dumpAnswer`; la versión 3, `description`, la respuesta de una sonda.
++La versión cambia cuando cambia un mensaje, un campo o su sentido. La versión 2 añadió el `id` de `requestDump` y de `dumpAnswer`; la versión 3, `description`, la respuesta de una sonda; la versión 4, `beat`, el latido del worker.
+ 
+ ## El orden de una sesión
+ 
+ 1. ostserver lanza el worker; el worker carga su módulo y se conecta.
+ 2. El worker envía `register`, y luego el dump completo del módulo como un evento de módulo `aa`: anuncia el módulo a todos los clientes.
+-3. Después, en cualquier orden: los eventos del módulo, sus líneas de diario, sus peticiones a otros módulos, las órdenes y las peticiones de ostserver.
++3. Después, en cualquier orden: los eventos del módulo, sus líneas de diario, sus peticiones a otros módulos, las órdenes y las peticiones de ostserver, y el `beat` del worker.
+ 4. El final: `terminate`, el socket cerrado por ostserver (el worker termina entonces), o un reposo (`rest`, `restAnswer`).
+ 
+ ## Una sonda: la descripción de una biblioteca
+@@ -162,6 +165,10 @@ Aceptado, el worker termina justo después; ostserver guarda `dump` y `restore`,
+ 
+ `{"cmd": "ready"}`, una vez, desde un worker lanzado con `--module-worker-resume`, cuando su módulo puede tomar órdenes (conectado, sus equipos de vuelta). ostserver entrega entonces las órdenes que retenía, en orden. Sin él en 30 s, el worker se da por caído.
+ 
++### `beat`
++
++`{"cmd": "beat"}`, el latido del worker: a partir de su `register`, cada `--module-worker-beat` ms, enviado desde el bucle de eventos en el que corren los manejadores de su módulo, de modo que un manejador que retiene ese bucle retiene también el latido. ostserver da el período (5 000 ms) y guarda el plazo (30 000 ms): ambos se definen una sola vez, en `src/moduleenvelope.h`, y ostserver los registra al arrancar (« Worker heartbeat »). Un worker registrado del que no ha llegado ningún `beat` durante el plazo está **congelado**: ostserver lo registra en el nivel crítico (« Module X frozen: no heartbeat from its worker for N s »), lo mata, y su fin es una caída como cualquier otra: los otros módulos son avisados (`dm`), y el módulo se reinicia, con la espera y el tope de una caída. Lo que ostserver ha recibido y aún no ha leído cuenta: el bucle de ostserver retenido no es una congelación del worker. No se vigila nada mientras no corre ningún worker (un módulo en reposo), ni para un worker rechazado, al que se pidió terminar, o que aceptó el reposo.
++
+ ## De ostserver al worker
+ 
+ ### La orden
+diff --git a/documentation/content/dev/dev-worker/_index.fr.md b/documentation/content/dev/dev-worker/_index.fr.md
+index 614de0f2..9ed18d40 100644
+--- a/documentation/content/dev/dev-worker/_index.fr.md
++++ b/documentation/content/dev/dev-worker/_index.fr.md
+@@ -22,12 +22,15 @@ ostserver lance `ost-worker`, installé à côté de lui, avec ces arguments (`-
+ | `--webroot` | le dossier des fichiers qu'il publie |
+ | `--dbpath` | le dossier de la base d'OST |
+ | `--minfree` | l'espace disque libre, en pourcent, sous lequel il n'écrit aucune image |
++| `--module-worker-beat` | la période de son battement, en ms : une fois enregistré, le worker envoie `beat` à ce rythme (plus bas) |
+ | `--module-worker-resume` | présent quand le worker revient d'un repos (plus bas, `ready`) |
+ | `--module-worker-restore` | un fichier JSON des valeurs à restaurer, écrit par ostserver, à lire puis supprimer (plus bas, `restAnswer`) |
+ | `--module-worker-probe` | le chemin d'une bibliothèque de module : le worker est une sonde, qui envoie seulement la description de cette bibliothèque (plus bas, `description`) ; donné avec `--module-worker-socket` seul |
+ 
+ ostserver lance toujours `ost-worker` : un worker écrit comme un autre exécutable n'est pas lancé par OST aujourd'hui.
+ 
++Sa **sortie d'erreur** est lue par ostserver, ligne à ligne, dans son journal sous le nom du module, dès le lancement du worker, avant son enregistrement aussi : une bibliothèque qui ne se charge pas y dit pourquoi. `ost-worker` y écrit les messages de Qt sous la forme `<type> <message>`, dont le type (`debug`, `info`, `warning`, `critical`, `fatal`) donne le niveau ; toute autre ligne est un avertissement. Ces lignes vont au journal seul, pas aux pages. Sa sortie standard va à celle d'ostserver. Un worker qu'ostserver ne peut pas lancer du tout est journalisé comme une erreur qui nomme le module et la cause.
++
+ ## La socket et le cadrage
+ 
+ - **La socket** : ostserver écoute sur un serveur local Qt nommé par `--module-worker-socket`. Sous Linux, c'est une socket de domaine Unix en mode flux, dont le chemin est ce nom dans le répertoire temporaire d'ostserver (`$TMPDIR`, ou `/tmp`), sauf si le nom est lui-même un chemin absolu. Le worker s'y connecte une fois, à son démarrage.
+@@ -36,18 +39,18 @@ ostserver lance toujours `ost-worker` : un worker écrit comme un autre exécuta
+ 
+ ## La version, et le refus
+ 
+-Le premier message qu'envoie un worker est `register`, et son champ `envelope` est la version de l'enveloppe qu'il parle. **La version actuelle est 3.** ostserver la compare à la sienne :
++Le premier message qu'envoie un worker est `register`, et son champ `envelope` est la version de l'enveloppe qu'il parle. **La version actuelle est 4.** ostserver la compare à la sienne :
+ 
+ - la même : le worker est enregistré ;
+ - une autre (ou aucune : un worker antérieur à la version est en version 0) : le worker est **refusé**. ostserver le journalise comme une erreur, en nommant les deux versions ; le module n'est pas enregistré (aucune liste des modules chargés ne le nomme, un `DU` le laisse de côté) ; ostserver envoie `terminate`, et la fin du worker n'est pas prise pour une chute : **rien ne le relance**, ni la relance d'une chute ni le réveil d'un module à la demande. Le module reste dans la configuration d'ostserver (un `CS` l'enregistre), un ordre qui lui est adressé est journalisé et non livré, `MK` le retire, et le `ML` ou le `CL` suivant relance un worker.
+ 
+-La version change quand un message, un champ ou son sens change. La version 2 a ajouté l'`id` de `requestDump` et de `dumpAnswer` ; la version 3, `description`, la réponse d'une sonde.
++La version change quand un message, un champ ou son sens change. La version 2 a ajouté l'`id` de `requestDump` et de `dumpAnswer` ; la version 3, `description`, la réponse d'une sonde ; la version 4, `beat`, le battement du worker.
+ 
+ ## L'ordre d'une session
+ 
+ 1. ostserver lance le worker ; le worker charge son module et se connecte.
+ 2. Le worker envoie `register`, puis le dump complet du module, comme un événement de module `aa` : il annonce le module à tous les clients.
+-3. Ensuite, dans n'importe quel ordre : les événements du module, ses journaux, ses requêtes aux autres modules, les ordres et les demandes d'ostserver.
++3. Ensuite, dans n'importe quel ordre : les événements du module, ses journaux, ses requêtes aux autres modules, les ordres et les demandes d'ostserver, et le `beat` du worker.
+ 4. La fin : `terminate`, la socket fermée par ostserver (le worker sort alors), ou un repos (`rest`, `restAnswer`).
+ 
+ ## Une sonde : la description d'une bibliothèque
+@@ -162,6 +165,10 @@ Accepté, le worker sort juste après ; ostserver garde `dump` et `restore`, et
+ 
+ `{"cmd": "ready"}`, une fois, d'un worker lancé avec `--module-worker-resume`, quand son module peut prendre des ordres (connecté, ses équipements revenus). ostserver livre alors les ordres qu'il gardait, dans l'ordre. Sans lui sous 30 s, le worker est tenu pour tombé.
+ 
++### `beat`
++
++`{"cmd": "beat"}`, le battement du worker : à partir de son `register`, toutes les `--module-worker-beat` ms, envoyé depuis la boucle d'événements où tournent les gestionnaires de son module, de sorte qu'un gestionnaire qui tient cette boucle tient aussi le battement. ostserver donne la période (5 000 ms) et tient le délai (30 000 ms) : les deux sont définis une seule fois, dans `src/moduleenvelope.h`, et ostserver les journalise à son démarrage (« Worker heartbeat »). Un worker enregistré dont aucun `beat` n'est venu pendant le délai est **figé** : ostserver le journalise au niveau critique (« Module X frozen: no heartbeat from its worker for N s »), le tue, et sa fin est une chute comme une autre : les autres modules sont prévenus (`dm`), et le module est relancé, avec le recul et le plafond d'une chute. Ce qu'ostserver a reçu et pas encore lu compte : la boucle d'ostserver tenue n'est pas un gel du worker. Rien n'est surveillé tant qu'aucun worker ne tourne (un module au repos), ni pour un worker refusé, à qui la fin a été demandée, ou qui a accepté le repos.
++
+ ## D'ostserver vers le worker
+ 
+ ### L'ordre
+diff --git a/documentation/content/dev/dev-worker/_index.it.md b/documentation/content/dev/dev-worker/_index.it.md
+index b61a2b57..db262aa3 100644
+--- a/documentation/content/dev/dev-worker/_index.it.md
++++ b/documentation/content/dev/dev-worker/_index.it.md
+@@ -22,12 +22,15 @@ ostserver avvia `ost-worker`, installato accanto a lui, con questi argomenti (`-
+ | `--webroot` | la cartella dei file che pubblica |
+ | `--dbpath` | la cartella del database di OST |
+ | `--minfree` | lo spazio libero su disco, in percentuale, sotto il quale non scrive alcuna immagine |
++| `--module-worker-beat` | il periodo del suo battito, in ms: una volta registrato, il worker invia `beat` con questo ritmo (sotto) |
+ | `--module-worker-resume` | presente quando il worker torna da un riposo (più sotto, `ready`) |
+ | `--module-worker-restore` | un file JSON dei valori da ripristinare, scritto da ostserver, da leggere e poi cancellare (più sotto, `restAnswer`) |
+ | `--module-worker-probe` | il percorso di una libreria di modulo: il worker è una sonda, che invia solo la descrizione di quella libreria (più sotto, `description`); dato solo con `--module-worker-socket` |
+ 
+ ostserver avvia sempre `ost-worker`: un worker scritto come un altro eseguibile oggi non viene avviato da OST.
+ 
++Il suo **standard error** è letto da ostserver, riga per riga, nel suo log sotto il nome del modulo, dall'avvio del worker, anche prima della sua registrazione: una libreria che non si carica vi dice perché. `ost-worker` vi scrive i messaggi di Qt come `<type> <message>`, il cui tipo (`debug`, `info`, `warning`, `critical`, `fatal`) dà il livello; ogni altra riga è un avviso. Queste righe vanno solo al log, non alle pagine. Il suo standard output va a quello di ostserver. Un worker che ostserver non riesce affatto ad avviare è registrato come un errore che nomina il modulo e la causa.
++
+ ## Il socket e l'incorniciatura
+ 
+ - **Il socket**: ostserver ascolta su un server locale Qt chiamato con il nome di `--module-worker-socket`. Su Linux è un socket di dominio Unix in modalità flusso, il cui percorso è quel nome nella cartella temporanea di ostserver (`$TMPDIR`, o `/tmp`), a meno che il nome non sia esso stesso un percorso assoluto. Il worker vi si connette una volta, all'avvio.
+@@ -36,18 +39,18 @@ ostserver avvia sempre `ost-worker`: un worker scritto come un altro eseguibile
+ 
+ ## La versione, e il rifiuto
+ 
+-Il primo messaggio che un worker invia è `register`, e il suo campo `envelope` è la versione della busta che parla. **La versione attuale è 3.** ostserver la confronta con la propria:
++Il primo messaggio che un worker invia è `register`, e il suo campo `envelope` è la versione della busta che parla. **La versione attuale è 4.** ostserver la confronta con la propria:
+ 
+ - la stessa: il worker è registrato;
+ - un'altra (o nessuna: un worker anteriore alla versione è alla versione 0): il worker è **rifiutato**. ostserver lo scrive nel registro come un errore, nominando le due versioni; il modulo non è registrato (nessuna lista dei moduli caricati lo nomina, un `DU` lo lascia fuori); ostserver invia `terminate`, e la fine del worker non è presa per una caduta: **niente lo riavvia**, né il riavvio dopo una caduta né il risveglio di un modulo su richiesta. Il modulo resta nella configurazione di ostserver (un `CS` lo salva), un ordine a lui rivolto è registrato e non consegnato, `MK` lo rimuove, e il `ML` o il `CL` seguente riavvia un worker.
+ 
+-La versione cambia quando cambia un messaggio, un campo o il suo significato. La versione 2 ha aggiunto l'`id` di `requestDump` e di `dumpAnswer`; la versione 3, `description`, la risposta di una sonda.
++La versione cambia quando cambia un messaggio, un campo o il suo significato. La versione 2 ha aggiunto l'`id` di `requestDump` e di `dumpAnswer`; la versione 3, `description`, la risposta di una sonda; la versione 4, `beat`, il battito del worker.
+ 
+ ## L'ordine di una sessione
+ 
+ 1. ostserver avvia il worker; il worker carica il suo modulo e si connette.
+ 2. Il worker invia `register`, poi il dump completo del modulo come evento di modulo `aa`: annuncia il modulo a tutti i client.
+-3. Poi, in qualsiasi ordine: gli eventi del modulo, le sue righe di registro, le sue richieste agli altri moduli, gli ordini e le richieste di ostserver.
++3. Poi, in qualsiasi ordine: gli eventi del modulo, le sue righe di registro, le sue richieste agli altri moduli, gli ordini e le richieste di ostserver, e il `beat` del worker.
+ 4. La fine: `terminate`, il socket chiuso da ostserver (il worker allora termina), o un riposo (`rest`, `restAnswer`).
+ 
+ ## Una sonda: la descrizione di una libreria
+@@ -162,6 +165,10 @@ Accettato, il worker termina subito dopo; ostserver tiene `dump` e `restore`, e
+ 
+ `{"cmd": "ready"}`, una volta, da un worker avviato con `--module-worker-resume`, quando il suo modulo può prendere ordini (connesso, i suoi dispositivi tornati). ostserver consegna allora gli ordini che tratteneva, in ordine. Senza di esso entro 30 s, il worker è considerato caduto.
+ 
++### `beat`
++
++`{"cmd": "beat"}`, il battito del worker: dal suo `register` in poi, ogni `--module-worker-beat` ms, inviato dal ciclo di eventi in cui girano i gestori del suo modulo, così che un gestore che trattiene quel ciclo trattiene anche il battito. ostserver dà il periodo (5 000 ms) e tiene la scadenza (30 000 ms): entrambi sono definiti una sola volta, in `src/moduleenvelope.h`, e ostserver li registra al suo avvio (« Worker heartbeat »). Un worker registrato da cui non è arrivato alcun `beat` per la scadenza è **bloccato**: ostserver lo registra al livello critico (« Module X frozen: no heartbeat from its worker for N s »), lo uccide, e la sua fine è una caduta come un'altra: gli altri moduli sono avvisati (`dm`), e il modulo è riavviato, con l'attesa e il limite di una caduta. Ciò che ostserver ha ricevuto e non ha ancora letto conta: il ciclo di ostserver stesso trattenuto non è un blocco del worker. Nulla è sorvegliato finché nessun worker gira (un modulo a riposo), né per un worker rifiutato, a cui è stata chiesta la fine, o che ha accettato il riposo.
++
+ ## Da ostserver al worker
+ 
+ ### L'ordine
+-- 
+2.53.0
+

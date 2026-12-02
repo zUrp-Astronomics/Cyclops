@@ -1,0 +1,22 @@
+# SOURCE: cyclops — 4_Firmware/fake-mount/Cargo.toml
+# AUTHOR: engineer
+# DATE: 2026-10-15 (TeenAstro 1.6.12: 2026-10-18, #205)
+# STATUS: active
+
+[package]
+name = "cyclops-fake-mount"
+version = "0.1.0"
+description = "The TeenAstro 1.6.12 main board's own firmware, compiled for the host, on a virtual clock, behind a byte-level serial line that tests can tamper with"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+# The firmware under upstream/ is GPL-3.0-or-later (upstream/LICENSE,
+# upstream/TeenAstroMainUnit/license.txt): it is compiled into a separate host program, which the
+# crate runs as a child process (board/board.cpp, build.rs). Nothing of it is linked into Rust.
+build = "build.rs"
+
+# No dependency. The board is compiled by build.rs with the host's C++ compiler, called directly.
+
+[lints]
+workspace = true

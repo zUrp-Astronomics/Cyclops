@@ -1,0 +1,33 @@
+--- a/CMakeLists.txt	2026-11-09 07:02:35.000000000 +0100
++++ b/CMakeLists.txt	2026-11-09 07:05:23.361652225 +0100
+@@ -607,6 +607,22 @@
+ )
+ target_compile_definitions(ostmeteo PRIVATE METEO_MODULE)
+ 
++# Maxexposure module
++add_library(ostmaxexposure SHARED
++    ${CMAKE_CURRENT_SOURCE_DIR}/src/modules/maxexposure/maxexposure.h
++    ${CMAKE_CURRENT_SOURCE_DIR}/src/modules/maxexposure/maxexposure.cpp
++    ${CMAKE_CURRENT_SOURCE_DIR}/src/modules/maxexposure/maxexposure.qrc
++)
++target_link_libraries(ostmaxexposure PRIVATE
++    ostindimodule
++    Qt${QT_VERSION_MAJOR}::Core
++    Qt${QT_VERSION_MAJOR}::Concurrent
++    Qt${QT_VERSION_MAJOR}::Widgets
++    Threads::Threads
++    z
++)
++target_compile_definitions(ostmaxexposure PRIVATE MAXEXPOSURE_MODULE)
++
+ # Stacker module (live stacking - issue #247)
+ add_library(oststacker SHARED
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/modules/stacker/stacker.h
+@@ -668,6 +684,7 @@
+     ostparkmanager
+     ostmonitor
+     ostmeteo
++    ostmaxexposure
+     oststacker
+ )
+ 

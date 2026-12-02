@@ -1,0 +1,867 @@
+From ba7e99ada59337236c43aa7cb719df834d28f06a Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Sun, 8 Nov 2026 21:48:33 +0100
+Subject: [PATCH] controller, worker: let an on-demand module rest and wake on
+ an order
+
+Problem: on the Pi Zero 2 W a worker at rest costs 8.6 to 14.4 MB of PSS for
+nothing: a focus module between two series of poses does nothing for minutes.
+
+Fix: a module marked on demand has no process while it does nothing. It starts
+once at its load and registers (so the controller keeps its families and its
+dump), then, once it has done nothing for the delay (ostserver's --restdelay,
+60 s by default), the proxy asks its worker to rest. The worker refuses while
+its module is Busy or in Error (Basemodule::isBusy()) or if it has acted
+within the delay; accepting, it hands over its last dump and exits. The proxy
+stays, with its names, its current profile and that dump, so the module remains
+in every list and in a DU, and a same-name ML stays refused.
+
+An order from a page or a master wakes it: the worker is started again (no
+reload of the device configurations, the following patch), and the orders
+waiting are delivered in order once it can execute them (registered, its INDI
+devices back, ModuleWorker::readyForOrders()). A DU reads the last dump and
+wakes nothing. An abort or a DP at rest is dropped: nothing runs to abort.
+
+Requests pending when a worker does not come back (host gone, a fall before
+registration, a module set aside) are answered: a master gets nt (L6.2) and
+ends as for any absent module, a page's leaves an error line. A wake has a 30 s
+bound. A rest is not a fall (L6.7 counts nothing) and a worker that reached
+rest ends the count of its falls in a row.
+
+The protocol between the controller and the worker gains: `rest`/`restAnswer`
+and `ready`, and the registration `reports`; the worker gains
+--module-worker-resume.
+
+Verification: OST's bench, part ondemand: criteria 3 to 8 and 11 to 14 of the
+lot (ondemand.*); without this patch no process rests.
+
+Rebased on 2579a243: conflicts in libs/indimodule.cpp,
+newProperty(), beside the base's connection on CONNECTION (2e1736d0),
+and libs/indimodule.h, beside the base's private block of the solver's
+process (7ad7b478 and its followers): both kept, the same lines. Its
+dependency on L2.6 is removed: L2.6 is retired, the base connecting a
+device whose driver comes back itself (2e1736d0); the base's connection
+is what a module waking from its rest follows.
+
+Lot: L17
+Depends on: L6.2 06-restart-without-repair/02-answer-request-without-target.patch (a request without a target answered)
+Depends on: L6.7 06-restart-without-repair/07-restart-fallen-worker.patch (the restart of a fallen worker)
+Depends on: L7.8 07-out-of-process-modules/08-relay-globaldatastore-grid-reads.patch (the worker and its proxy)
+Depends on: L16.1 16-thin-worker-host/01-worker-host.patch (the worker's host)
+Depends on: L17.2 17-workers-on-demand/02-on-demand-mark.patch (the mark)
+Depends on: L17.3 17-workers-on-demand/03-modules-report-their-state.patch (what says that a module can rest)
+---
+ libs/basemodule.cpp        |  10 ++
+ libs/basemodule.h          |   7 ++
+ libs/indimodule.cpp        |  15 +++
+ libs/indimodule.h          |   5 +
+ src/controller.cpp         |  39 ++++++-
+ src/controller.h           |   6 +-
+ src/moduleprocessproxy.cpp | 219 ++++++++++++++++++++++++++++++++++++-
+ src/moduleprocessproxy.h   |  46 ++++++++
+ src/moduleworker.cpp       |  54 +++++++++
+ src/moduleworker.h         |   8 ++
+ src/ost.cpp                |   7 +-
+ src/ostworker.cpp          |   2 +
+ 12 files changed, 413 insertions(+), 5 deletions(-)
+
+diff --git a/libs/basemodule.cpp b/libs/basemodule.cpp
+index 385a3fb5..ecb0b347 100644
+--- a/libs/basemodule.cpp
++++ b/libs/basemodule.cpp
+@@ -428,6 +428,16 @@ bool Basemodule::reportsItsState() const
+ {
+     return mReportsItsState;
+ }
++bool Basemodule::isBusy()
++{
++    if (!getStore().contains("signals")) return false;
++    const OST::State state = getEltLight("signals", "state")->value();
++    return state == OST::Busy || state == OST::Error;
++}
++bool Basemodule::readyForOrders()
++{
++    return true;
++}
+ QString Basemodule::getHelpContent(QString language)
+ {
+     QString f = ":" + getClassName() + "." + language + ".md";
+diff --git a/libs/basemodule.h b/libs/basemodule.h
+index 2777ef48..62c1238f 100644
+--- a/libs/basemodule.h
++++ b/libs/basemodule.h
+@@ -72,6 +72,13 @@ class Basemodule : public DBManager
+         // constructor; a module that says nothing is never stopped.
+         void declareReportsItsState();
+         bool reportsItsState() const;
++        // Whether the module is doing something: its state, as setStateEvent()
++        // left it, is Busy - or Error: left in that state, a module may still be
++        // running or waiting on its own, so it is kept awake.
++        bool isBusy();
++        // Whether a worker that just came back can act on an order yet
++        // (ModuleWorker::start()): true for any module without INDI devices.
++        virtual bool readyForOrders();
+ 
+         virtual void onAfterInit(void);
+ 
+diff --git a/libs/indimodule.cpp b/libs/indimodule.cpp
+index 96e6bafb..8d4db996 100644
+--- a/libs/indimodule.cpp
++++ b/libs/indimodule.cpp
+@@ -657,6 +657,7 @@ void IndiModule::serverDisconnected(int exit_code)
+ void IndiModule::newProperty(INDI::Property pProperty)
+ {
+     //logDebug("IndiModule::newProperty %1 %2", {pProperty.getDeviceName(), pProperty.getName()});
++    mLastPropertyMs = QDateTime::currentMSecsSinceEpoch();
+     // The actual, reliable point to try connecting a device discovered
+     // via newDevice() - its CONNECTION switch is guaranteed to exist by
+     // the time this fires for it specifically, unlike at newDevice()
+@@ -906,6 +907,20 @@ void IndiModule::onAfterInit()
+         QTimer::singleShot(500, this, &IndiModule::OnStartupConnectDevices);
+ }
+ 
++bool IndiModule::readyForOrders()
++{
++    if (!getStore().contains("devices") || !getBool("startup", "indiatstart")) return true;
++    if (!isServerConnected()) return false;
++    if (QDateTime::currentMSecsSinceEpoch() - mLastPropertyMs < 300) return false;
++    const std::vector<INDI::BaseDevice> devs = getDevices();
++    if (devs.empty()) return false;
++    for (const INDI::BaseDevice &dev : devs)
++    {
++        if (!dev.isConnected()) return false;
++    }
++    return true;
++}
++
+ void IndiModule::OnStartupConnectDevices()
+ {
+     if (!getBool("startup", "devatstart")) return;
+diff --git a/libs/indimodule.h b/libs/indimodule.h
+index a1e86859..474c4b84 100644
+--- a/libs/indimodule.h
++++ b/libs/indimodule.h
+@@ -1,5 +1,6 @@
+ #ifndef INDIMODULE_h_
+ #define INDIMODULE_h_
++#include <atomic>
+ #include <basemodule.h>
+ #include <baseclient.h>
+ #include <basedevice.h>
+@@ -25,6 +26,9 @@ class IndiModule : public Basemodule, public INDI::BaseClient
+     public:
+         IndiModule(QString name, QString label, QString profile, QVariantMap availableModuleLibs);
+         ~IndiModule() = default;
++        // Its INDI connection up and every device connected and described: the
++        // properties have stopped arriving for 300 ms.
++        bool readyForOrders() override;
+         void requestProfile(QString profileName);
+         void setProfile(QVariantMap profiledata);
+         bool connectIndi(void);
+@@ -419,6 +423,7 @@ class IndiModule : public Basemodule, public INDI::BaseClient
+         QTimer *mSolverTimeoutTimer = nullptr;
+ 
+ 
++        std::atomic<qint64> mLastPropertyMs{0};
+         void newDevice      (INDI::BaseDevice dp) override;
+         void removeDevice   (INDI::BaseDevice dp) override;
+         void newProperty    (INDI::Property property) override;
+diff --git a/src/controller.cpp b/src/controller.cpp
+index a43f2c63..89f516d9 100644
+--- a/src/controller.cpp
++++ b/src/controller.cpp
+@@ -47,7 +47,7 @@ Controller::Controller(const QString &webroot, const QString &dbpath,
+                        const QString &ssl, const QString &sslCert, const QString &sslKey, const QString &lng, const QString &grant,
+                        OST::Logger *logger, OST::TranslateManager *translate, const QString &banner, const QString &setAdminPassword,
+                        const QString &gitSha, const QString &gitDate, const QString &gitMessage, const QString &gitTag,
+-                       const int systemWatchInterval, const int minFreePercent)
++                       const int systemWatchInterval, const int minFreePercent, const int restDelayS)
+     :       _webroot(webroot),
+             _dbpath(dbpath),
+             _libpath(libpath),
+@@ -62,6 +62,7 @@ Controller::Controller(const QString &webroot, const QString &dbpath,
+             mSystemWatchInterval(systemWatchInterval),
+             mMinFreePercent(minFreePercent)
+ {
++    mRestDelayS = restDelayS;
+     // Register meta types for queued signal/slot connections
+     // Must be done before any connect() calls that use these types
+     qRegisterMetaType<OST::LogLevel>("OST::LogLevel");
+@@ -338,8 +339,17 @@ bool Controller::loadModule(QString lib, QString label, QString profile, bool on
+         auto *proxy = new ModuleProcessProxy(workerHost, lib, name, label, profile,
+                                              _webroot, _dbpath, mMinFreePercent, mGlobalDatastore, this);
+         proxy->setOnDemand(onDemand);
++        proxy->setRestDelay(mRestDelayS * 1000);
+         mIsolatedModules[name] = proxy;
+ 
++        // A module that went to rest is whole: its count of falls in a row ends
++        // there, and a fall to come is a first one.
++        connect(proxy, &ModuleProcessProxy::restReached, this, [this](QString restedName)
++        {
++            auto restart = mModuleRestarts.find(restedName);
++            if (restart != mModuleRestarts.end() && !restart->timer) mModuleRestarts.erase(restart);
++        });
++
+         connect(proxy, &ModuleProcessProxy::registered, this, [this, proxy, lowerlib, name]()
+         {
+             if (proxy->onDemand() && !proxy->canRest())
+@@ -466,6 +476,7 @@ bool Controller::loadModule(QString lib, QString label, QString profile, bool on
+                 }
+             }
+             broadcastIsolatedModuleRemoved(crashedName);
++            if (p) answerPendingOrders(crashedName, p);
+             if (p) restartFallenModule(crashedName, p->lib(), p->label(), p->profile(), p->onDemand(), p->registeredForMs());
+             if (p) p->deleteLater();
+         });
+@@ -631,6 +642,23 @@ void Controller::restartFallenModule(const QString &name, const QString &lib, co
+     restart.timer->start(delayMs);
+ }
+ 
++// What a module that does not come back still held. A page's order leaves a line
++// in the log, as an error; a master's is answered with nt (L6.2), and it ends in
++// error as for any module absent.
++void Controller::answerPendingOrders(const QString &name, ModuleProcessProxy *proxy)
++{
++    for (const ModuleProcessProxy::PendingOrder &order : proxy->takePendingOrders())
++    {
++        if (order.requester)
++        {
++            answerRequestWithoutTarget(order.requester.data(), order.event);
++            continue;
++        }
++        logError("Module %1 did not come back from its rest: the order %2 %3.%4 is lost",
++        {name, OST::ExtEvToString(order.event.ev), order.event.prpkey, order.event.eltkey});
++    }
++}
++
+ // A load or an unload by hand ends what a fall had started: the restart to come,
+ // and the count.
+ void Controller::forgetModuleRestart(const QString &name)
+@@ -1056,6 +1084,7 @@ void Controller::onExternalEvent(OST::ExtEvent event)
+                         if (fls->contains(n)) fls->lovDel(n);
+                     }
+                 }
++                answerPendingOrders(n, p);
+                 p->requestTerminate(); // self-deletes once the process actually exits, see ModuleProcessProxy::onProcessFinished()
+                 broadcastIsolatedModuleRemoved(n);
+                 return;
+@@ -1365,7 +1394,8 @@ void Controller::onExternalEvent(OST::ExtEvent event)
+     event.mod = mod; // not otherwise set on this path - ModuleWorker needs it to rebuild the same ExtEvent on its side
+     if (mIsolatedModules.contains(mod))
+     {
+-        mIsolatedModules[mod]->sendExternalEvent(event);
++        if (mIsolatedModules[mod]->atRest()) mIsolatedModules[mod]->queueOrder(event, nullptr);
++        else mIsolatedModules[mod]->sendExternalEvent(event);
+         return;
+     }
+     QList<Basemodule *> moduleinstances = findChildren<Basemodule *>(QString(), Qt::FindChildrenRecursively);
+@@ -2844,6 +2874,11 @@ void Controller::onInterModuleRequest(OST::ExtEvent event)
+     // need to know which.
+     if (mIsolatedModules.contains(event.mod))
+     {
++        if (mIsolatedModules[event.mod]->atRest())
++        {
++            mIsolatedModules[event.mod]->queueOrder(event, sender());
++            return;
++        }
+         if (!mIsolatedModules[event.mod]->isReachable())
+         {
+             logError("Controller::onInterModuleRequest - module not started yet : %1", {event.mod});
+diff --git a/src/controller.h b/src/controller.h
+index dbadf2c6..f7d5a947 100644
+--- a/src/controller.h
++++ b/src/controller.h
+@@ -77,7 +77,7 @@ class Controller : public QObject
+                    const QString &ssl, const QString &sslCert, const QString &sslKey, const QString &lng, const QString &grant,
+                    OST::Logger *logger, OST::TranslateManager *translate, const QString &banner, const QString &setAdminPassword,
+                    const QString &gitSha, const QString &gitDate, const QString &gitMessage, const QString &gitTag,
+-                   const int systemWatchInterval, const int minFreePercent);
++                   const int systemWatchInterval, const int minFreePercent, const int restDelayS = 60);
+     signals:
+         void controllerEvent(OST::ExtEvent  event);
+         void otherModuleEvent(OST::EvType, QString, QString, QString, QVariant, int);
+@@ -173,6 +173,10 @@ class Controller : public QObject
+         void restartFallenModule(const QString &name, const QString &lib, const QString &label,
+                                  const QString &profile, bool onDemand, qint64 registeredForMs);
+         void forgetModuleRestart(const QString &name);
++        // The orders a module that does not come back still held: its master
++        // answered (L6.2), a page's left in the log.
++        void answerPendingOrders(const QString &name, ModuleProcessProxy *proxy);
++        int mRestDelayS = 60;
+ 
+         bool loadModule(QString lib, QString label, QString profile, bool onDemand = false);
+         void loadConf(const QString &pConf);
+diff --git a/src/moduleprocessproxy.cpp b/src/moduleprocessproxy.cpp
+index 56d4b2b0..9dc8833a 100644
+--- a/src/moduleprocessproxy.cpp
++++ b/src/moduleprocessproxy.cpp
+@@ -6,6 +6,13 @@
+ #include <QTimer>
+ #include <QEventLoop>
+ #include <QDebug>
++#include <QFileInfo>
++
++// A worker asked to rest answers at once; longer means its event loop is held.
++static const int REST_ANSWER_BOUND_MS = 30000;
++// From the first order to a worker able to execute it, past which it is treated
++// as fallen: the longest a request of a master can stay unanswered by a wake.
++static const int WAKE_BOUND_MS = 30000;
+ 
+ ModuleProcessProxy::ModuleProcessProxy(const QString &executablePath, const QString &lib, const QString &name,
+                                        const QString &label, const QString &profile, const QString &webroot,
+@@ -60,12 +67,43 @@ ModuleProcessProxy::ModuleProcessProxy(const QString &executablePath, const QStr
+ #endif
+     connect(_process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+             this, &ModuleProcessProxy::onProcessFinished);
++    connect(_process, &QProcess::errorOccurred, this, &ModuleProcessProxy::onProcessError);
++
++    _restTimer = new QTimer(this);
++    _restTimer->setSingleShot(true);
++    connect(_restTimer, &QTimer::timeout, this, &ModuleProcessProxy::askToRest);
++    _restAnswerGuard = new QTimer(this);
++    _restAnswerGuard->setSingleShot(true);
++    connect(_restAnswerGuard, &QTimer::timeout, this, [this]()
++    {
++        // No answer: the worker is still there, held somewhere; it goes on, and
++        // what waited is sent to it.
++        if (_rest != RestState::Stopping || _restAccepted) return;
++        _rest = RestState::Awake;
++        flushPendingOrders();
++        armRest();
++    });
++    _wakeGuard = new QTimer(this);
++    _wakeGuard->setSingleShot(true);
++    connect(_wakeGuard, &QTimer::timeout, this, [this]()
++    {
++        if (_rest != RestState::Waking) return;
++        emit logMessage(OST::LogLevel::Error, "Module %1 did not come back from its rest within %2 s",
++                        {_name, WAKE_BOUND_MS / 1000}, _name);
++        if (isRunning()) _process->kill();
++        else emit crashed(_name, -1);
++    });
+     // Isolated module's own stdout/stderr: left attached to this
+     // process's own (same as every other QProcess already spawned by
+     // Controller, e.g. the embedded indiserver) - shows up interleaved
+     // in ostserver's own log/journal, prefixed by nothing special yet.
+     // Good enough for this first pass; a future pass could capture and
+     // tag it per module if that turns out to matter in practice.
++    startWorker(false);
++}
++
++void ModuleProcessProxy::startWorker(bool resume)
++{
+     QStringList args;
+     args << ("--module-worker-lib=" + _lib)
+          << ("--module-worker-name=" + _name)
+@@ -75,9 +113,112 @@ ModuleProcessProxy::ModuleProcessProxy(const QString &executablePath, const QStr
+          << ("--webroot=" + _webroot)
+          << ("--dbpath=" + _dbPath)
+          << ("--minfree=" + QString::number(_minFreePercent));
++    if (resume) args << "--module-worker-resume";
+     _process->start(_executablePath, args);
+ }
+ 
++void ModuleProcessProxy::armRest(int ms)
++{
++    if (!_onDemand || !canRest() || _rest != RestState::Awake || !_registered) return;
++    _restTimer->start(ms >= 0 ? ms : _restDelayMs);
++}
++
++void ModuleProcessProxy::askToRest()
++{
++    if (_rest != RestState::Awake || !isReachable()) return;
++    _rest = RestState::Stopping;
++    _restAccepted = false;
++    _lastDump = QJsonValue(QJsonValue::Undefined); // not a Null: a DU now would publish it
++    QJsonObject obj;
++    obj["cmd"] = "rest";
++    obj["afterMs"] = _restDelayMs;
++    QByteArray bytes = QJsonDocument(obj).toJson(QJsonDocument::Compact);
++    bytes += '\n';
++    _socket->write(bytes);
++    _restAnswerGuard->start(REST_ANSWER_BOUND_MS);
++}
++
++void ModuleProcessProxy::enterResting()
++{
++    _rest = RestState::Resting;
++    _restAccepted = false;
++    _registered = false;
++    if (_socket)
++    {
++        _socket->abort();
++        _socket->deleteLater();
++        _socket = nullptr;
++    }
++    _recvBuffer.clear();
++    emit logMessage(OST::LogLevel::Info, "Module %1 is at rest: no process until an order comes", {_name}, _name);
++    emit restReached(_name);
++    // An order that came while the worker stopped: back at once.
++    if (!_pending.isEmpty()) wake();
++}
++
++void ModuleProcessProxy::wake()
++{
++    if (!_pending.isEmpty() && _pending.first().event.ev == OST::ExtEvType::SV)
++        emit logMessage(OST::LogLevel::Info, "Module %1 wakes for %2.%3",
++                        {_name, _pending.first().event.prpkey, _pending.first().event.eltkey}, _name);
++    else
++        emit logMessage(OST::LogLevel::Info, "Module %1 wakes", {_name}, _name);
++    _rest = RestState::Waking;
++    _sinceWake.start();
++    _wakeRegisteredMs = -1;
++    _registered = false;
++    QLocalServer::removeServer(_socketName);
++    if (!_server->listen(_socketName))
++    {
++        qCritical() << "ModuleProcessProxy: QLocalServer::listen failed for" << _name << _server->errorString();
++        emit crashed(_name, -1);
++        return;
++    }
++    _wakeGuard->start(WAKE_BOUND_MS);
++    startWorker(true);
++}
++
++void ModuleProcessProxy::onProcessError(QProcess::ProcessError error)
++{
++    // No finished() follows a failure to start: what was asked of a waking
++    // worker goes the way of a fall. At the first start, the controller's own
++    // check (loadModule()) stands.
++    if (error == QProcess::FailedToStart && _rest == RestState::Waking) emit crashed(_name, -1);
++}
++
++bool ModuleProcessProxy::isDroppedAtRest(const OST::ExtEvent &event)
++{
++    if (event.ev == OST::ExtEvType::DP) return true;
++    return event.ev == OST::ExtEvType::SV && event.prpkey == "actions"
++           && (event.eltkey.startsWith("abort") || event.eltkey == "stop");
++}
++
++void ModuleProcessProxy::queueOrder(const OST::ExtEvent &event, QObject *requester)
++{
++    const bool nothingRuns = _rest == RestState::Resting || (_rest == RestState::Stopping && _restAccepted);
++    if (nothingRuns && _pending.isEmpty() && isDroppedAtRest(event))
++    {
++        emit logMessage(OST::LogLevel::Debug, "Module %1 at rest: %2 %3.%4 dropped, nothing to act on",
++                        {_name, OST::ExtEvToString(event.ev), event.prpkey, event.eltkey}, _name);
++        return;
++    }
++    _pending.append(PendingOrder{event, QPointer<QObject>(requester)});
++    if (_rest == RestState::Resting) wake();
++}
++
++QList<ModuleProcessProxy::PendingOrder> ModuleProcessProxy::takePendingOrders()
++{
++    QList<PendingOrder> orders;
++    orders.swap(_pending);
++    return orders;
++}
++
++void ModuleProcessProxy::flushPendingOrders()
++{
++    const QList<PendingOrder> orders = takePendingOrders();
++    for (const PendingOrder &order : orders) sendExternalEvent(order.event);
++}
++
+ bool ModuleProcessProxy::isRunning() const
+ {
+     return _process && _process->state() != QProcess::NotRunning;
+@@ -85,7 +226,7 @@ bool ModuleProcessProxy::isRunning() const
+ 
+ bool ModuleProcessProxy::isReachable() const
+ {
+-    return _registered && _socket && _socket->state() == QLocalSocket::ConnectedState;
++    return _rest == RestState::Awake && _registered && _socket && _socket->state() == QLocalSocket::ConnectedState;
+ }
+ 
+ void ModuleProcessProxy::onNewConnection()
+@@ -119,6 +260,53 @@ void ModuleProcessProxy::handleIncomingLine(const QByteArray &line)
+     }
+     QJsonObject obj = doc.object();
+ 
++    // A worker that accepted to rest is ending: its last words, the dm of its
++    // destructor among them, are not for anyone.
++    if (_rest == RestState::Stopping && _restAccepted) return;
++
++    if (obj["cmd"].toString() == "restAnswer")
++    {
++        _restAnswerGuard->stop();
++        if (_rest != RestState::Stopping) return;
++        if (obj["accepted"].toBool())
++        {
++            _lastDump = obj["dump"];
++            _restAccepted = true;
++            if (_pendingDumpLoop) _pendingDumpLoop->quit();
++            // The worker ends by itself; a stuck one is ended, the same two
++            // steps as requestTerminate().
++            QTimer::singleShot(2000, this, [this]()
++            {
++                if (_rest == RestState::Stopping && isRunning()) _process->terminate();
++            });
++            QTimer::singleShot(4000, this, [this]()
++            {
++                if (_rest == RestState::Stopping && isRunning()) _process->kill();
++            });
++        }
++        else
++        {
++            _rest = RestState::Awake;
++            flushPendingOrders();
++            armRest(obj["retryMs"].toInt());
++        }
++        return;
++    }
++
++    if (obj["cmd"].toString() == "ready")
++    {
++        if (_rest == RestState::Waking)
++        {
++            _wakeGuard->stop();
++            _rest = RestState::Awake;
++            emit logMessage(OST::LogLevel::Info, "Module %1 is back: %2 ms to its registration, %3 ms to take its orders",
++                            {_name, _wakeRegisteredMs, _sinceWake.elapsed()}, _name);
++            flushPendingOrders();
++            armRest();
++        }
++        return;
++    }
++
+     // The module's current profile, reported by the worker at its
+     // registration and with each profile loaded or saved (fl, fs).
+     if (obj.contains("profile")) _profile = obj["profile"].toString();
+@@ -132,7 +320,9 @@ void ModuleProcessProxy::handleIncomingLine(const QByteArray &line)
+         _listensToOtherModules = obj["listens"].toBool();
+         _reportsItsState = obj["reports"].toBool();
+         _registered = true;
++        if (_rest == RestState::Waking && _wakeRegisteredMs < 0) _wakeRegisteredMs = _sinceWake.elapsed();
+         emit registered();
++        armRest();
+         return;
+     }
+ 
+@@ -202,6 +392,20 @@ void ModuleProcessProxy::handleIncomingLine(const QByteArray &line)
+ 
+ QJsonValue ModuleProcessProxy::requestFreshDump()
+ {
++    // A worker asked to rest: its answer carries its last dump, and a DU does
++    // not leave without it (bounded: it may also refuse, and goes on awake).
++    if (_rest == RestState::Stopping && _lastDump.isUndefined())
++    {
++        const QPointer<ModuleProcessProxy> stillHere(this);
++        QEventLoop waitLoop;
++        _pendingDumpLoop = &waitLoop;
++        QTimer::singleShot(1000, &waitLoop, &QEventLoop::quit);
++        waitLoop.exec();
++        if (!stillHere) return QJsonValue();
++        _pendingDumpLoop = nullptr;
++    }
++    // No worker to ask: its last dump, unchanged by nothing while no process runs.
++    if (_rest != RestState::Awake) return _lastDump;
+     if (!_socket || _socket->state() != QLocalSocket::ConnectedState) return QJsonValue();
+     QJsonObject obj;
+     obj["cmd"] = "requestDump";
+@@ -230,6 +434,7 @@ QJsonValue ModuleProcessProxy::requestFreshDump()
+ void ModuleProcessProxy::sendExternalEvent(const OST::ExtEvent &event)
+ {
+     if (!_socket || _socket->state() != QLocalSocket::ConnectedState) return;
++    armRest();
+     QJsonObject obj;
+     obj["ev"] = OST::ExtEvToString(event.ev);
+     obj["mod"] = event.mod;
+@@ -268,6 +473,12 @@ void ModuleProcessProxy::sendOtherModuleEvent(OST::EvType evt, const QString &mo
+ void ModuleProcessProxy::requestTerminate()
+ {
+     _terminateRequested = true;
++    // At rest there is no process to end, and no finished() to wait for.
++    if (!isRunning())
++    {
++        deleteLater();
++        return;
++    }
+     if (_socket && _socket->state() == QLocalSocket::ConnectedState)
+     {
+         QJsonObject obj;
+@@ -300,6 +511,12 @@ void ModuleProcessProxy::onProcessFinished(int exitCode, QProcess::ExitStatus ex
+         deleteLater();
+         return;
+     }
++    // Asked to rest and accepted: not a fall, whatever its exit said.
++    if (_rest == RestState::Stopping && _restAccepted)
++    {
++        enterResting();
++        return;
++    }
+     // Not registered yet means the worker never got as far as loading
+     // its module at all (bad library, bad args) - still worth surfacing
+     // as a crash so Controller cleans up/logs it, same handling either
+diff --git a/src/moduleprocessproxy.h b/src/moduleprocessproxy.h
+index 7ab2484e..a5a184ab 100644
+--- a/src/moduleprocessproxy.h
++++ b/src/moduleprocessproxy.h
+@@ -8,9 +8,12 @@
+ #include <QLocalServer>
+ #include <QLocalSocket>
+ #include <QJsonObject>
++#include <QPointer>
++#include <QList>
+ #include "model/element/common.h"
+ 
+ class QEventLoop;
++class QTimer;
+ class Basemodule;
+ 
+ /*!
+@@ -89,6 +92,26 @@ class ModuleProcessProxy : public QObject
+         // the worker has registered.
+         bool reportsItsState() const { return _reportsItsState; }
+         bool canRest() const { return _reportsItsState && !_listensToOtherModules; }
++        // The rest of an on-demand module: no process while it is at rest, the
++        // proxy (its names, its last dump, its place in the controller's lists)
++        // alone remains. Awake, its worker runs; Stopping, it has been asked to
++        // rest; Resting, nothing runs; Waking, a worker is coming back. restDelayMs:
++        // how long the module must have done nothing before it is asked to rest.
++        void setRestDelay(int restDelayMs) { _restDelayMs = restDelayMs; }
++        bool atRest() const { return _rest != RestState::Awake; }
++        // An order for a module at rest: kept and delivered once its worker can
++        // execute it, in order; requester is the master that asked (nullptr: a
++        // page), told if the worker never comes back
++        // (Controller::answerPendingOrders()). An abort or a refresh is dropped at
++        // rest: nothing runs to abort.
++        void queueOrder(const OST::ExtEvent &event, QObject *requester);
++        struct PendingOrder
++        {
++            OST::ExtEvent event;
++            QPointer<QObject> requester;
++        };
++        // The orders still waiting, given up by whoever calls it.
++        QList<PendingOrder> takePendingOrders();
+         // Asks the worker to exit cleanly (graceful "cmd":"terminate"
+         // message, same socket); falls back to QProcess::terminate()/
+         // kill() after a short grace period if it doesn't.
+@@ -117,6 +140,9 @@ class ModuleProcessProxy : public QObject
+         // requestTerminate() asks for does not emit this). The controller's
+         // restart policy hangs on it (Controller::restartFallenModule()).
+         void crashed(QString moduleName, int exitCode);
++        // The module has gone to rest: not a fall, restartFallenModule() does not
++        // count it, and a worker that reached it had nothing wrong.
++        void restReached(QString moduleName);
+         // Issue #234/#235 - the worker's own module called one of
+         // Basemodule's otherModule*() helpers (otherModuleSetValue() and
+         // friends): its interModuleRequest signal fired locally inside
+@@ -137,9 +163,18 @@ class ModuleProcessProxy : public QObject
+         void onNewConnection();
+         void onSocketReadyRead();
+         void onProcessFinished(int exitCode, QProcess::ExitStatus exitStatus);
++        void onProcessError(QProcess::ProcessError error);
+ 
+     private:
+         void handleIncomingLine(const QByteArray &line);
++        enum class RestState { Awake, Stopping, Resting, Waking };
++        void startWorker(bool resume);
++        void armRest(int ms = -1);
++        void askToRest();
++        void enterResting();
++        void wake();
++        void flushPendingOrders();
++        static bool isDroppedAtRest(const OST::ExtEvent &event);
+ 
+         QString _executablePath, _lib, _name, _label, _profile, _webroot, _dbPath;
+         int _minFreePercent;
+@@ -156,6 +191,17 @@ class ModuleProcessProxy : public QObject
+         bool _registered = false;
+         bool _terminateRequested = false;
+         bool _onDemand = false;
++        int _restDelayMs = 0;
++        RestState _rest = RestState::Awake;
++        bool _restAccepted = false;
++        QTimer *_restTimer = nullptr;
++        QTimer *_restAnswerGuard = nullptr;
++        QTimer *_wakeGuard = nullptr;
++        QList<PendingOrder> _pending;
++        QElapsedTimer _sinceWake;
++        qint64 _wakeRegisteredMs = -1;
++        // The last dump, what a DU reads while no worker can answer.
++        QJsonValue _lastDump;
+         QElapsedTimer _sinceRegistration;
+ 
+         // Issue #234 - set only for the duration of a
+diff --git a/src/moduleworker.cpp b/src/moduleworker.cpp
+index a0a008ac..d9311f9f 100644
+--- a/src/moduleworker.cpp
++++ b/src/moduleworker.cpp
+@@ -96,6 +96,31 @@ bool ModuleWorker::start()
+     _socket->connectToServer(_socketPath);
+ 
+     _mod->onAfterInit();
++    _sinceActivity.start();
++
++    if (_resuming)
++    {
++        // A worker back from a rest answers its orders once its module can
++        // execute them: registered, its INDI devices back (IndiModule). Bounded:
++        // past it, an order goes on and fails as it would for any absent device.
++        QElapsedTimer *since = new QElapsedTimer();
++        since->start();
++        QTimer *poll = new QTimer(this);
++        poll->setInterval(100);
++        connect(poll, &QTimer::timeout, this, [this, poll, since]()
++        {
++            static const qint64 READY_BOUND_MS = 10000;
++            if (!_socket || _socket->state() != QLocalSocket::ConnectedState) return;
++            if (!_mod->readyForOrders() && since->elapsed() < READY_BOUND_MS) return;
++            QJsonObject ready;
++            ready["cmd"] = "ready";
++            sendEnvelope(ready);
++            poll->stop();
++            poll->deleteLater();
++            delete since;
++        });
++        poll->start();
++    }
+     return true;
+ }
+ 
+@@ -147,6 +172,32 @@ void ModuleWorker::handleIncomingLine(const QByteArray &line)
+         return;
+     }
+ 
++    if (obj["cmd"].toString() == "rest")
++    {
++        // The controller's rest of an on-demand module: accepted only if the
++        // module has been doing nothing for afterMs, which closes the window of
++        // an order or a state change the controller has not heard of yet. Refused
++        // otherwise: retryMs says when to ask again. The dump answers a page's DU
++        // while no process runs.
++        const qint64 afterMs = obj["afterMs"].toInt();
++        QJsonObject answer;
++        answer["cmd"] = "restAnswer";
++        if (_mod->isBusy() || _sinceActivity.elapsed() < afterMs)
++        {
++            answer["accepted"] = false;
++            answer["retryMs"] = static_cast<int>(_mod->isBusy() ? afterMs : qMax<qint64>(afterMs - _sinceActivity.elapsed(), 500));
++            sendEnvelope(answer);
++            return;
++        }
++        answer["accepted"] = true;
++        answer["dump"] = OST::ModuleJsonDumper(OST::EvType::aa, QVariant(), nullptr, nullptr, nullptr, _mod);
++        sendEnvelope(answer);
++        _socket->flush();
++        _socket->waitForBytesWritten(1000);
++        QCoreApplication::quit();
++        return;
++    }
++
+     if (obj["cmd"].toString() == "otherModuleEvent")
+     {
+         // Issue #235 - a Controller::otherModuleEvent broadcast (any
+@@ -198,12 +249,15 @@ void ModuleWorker::handleIncomingLine(const QByteArray &line)
+     event.lovkey = obj["lovkey"].toString();
+     event.line = obj["line"].toInt();
+     event.data = obj["data"].toObject();
++    _sinceActivity.start();
+     _mod->onExternalEventRoot(event);
+ }
+ 
+ void ModuleWorker::onModuleEvent(OST::EvType evt, QVariant data, OST::ElementBase *elt,
+                                  OST::PropertyBase *prp, OST::LovBase *lov, Basemodule *mod)
+ {
++    if (prp && prp->key() == "signals") _sinceActivity.start();
++
+     QJsonObject envelope;
+     envelope["evt"] = OST::EvToString(evt);
+     // Raw enum value too - no string->EvType parser exists in common.h
+diff --git a/src/moduleworker.h b/src/moduleworker.h
+index 186fdb74..977086b6 100644
+--- a/src/moduleworker.h
++++ b/src/moduleworker.h
+@@ -5,6 +5,7 @@
+ #include <QVariantMap>
+ #include <QVariant>
+ #include <QJsonObject>
++#include <QElapsedTimer>
+ #include "basemodule.h"
+ 
+ class QEventLoop;
+@@ -102,6 +103,9 @@ class ModuleWorker : public QObject
+         // wired yet at this point) on any failure; caller (ostworker.cpp) exits
+         // the process with a non-zero status in that case.
+         bool start();
++        // Set before start() when the worker comes back from a rest: it says when
++        // it can take orders (ModuleWorker::start(), {"cmd":"ready"}).
++        void setResuming(bool resuming) { _resuming = resuming; }
+ 
+         // Issue #234 - called only by RemoteGlobalDatastore's own
+         // overrides. Sends the question to Controller over this
+@@ -145,6 +149,10 @@ class ModuleWorker : public QObject
+         QLocalSocket *_socket = nullptr;
+         Basemodule *_mod = nullptr;
+         QByteArray _recvBuffer;
++        bool _resuming = false;
++        // Since the last order received or the last change of its state: how
++        // long the module has done nothing ({"cmd":"rest"}).
++        QElapsedTimer _sinceActivity;
+ 
+         // Issue #234 - set only for the duration of a
+         // queryGlobalDatastoreGrid() call, see its own comment above.
+diff --git a/src/ost.cpp b/src/ost.cpp
+index 5c6d9bb8..d73b61e5 100644
+--- a/src/ost.cpp
++++ b/src/ost.cpp
+@@ -64,6 +64,8 @@ int main(int argc, char *argv[])
+     setAdminPasswordOption.setDefaultValue("");
+     QCommandLineOption systemWatchIntervalOption("systemwatchinterval", "System watch interval (s)", "systemwatchinterval");
+     systemWatchIntervalOption.setDefaultValue("10");
++    QCommandLineOption restDelayOption("restdelay", "An on-demand module rests after doing nothing for this long (s)", "restdelay");
++    restDelayOption.setDefaultValue("60");
+     QCommandLineOption minFreePercentOption("minfree", "Minimum free disk space before skipping image write (%, 0-99)", "minfree");
+     minFreePercentOption.setDefaultValue("10");
+ 
+@@ -84,6 +86,7 @@ int main(int argc, char *argv[])
+     argParser.addOption(setAdminPasswordOption);
+     argParser.addOption(systemWatchIntervalOption);
+     argParser.addOption(minFreePercentOption);
++    argParser.addOption(restDelayOption);
+     if (!argParser.parse(cliArgs))
+     {
+         fputs(qPrintable(argParser.errorText()), stderr);
+@@ -142,6 +145,7 @@ int main(int argc, char *argv[])
+     if (!systemWatchIntervalOk || systemWatchInterval <= 0)
+         systemWatchInterval = 30;
+     int minFreePercent      = qBound(0, argParser.value(minFreePercentOption).toInt(), 99);
++    int restDelayS          = qMax(1, argParser.value(restDelayOption).toInt());
+ 
+     OST::Logger mLogger;
+     OST::TranslateManager mTranslater;
+@@ -219,7 +223,8 @@ int main(int argc, char *argv[])
+         QString::fromStdString(Version::GIT_COMMIT_SUBJECT),
+         QString::fromStdString(Version::GIT_TAG),
+         systemWatchInterval,
+-        minFreePercent
++        minFreePercent,
++        restDelayS
+     );
+ 
+     Q_UNUSED(controller);
+diff --git a/src/ostworker.cpp b/src/ostworker.cpp
+index 76798563..8c400bbb 100644
+--- a/src/ostworker.cpp
++++ b/src/ostworker.cpp
+@@ -36,6 +36,7 @@ static int hostModule(int &argc, char *argv[], const QCommandLineParser &args)
+         QVariantMap(), // _availableModuleLibs - not reproduced in this first pass, see moduleworker.h
+         args.value("module-worker-socket")
+     );
++    worker.setResuming(args.isSet("module-worker-resume"));
+     if (!worker.start()) return 1;
+     return Application::exec();
+ }
+@@ -75,6 +76,7 @@ int main(int argc, char *argv[])
+         {"webroot", "Web server media folder", "webroot"},
+         {"dbpath", "DB path", "dbpath"},
+         {"minfree", "Minimum free disk space before skipping image write (%, 0-99)", "minfree"},
++        {"module-worker-resume", "The worker comes back from a rest"},
+     });
+     if (!argParser.parse(cliArgs))
+     {
+-- 
+2.53.0
+

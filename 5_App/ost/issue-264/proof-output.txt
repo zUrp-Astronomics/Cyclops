@@ -1,0 +1,296 @@
+[static] ok the bundle's SHA-256 is upstream.txt's
+[static] ok the archive of 05aa1ef0 has upstream.txt's SHA-256
+[static] ok criterion 1: the 1 patch(es) apply by git am on 05aa1ef0, no other patch
+[static] ok criterion 2: every path is dummy/, CMakeLists.txt or src/translations/: none other
+[static] ok the ostdummy block is lines 367-381 of the base CMakeLists.txt
+[static] ok criterion 2: CMakeLists.txt's hunks only touch the ostdummy target ([381])
+[static] ok criterion 2: each changed translation entry has a source found in dummy's code or JSON
+[static] ok criterion 4: the table has the 23 concepts: all
+[static] ok criterion 4: every key and function of the table exists
+[static] ok criterion 7: no duplicated JSON key: none
+[static] ok criterion 7: no JSON key the readers do not read (propertyfactory.cpp, elementfactory.cpp, lovfactory.cpp, datastore.cpp p/globallov): none
+[static] ok criterion 7: no duplicated element `order` in a property: none
+[static] ok criterion 7: no commented-out line of code: none
+[static] ok the module has no Q_INIT_RESOURCE (point 3 of section 10)
+[static] ok criterion 7: no `_image` redeclared
+[static] ok criterion 11: a Changelog: trailer on every commit
+[static] ok criterion 11: no Lot: nor Depends on: trailer
+[static] ok criterion 11 and section 6: English, no internal vocabulary, no workers or isolation in commits or code: none
+[static] ok section 6: no e-mail address in the bodies or the code: none
+[static] ok criterion 11: not debian/, nor the version, nor CI/
+# run: 4656
+# base: 05aa1ef0ba8d4b099bff054c4e8bc847061e2af8
+# patch 0001-Rewrite-the-dummy-module-as-a-working-feature-catalo.patch: sha256=3f18870ffd76bc0ebb94e6920f49aa0de1e5f3fdf06252174fa7549775f64d05
+# ostserver rewritten: f62a1f47aba3062a49e0240a2ce52cb8e8d86ced59cc415f12a991bddd8ad8af
+== the concepts, played on the rewritten dummy
+[rewritten] ok skeleton.description :: infos.description='Dummy module: a working catalogue of what a module can do'
+[rewritten] ok skeleton.instance-infos :: classname=Dummy, library=dummy, label=Alpha
+[rewritten] ok types.bool-drives-light :: lamp=1
+[rewritten] ok types.int-drives-progress :: meter={'dynlabel': '42 %', 'value': 42}
+[rewritten] ok types.float-read :: summary='42 2.5 2026-01-15 21:30:00'
+[rewritten] ok types.string-drives-video :: clip={'url': '/stream'}
+[rewritten] ok types.date-time-written :: summary='42 2.5 2027-03-04 01:02:03'
+[rewritten] ok types.datetime-echoed :: moment={'day': 4, 'hh': 5, 'mm': 6, 'month': 3, 'ms': 8, 'ss': 7, 'year': 2027}
+[rewritten] ok types.image-written :: picture.urljpeg='Alpha-types.jpeg'
+[rewritten] ok permission.ro-refused :: value='', log error seen=True
+[rewritten] ok permission.rw-copied :: permro.value='rw-value'
+[rewritten] ok permission.wo-accepted :: permro.lastwrite='wo-value'
+[rewritten] ok directedit.sv-alone-accepted :: directresult.alone=5
+[rewritten] ok directedit.sv-on-form-refused :: first=0
+[rewritten] ok directedit.sa-incomplete-dropped :: first=0 after an SA without `second`
+[rewritten] ok directedit.sa-accepted :: sum=7
+[rewritten] ok autoupdate.element-flag-inert :: value=11 (element autoupdate=false, property default true)
+[rewritten] ok autoupdate.property-off-module-refuses-odd :: even=0
+[rewritten] ok autoupdate.property-off-module-writes-even :: even=8
+[rewritten] ok autoupdate.element-true-still-written-by-base :: forced=6
+[rewritten] ok rules.one-of-many-selects :: a=False, b=True
+[rewritten] ok rules.result-followed :: ruleresult.one='b'
+[rewritten] ok rules.one-of-many-refuses-unset :: b=True after a false
+[rewritten] ok rules.at-most-one :: b lit, a cleared
+[rewritten] ok rules.at-most-one-allows-none :: unset allowed
+[rewritten] ok rules.any :: both lit
+[rewritten] ok rules.setelt-keeps-the-rule :: next moves b to c, through setElt
+[rewritten] ok rules.button-released :: released after
+[rewritten] ok lov.local-from-json :: local={'a': 'Alpha', 'b': 'Beta'}
+[rewritten] ok lov.int-and-float-locals :: localint={'1': 'One', '2': 'Two'}, localfloat={'0.5': 'Half', '1.5': 'One and a half'}
+[rewritten] ok lov.module-scope :: colours={'label': 'Colours', 'type': 'string', 'values': {'green': 'Green', 'red': 'Red'}}, scope=module
+[rewritten] ok lov.controller-scope :: scope=controller, loadedModules-dummy={'label': 'loadedModules-dummy', 'type': 'string', 'values': {'Alpha': 'Alpha', 'Beta': 'Beta'}}
+[rewritten] ok lov.add-at-run-time :: local={'a': 'Alpha', 'b': 'Beta', 'c': 'Gamma'}
+[rewritten] ok lov.remove-at-run-time :: local={'a': 'Alpha', 'b': 'Beta'}
+[rewritten] ok grid.gc-adds :: grid=[['one', 2], ['two', 3]]
+[rewritten] ok grid.module-recomputes :: rows,total=(2, 5)
+[rewritten] ok grid.gu-updates :: rows,total=(2, 32)
+[rewritten] ok grid.gh-moves-up :: grid=[['two', 30], ['one', 2]]
+[rewritten] ok grid.gb-moves-down :: grid=[['one', 2], ['two', 30]]
+[rewritten] ok grid.gf-fetches :: gridsum.fetched='one'
+[rewritten] ok grid.gd-deletes :: rows,total=(1, 30)
+[rewritten] ok grid.gr-resets :: rows,total=(0, 0)
+[rewritten] ok grid.result-grid-fifo :: 5 rows, gridLimit 5, events played: 9
+[rewritten] ok profile.fs-heard :: profileinfo.saves=1, current='p264'
+[rewritten] ok profile.fc-heard :: profileinfo.changes=2
+[rewritten] ok profile.restored :: profiled.value=123, name='first'
+[rewritten] ok profile.unsaved-not-restored :: unprofiled.value=8 (hasprofile off)
+[rewritten] ok profile.grid-restored :: grid=[['kept', 1]]
+[rewritten] ok profile.handler-not-called-on-load :: handlercalls=3 (one SV after the save, none from the load), loads=1
+[rewritten] ok graph.xy :: grid rows 0+1, graphType=XY, params={'X': 'x', 'Y': 'y'}
+[rewritten] ok graph.dy :: grid rows 1+1, graphType=DY, params={'D': 'time', 'Y': 'y'}
+[rewritten] ok graph.phd :: grid rows 2+1, graphType=PHD, params={'D': 'time', 'DE': 'DE', 'RA': 'RA', 'RMS': 'RMS', 'RSB': 'SNR', 'pDE': 'pDE', 'pRA': 'pRA'}
+[rewritten] ok graph.sxy :: grid rows 3+1, graphType=SXY, params={'S': 's', 'X': 'x', 'Y': 'y'}
+[rewritten] ok graph.sdy :: grid rows 4+1, graphType=SDY, params={'D': 'd', 'S': 's', 'Y': 'y'}
+[rewritten] ok graph.clear :: every grid cleared
+[rewritten] ok status.busy-on-start :: state=2, description='busy'
+[rewritten] ok status.ready-at-the-end :: state=1, description='ready', event='done', val_int=3
+[rewritten] ok status.error-named :: state=3, event='jobfailed'
+[rewritten] ok actions.lit-on-click :: actions.start=True
+[rewritten] ok actions.params-disabled-while-running :: steps=20
+[rewritten] ok actions.restart-refused :: runs=3, before=2
+[rewritten] ok actions.abort-releases :: start=False, abort=False
+[rewritten] ok actions.abort-ends-on-ready :: event='abort', description='ready'
+[rewritten] ok actions.params-enabled-after :: enabled=True
+[rewritten] ok actions.released-at-the-end :: start=False
+[rewritten] ok progress.bar-reaches-100 :: bar={'dynlabel': 'Step 3/3', 'value': 100}
+[rewritten] ok progress.dynlabel-written :: bar.dynlabel='Step 3/3'
+[rewritten] ok progress.spinner-type-from-json :: spinner.prgtype=spinner
+[rewritten] ok enable.property-disabled :: enabled=False
+[rewritten] ok enable.write-refused-while-disabled :: value=0
+[rewritten] ok enable.write-accepted-when-enabled :: value=6
+[rewritten] ok dynamic.created :: absent before=True, dynprop.text present=True
+[rewritten] ok dynamic.senddump-publishes :: 1 ap event(s) on dynprop
+[rewritten] ok dynamic.deleted :: dynprop gone=True
+[rewritten] ok dynamic.dp-event :: 1 dp event(s)
+[rewritten] ok icons.i1 :: last='I1'
+[rewritten] ok icons.i2 :: last='I2'
+[rewritten] ok icons.i3 :: last='I3'
+[rewritten] ok icons.i4 :: last='I4'
+[rewritten] ok icons.j1 :: last='J1 field'
+[rewritten] ok icons.j2 :: last='J2 field'
+[rewritten] ok logs.translated-en :: ['Catalogue message debug', 'Catalogue message error', 'Catalogue message info', 'Catalogue message warning']
+[rewritten] ok logs.translated-fr-by-client :: ['Message du catalogue debug', 'Message du catalogue error', 'Message du catalogue info', 'Message du catalogue warning']
+[rewritten] ok logs.levels :: levels=[0, 1, 2, 3]
+[rewritten] ok life.constructor-sees-json-default :: inconstructor=1 (JSON default 1)
+[rewritten] ok life.afterinit-sees-profile :: inafterinit=7 (profile value 7)
+[rewritten] ok life.webroot-known-after-init :: webroot=True
+[rewritten] ok life.killed :: killed, lifeinfo present before: True
+[rewritten] ok family.in-library-info :: families=['catalogue']
+[rewritten] ok family.in-instance-infos :: families=['catalogue']
+[rewritten] ok family.slot-lists-members :: slaves.familymember scope=controller
+[rewritten] ok intermodule.setvalue :: Beta.peerinbox.text='ping'
+[rewritten] ok intermodule.button-released :: released
+[rewritten] ok intermodule.createline :: Beta.peerlines=[['ping']]
+[rewritten] ok intermodule.onother-event-seen :: Alpha.peerresult.linecount=1
+[rewritten] ok intermodule.request-dump :: Alpha.peerresult.dumpseen=True
+[rewritten] ok intermodule.query-answered :: queryanswer=42
+[rewritten] ok intermodule.request-profile-load :: Beta.profiled.value=5
+[rewritten] ok intermodule.listens-to-peer-status :: peerresult.signal='ready', ready=True
+[rewritten] ok intermodule.peer-actually-ran :: Beta.signals.event='done', Beta.job.runs=1
+[rewritten] ok guards.empty-slave-reported :: signals.event='noslave', state=3
+[rewritten] ok guards.empty-slave-logged :: log seen
+[rewritten] ok guards.empty-slave-button-released :: released
+[rewritten] ok guards.no-device-reported :: event='nodevice'
+[rewritten] ok guards.no-device-button-released :: released
+[rewritten] ok guards.capture-failure-reported :: event='capturefailed'
+[rewritten] ok indi.devices-listed :: ccd={'label': 'DRIVER_INTERFACE-CCD_INTERFACE', 'type': 'string', 'values': {'CCD Simulator': 'CCD Simulator'}}, telescope={'label': 'DRIVER_INTERFACE-TELESCOPE_INTERFACE', 'type': 'string', 'values': {'Telescope Simulator': 'Telescope Simulator'}}
+[rewritten] ok indi.role-gives-properties :: devices, parms, image, imgparms, signals, actions
+[rewritten] ok indi.getmod-number-and-text :: driver='Telescope Simulator', ra=0.007182506409784158, dec=90
+[rewritten] ok indi.onupdateproperty-and-sendnumber :: temperature=-0.5
+[rewritten] ok indi.simulator-received-number :: camera temperature: -0.5
+[rewritten] ok indi.sendswitch :: FRAME_FLAT=On
+[rewritten] ok indi.getmod-switch :: frameflat=True
+[rewritten] ok images.preview-published :: image.urljpeg='Alpha.jpeg'
+[rewritten] ok images.jpeg-on-disk :: file='Alpha.jpeg'
+[rewritten] ok images.capture-ends-ready :: event='capturedone', shoot=False
+[rewritten] ok images.previews-counted :: previews 0 -> 1
+[rewritten] ok images.stretch-republishes :: previews=2
+[rewritten] ok images.watchdog-fires :: event='timeout', shoot=False
+[rewritten] ok threads.reported :: {'afterinit': 'module thread', 'event': 'module thread', 'other': 'module thread', 'timer': 'module thread', 'indi': 'other thread'}
+# ostserver original: aef0e7532928cae7c9c9f8cba762933158381d610f9b2b85043851c9a2c294b6
+== the concepts, played on the original dummy
+[original] FAILED skeleton.description :: infos.description='Dummy module to show what we can do and not'
+[original] FAILED skeleton.instance-infos :: classname=Dummy, library=dummy, label=Alpha
+[original] FAILED types.bool-drives-light :: lamp=None
+[original] FAILED types.int-drives-progress :: meter=None
+[original] FAILED types.float-read :: summary=None
+[original] FAILED types.string-drives-video :: clip=None
+[original] FAILED types.date-time-written :: summary=None
+[original] FAILED types.datetime-echoed :: moment={}
+[original] FAILED types.image-written :: picture.urljpeg=None
+[original] FAILED permission.ro-refused :: value=None, log error seen=False
+[original] FAILED permission.rw-copied :: permro.value=None
+[original] FAILED permission.wo-accepted :: permro.lastwrite=None
+[original] FAILED directedit.sv-alone-accepted :: directresult.alone=None
+[original] FAILED directedit.sv-on-form-refused :: first=None
+[original] FAILED directedit.sa-incomplete-dropped :: first=None after an SA without `second`
+[original] FAILED directedit.sa-accepted :: sum=None
+[original] FAILED autoupdate.element-flag-inert :: value=None (element autoupdate=false, property default true)
+[original] FAILED autoupdate.property-off-module-refuses-odd :: even=None
+[original] FAILED autoupdate.property-off-module-writes-even :: even=None
+[original] FAILED autoupdate.element-true-still-written-by-base :: forced=None
+[original] FAILED rules.one-of-many-selects :: a=None, b=None
+[original] FAILED rules.result-followed :: ruleresult.one=None
+[original] FAILED rules.one-of-many-refuses-unset :: b=None after a false
+[original] FAILED rules.at-most-one :: b lit, a cleared
+[original] FAILED rules.at-most-one-allows-none :: unset allowed
+[original] FAILED rules.any :: both lit
+[original] FAILED rules.setelt-keeps-the-rule :: next moves b to c, through setElt
+[original] FAILED rules.button-released :: released after
+[original] FAILED lov.local-from-json :: local={}
+[original] FAILED lov.int-and-float-locals :: localint={}, localfloat={}
+[original] FAILED lov.module-scope :: colours={}, scope=None
+[original] FAILED lov.controller-scope :: scope=None, loadedModules-dummy={'label': 'loadedModules-dummy', 'type': 'string', 'values': {'Alpha': 'Alpha', 'Beta': 'Beta'}}
+[original] FAILED lov.add-at-run-time :: local={}
+[original] FAILED lov.remove-at-run-time :: local={}
+[original] FAILED grid.gc-adds :: grid=None
+[original] FAILED grid.module-recomputes :: rows,total=(None, None)
+[original] FAILED grid.gu-updates :: rows,total=(None, None)
+[original] FAILED grid.gh-moves-up :: grid=None
+[original] FAILED grid.gb-moves-down :: grid=None
+[original] FAILED grid.gf-fetches :: gridsum.fetched=None
+[original] FAILED grid.gd-deletes :: rows,total=(None, None)
+[original] FAILED grid.gr-resets :: rows,total=(None, None)
+[original] FAILED grid.result-grid-fifo :: None rows, gridLimit 5, events played: 9
+[original] FAILED profile.fs-heard :: profileinfo.saves=None, current=None
+[original] FAILED profile.fc-heard :: profileinfo.changes=None
+[original] FAILED profile.restored :: profiled.value=None, name=None
+[original] FAILED profile.unsaved-not-restored :: unprofiled.value=None (hasprofile off)
+[original] FAILED profile.grid-restored :: grid=None
+[original] FAILED profile.handler-not-called-on-load :: handlercalls=None (one SV after the save, none from the load), loads=None
+[original] FAILED graph.xy :: grid rows 0+1, graphType=None, params=None
+[original] FAILED graph.dy :: grid rows 0+1, graphType=None, params=None
+[original] FAILED graph.phd :: grid rows 0+1, graphType=None, params=None
+[original] FAILED graph.sxy :: grid rows 0+1, graphType=None, params=None
+[original] FAILED graph.sdy :: grid rows 0+1, graphType=None, params=None
+[original] FAILED graph.clear :: every grid cleared
+[original] FAILED status.busy-on-start :: state=0, description=''
+[original] FAILED status.ready-at-the-end :: state=0, description='', event='', val_int=0
+[original] FAILED status.error-named :: state=0, event=''
+[original] FAILED actions.lit-on-click :: actions.start=None
+[original] FAILED actions.params-disabled-while-running :: steps=None
+[original] FAILED actions.restart-refused :: runs=None, before=0
+[original] FAILED actions.abort-releases :: start=None, abort=None
+[original] FAILED actions.abort-ends-on-ready :: event='', description=''
+[original] FAILED actions.params-enabled-after :: enabled=None
+[original] FAILED actions.released-at-the-end :: start=None
+[original] FAILED progress.bar-reaches-100 :: bar={}
+[original] FAILED progress.dynlabel-written :: bar.dynlabel=None
+[original] FAILED progress.spinner-type-from-json :: spinner.prgtype=None
+[original] FAILED enable.property-disabled :: enabled=None
+[original] FAILED enable.write-refused-while-disabled :: value=None
+[original] FAILED enable.write-accepted-when-enabled :: value=None
+[original] FAILED dynamic.created :: absent before=False, dynprop.text present=False
+[original] FAILED dynamic.senddump-publishes :: 0 ap event(s) on dynprop
+[original] FAILED dynamic.deleted :: dynprop gone=False
+[original] FAILED dynamic.dp-event :: 0 dp event(s)
+[original] FAILED icons.i1 :: last=None
+[original] FAILED icons.i2 :: last=None
+[original] FAILED icons.i3 :: last=None
+[original] FAILED icons.i4 :: last=None
+[original] FAILED icons.j1 :: last=None
+[original] FAILED icons.j2 :: last=None
+[original] FAILED logs.translated-en :: []
+[original] FAILED logs.translated-fr-by-client :: []
+[original] FAILED logs.levels :: levels=[]
+[original] FAILED life.constructor-sees-json-default :: inconstructor=None (JSON default 1)
+[original] FAILED life.afterinit-sees-profile :: inafterinit=None (profile value 7)
+[original] FAILED life.webroot-known-after-init :: webroot=None
+[original] FAILED life.killed :: killed, lifeinfo present before: False
+[original] FAILED family.in-library-info :: families=['guiding', 'focus']
+[original] FAILED family.in-instance-infos :: families=['focus', 'guiding']
+[original] FAILED family.slot-lists-members :: slaves.familymember scope=None
+[original] FAILED intermodule.setvalue :: Beta.peerinbox.text=None
+[original] FAILED intermodule.button-released :: released
+[original] FAILED intermodule.createline :: Beta.peerlines=None
+[original] FAILED intermodule.onother-event-seen :: Alpha.peerresult.linecount=None
+[original] FAILED intermodule.request-dump :: Alpha.peerresult.dumpseen=None
+[original] FAILED intermodule.query-answered :: queryanswer=None
+[original] FAILED intermodule.request-profile-load :: Beta.profiled.value=None
+[original] FAILED intermodule.listens-to-peer-status :: peerresult.signal=None, ready=None
+[original] FAILED intermodule.peer-actually-ran :: Beta.signals.event='', Beta.job.runs=None
+[original] FAILED guards.empty-slave-reported :: signals.event='', state=0
+[original] FAILED guards.empty-slave-logged :: log seen
+[original] FAILED guards.empty-slave-button-released :: released
+[original] FAILED guards.no-device-reported :: event=''
+[original] FAILED guards.no-device-button-released :: released
+[original] FAILED guards.capture-failure-reported :: event=''
+[original] FAILED indi.devices-listed :: ccd={'label': 'DRIVER_INTERFACE-CCD_INTERFACE', 'type': 'string', 'values': {'CCD Simulator': 'CCD Simulator'}}, telescope={'label': 'DRIVER_INTERFACE-TELESCOPE_INTERFACE', 'type': 'string', 'values': {'Telescope Simulator': 'Telescope Simulator'}}
+[original] FAILED indi.role-gives-properties :: devices, parms, image, imgparms, signals, actions
+[original] FAILED indi.getmod-number-and-text :: driver=None, ra=None, dec=None
+[original] FAILED indi.onupdateproperty-and-sendnumber :: temperature=None
+[original] FAILED indi.simulator-received-number :: camera temperature: 0
+[original] FAILED indi.sendswitch :: FRAME_FLAT=Off
+[original] FAILED indi.getmod-switch :: frameflat=None
+[original] FAILED images.preview-published :: image.urljpeg=''
+[original] FAILED images.jpeg-on-disk :: file=''
+[original] FAILED images.capture-ends-ready :: event='', shoot=None
+[original] FAILED images.previews-counted :: previews 0 -> 0
+[original] FAILED images.stretch-republishes :: previews=None
+[original] FAILED images.watchdog-fires :: event='', shoot=None
+[original] FAILED threads.reported :: {'afterinit': None, 'event': None, 'other': None, 'timer': None, 'indi': None}
+== the fifteen modules, loaded on the rewritten build
+[rewritten] ok load.fifteen-modules :: 15 loaded, missing: [], ostserver exit -15
+== the fifteen modules, loaded on the original build
+[original] ok load.fifteen-modules :: 15 loaded, missing: [], ostserver exit -15
+[rewritten] ok load.libraries-only-dummy-changes :: libraries changed (excluding ['baseGitdate', 'baseGithash', 'baseGitmessage', 'baseindiGitdate', 'baseindiGithash', 'baseindiGitmessage', 'baseindiVersion', 'baseversion', 'startdatetime', 'thisGitdate', 'thisGithash', 'thisGitmessage', 'thisversion']): ['libostdummy']
+== the points of section 10, played
+[answer] Q3.qrc-without-init-resource :: the rewritten dummy has no Q_INIT_RESOURCE (check264.py) and its properties from dummy.json are served: True
+[answer] Q1.basemodule-alone :: SV on a Basemodule-only module: value applied by the base = True, its onExternalEvent reached 0 time(s)
+[answer] Q1.control-indimodule :: the same SV on an IndiModule: its onExternalEvent reached 1 time(s)
+[answer] Q2.base-applies-before-handler :: the handler reads the button as True before writing it
+[answer] Q2.settrue-emits-nothing :: 1 ea event(s) for one SV, the handler having called setValue(true, true) (one ea is the base's write)
+[answer] Q9.empty-slave-name :: otherModuleSetValue with an empty name logs: ['Basemodule::onExternalEventBase - invalid event data content - SV']
+[answer] Q16.prgtype-progressbar :: element declared prgtype=progressbar, dumped prgtype='spinner'
+[answer] Q8.rule0-oneofmany :: bool without directedit, SV: refused=True; SA {a:false,b:true,c:false} (the front's group choice) gives {'a': False, 'b': True, 'c': False}
+[answer] Q8.rule1-atmostone :: bool without directedit, SV: refused=True; SA {a:false,b:true,c:false} (the front's group choice) gives {'a': False, 'b': False, 'c': False}
+[answer] Q8.rule2-any :: bool without directedit, SV: refused=True; SA {a:false,b:true,c:false} (the front's group choice) gives {'a': False, 'b': True, 'c': False}
+[answer] Q17.unpublished-batch :: batcha written with setValue(false), then an unchanged element with setValue(true): 0 ea event(s) carrying its new value; a fresh dump reads it as 'batch applied'
+[answer] Q17.anything-sends-ee :: 0 ee events among the 182 messages this connection received
+[answer] note.grant-lost-on-disconnect :: a second client connects and closes; the first client's next SV: refused=True, value unchanged=True
+[answer] Q7.getproperty-miss-store :: getStore().contains on an absent key after a miss of getProperty: {'after': True, 'before': False, 'hook': 'storemiss', 'returned_null': True}
+[answer] Q7.dump-after-a-miss :: the next full dump (DU) ends the connection: ConnectionError
+[answer] Q7.dump-after-a-miss-exit :: ostserver after that DU: exited -11 (the store holds a null entry for the absent key)
+[answer] Q7.setstateevent-without-signals :: setStateEvent on a module with no `signals` property: ostserver exited -11 (exit code -11 is SIGSEGV)
+[answer] Q5.library-inspection :: with no module configured, ostserver opens 2 connection(s) to the INDI port during its start; 12 threads afterwards
+[answer] Q6.startup-flags :: profile with indiatstart/devatstart false loaded: indiatstart in the module = False; 1 s after the load the camera's CONNECTION is Off; 5 s after, serveractions.conserv = True and the camera's CONNECTION is On (the 2 s timer connected anyway)
+[answer] Q13.help-resource :: with the original dummy.qrc (dummy.fr.md lowercase) loaded: {'exists_capitalised': False, 'exists_lowercase': True, 'hook': 'help'}
+[answer] Q12.callback-threads :: {'afterinit': 'module thread', 'event': 'module thread', 'other': 'module thread', 'timer': 'module thread', 'indi': 'other thread'}
+== end of the proof
+ost-264: every check passed

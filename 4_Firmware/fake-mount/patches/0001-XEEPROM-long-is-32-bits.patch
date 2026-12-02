@@ -1,0 +1,43 @@
+SOURCE: cyclops — 4_Firmware/fake-mount/patches/0001-XEEPROM-long-is-32-bits.patch
+AUTHOR: engineer
+DATE: 2026-10-15 (reapplied unchanged at dbf2e36, 1.6.12: 2026-10-18, #205)
+STATUS: active
+
+The only change made to the TeenAstro firmware copied in ../upstream/ (commit dbf2e36). It applies
+with `git apply -p1` from ../upstream/; ../../ci/fake-mount-upstream.sh checks that the copy is the
+upstream file plus this patch, and every other file the upstream file itself.
+
+Why. XEEPROM::readULong and XEEPROM::readLong read 4 bytes of EEPROM into an `unsigned long`
+and a `long`. On the board (Teensy, 32-bit ARM) those are 4 bytes wide: the read fills them. On a
+64-bit host they are 8 bytes wide: the read fills the low 4, the high 4 keep whatever the stack
+held, and a negative value loses its sign. Their callers include the EEPROM initialisation key
+(EEPROM.cpp:66: a wrong key erases the EEPROM at power-on), the stored drift rates and the park
+positions, which can be negative (EEPROM.cpp:255-257; MountParkHomeController.cpp:145-146).
+
+What. The two locals become `uint32_t` and `int32_t`, the board's widths. The return types are
+unchanged: the value read is the board's, widened. No shim can do this instead: the firmware
+includes XEEPROM.hpp from its own directory, and a 32-bit host build (-m32) needs a 32-bit C
+library the CI image does not have.
+
+diff --git a/TeenAstroMainUnit/XEEPROM.hpp b/TeenAstroMainUnit/XEEPROM.hpp
+index 2230d9f..4a79629 100644
+--- a/TeenAstroMainUnit/XEEPROM.hpp
++++ b/TeenAstroMainUnit/XEEPROM.hpp
+@@ -127,7 +127,7 @@ struct extendedEEPROM : EEPROMClass
+   // read 4 byte long from EEPROM at position i (4 bytes)
+   unsigned long readULong(int i)
+   {
+-    unsigned long    l;
++    uint32_t    l;
+     readQuad(i, (byte *)&l);
+     return l;
+   }
+@@ -135,7 +135,7 @@ struct extendedEEPROM : EEPROMClass
+   // read 4 byte long from EEPROM at position i (4 bytes)
+   long readLong(int i)
+   {
+-    long    l;
++    int32_t    l;
+     readQuad(i, (byte *)&l);
+     return l;
+   };

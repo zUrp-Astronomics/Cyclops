@@ -1,0 +1,26 @@
+# SOURCE: cyclops — 4_Firmware/image/br2-external/package/camview-bench/Config.in
+# AUTHOR: engineer
+# DATE: 2026-10-17 (#151)
+# STATUS: active — a bench tool, throwaway (its anchors: 4_Firmware/camview-bench/src/main.rs)
+
+config BR2_PACKAGE_CAMVIEW_BENCH
+	bool "camview-bench"
+	depends on BR2_aarch64
+	depends on BR2_TOOLCHAIN_USES_GLIBC
+	depends on BR2_PACKAGE_RPI_LIBCAMERA
+	help
+	  A bench tool, throwaway: the live view of the camera on
+	  port 808, started at boot (4_Firmware/camview-bench/).
+	  It runs libcamera's cam, the sensor bounded to one frame
+	  a second, and serves a page that shows the frames, where
+	  they point (cyclops-solve, the imx296-16mm database of
+	  cyclops-camera) and saves them to /data/camview:
+	  /usr/bin/camview-bench, /etc/init.d/S60camview-bench,
+	  /usr/lib/camview-bench/camview-run,
+	  /etc/default/camview-bench.
+
+	  Built by the Rust compiler pinned by the workspace
+	  (4_Firmware/rust-toolchain.toml), as cyclops-lx200.
+
+comment "camview-bench needs an aarch64 glibc toolchain and rpi-libcamera"
+	depends on !BR2_aarch64 || !BR2_TOOLCHAIN_USES_GLIBC || !BR2_PACKAGE_RPI_LIBCAMERA

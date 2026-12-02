@@ -1,0 +1,62 @@
+From 0b599728c747e06ebdf0c0527dd3282991ba444d Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Mon, 16 Nov 2026 23:44:33 +0100
+Subject: [PATCH] controller: log a worker that does not start
+
+Problem: a module's worker that ostserver cannot start at all - its host
+there and executable, but its exec failing (a missing interpreter, another
+architecture's binary) - leaves no trace. QProcess reports FailedToStart and
+no end follows: the module is neither loaded nor fallen, and nothing in the
+log names it.
+
+Fix: FailedToStart logged as an error that names the module, the host and
+QProcess's reason, at a first start and at a wake. What follows is
+unchanged: at a wake, a fall; at a first start, the module stays unloaded.
+
+Verification: OST's bench, part workerlog (workerlog.not_started): a host
+whose exec fails, for one module: the line "Module X: its worker did not
+start" names it; nothing else is started for it. Without this patch: no line
+names it.
+
+Rebased on 2579a243 without change.
+
+Lot: L6
+Depends on: L17.4 17-workers-on-demand/04-rest-and-wake.patch (the proxy's error handler, as the wake leaves it)
+---
+ src/moduleprocessproxy.cpp | 17 ++++++++++++++++-
+ 1 file changed, 16 insertions(+), 1 deletion(-)
+
+diff --git a/src/moduleprocessproxy.cpp b/src/moduleprocessproxy.cpp
+index 85831b97..837d3941 100644
+--- a/src/moduleprocessproxy.cpp
++++ b/src/moduleprocessproxy.cpp
+@@ -209,10 +209,25 @@ void ModuleProcessProxy::wake()
+ 
+ void ModuleProcessProxy::onProcessError(QProcess::ProcessError error)
+ {
++    if (error != QProcess::FailedToStart) return;
++    // A worker that never ran: nothing of it reaches the log but this line - no
++    // output, no end, no registration. Named, and why.
++    const QString why = _executablePath + " " + _process->errorString();
+     // No finished() follows a failure to start: what was asked of a waking
+     // worker goes the way of a fall. At the first start, the controller's own
+     // check (loadModule()) stands.
+-    if (error == QProcess::FailedToStart && _rest == RestState::Waking) emit crashed(_name, -1);
++    if (_rest == RestState::Waking)
++    {
++        emit logMessage(OST::LogLevel::Error, "Module %1: its worker did not start (%2)", {_name, why}, _name);
++        emit crashed(_name, -1);
++        return;
++    }
++    // At the first start, said once the event loop turns: a failure Qt reports
++    // from start() itself comes before the controller has connected to this proxy.
++    QTimer::singleShot(0, this, [this, why]()
++    {
++        emit logMessage(OST::LogLevel::Error, "Module %1: its worker did not start (%2)", {_name, why}, _name);
++    });
+ }
+ 
+ bool ModuleProcessProxy::isDroppedAtRest(const OST::ExtEvent &event)
+-- 
+2.53.0
+

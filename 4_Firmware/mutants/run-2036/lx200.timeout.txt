@@ -1,0 +1,4 @@
+lx200/src/codec.rs:63:11: replace += with *= in strtol10
+lx200/src/journal.rs:94:15: replace += with -= in unescape
+lx200/src/journal.rs:103:19: replace += with -= in unescape
+lx200/src/journal.rs:107:11: replace += with -= in unescape

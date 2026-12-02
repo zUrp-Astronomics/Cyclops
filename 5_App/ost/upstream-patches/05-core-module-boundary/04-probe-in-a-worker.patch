@@ -1,0 +1,710 @@
+From dbb40c0707d86e626ea6408c4e8c62b10021f4c8 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Wed, 11 Nov 2026 15:59:15 +0100
+Subject: [PATCH] worker: read a module library's description in a probe of its
+ own
+
+Problem: to read a library's description, checkModules() loads the library
+in ostserver, creates its module, reads getModuleInfo() and deletes it. The
+library stays mapped in ostserver for its whole life, with all it links
+(OpenCV, StellarSolver, Qt Scxml...): unload() unmaps nothing, as glibc keeps
+an object that defines STB_GNU_UNIQUE symbols, and Qt's metatypes give every
+module some. The descriptions kept in the database spare that at a warm
+start, not at the first start, after a library changed, nor at an MR. And a
+module whose construction crashes or never returns takes ostserver with it,
+though every module runs in a worker of its own.
+
+Root cause: the description is the one thing of a module still read in
+ostserver's process.
+
+Fix: the description is read by a probe, ost-worker started with
+--module-worker-probe=<the library's path>: it loads the library, creates
+its module as checkModules() created it, sends its description once to
+ostserver over a local socket, in the envelope (description: the version,
+the library, getModuleInfo() as QDataStream in base64, so that the modules
+are given back the very map, its types included; or the error that kept it
+from reading the library), then ends. checkModules() starts one probe per
+library to read, in turn, and waits for each, blocking, OST::Probe::BOUND_MS
+at most (30 s). A probe that crashes, does not answer in time, is refused for
+its version or cannot read its library leaves the library unpublished and no
+row written, as a library that does not load; it is said as an error, the
+library and the cause named, and read again at the next start and the next
+MR. The envelope's version becomes 3. The processes started for a module, its
+worker or a probe, share one setting of what they inherit
+(ModuleProcessProxy::inheritNothing()).
+
+Verification: OST's bench, part probe (trial runs 4818 to 4822). A first
+start, the ten modules the bench builds installed beside ostserver: ostserver
+maps none of their libraries, each library is probed once (14 to 55 ms),
+published and written; each description is the one ostserver read in its own
+process, key for key, its type and its value (but the build's git and the
+time of its creation). An MR, two modules running and one at rest: each
+library probed once more, none mapped, the modules as they were; two MR in a
+row, two scans. Then, each in starts of ostserver of its own, a library whose
+module crashes as it is created, one whose module never returns, and the
+monitor's probe announcing the envelope version 999: ostserver answers, the
+inspector is published, the library is neither published nor written, an
+error names it and its cause, and it is probed again at the MR and at the
+next start. Without this patch, ostserver maps the ten libraries and OpenCV,
+StellarSolver, wcslib, gsl and Qt Widgets at the first start and at an MR,
+dies on the first broken library, never answers on the second, and publishes
+the third. Expectations moved: probe (new), envelope.version (ostserver's
+version, 3).
+
+Rebased on 2579a243 without change.
+
+Lot: L5
+Depends on: L5.9 05-core-module-boundary/09-dump-answer-to-its-request.patch (the envelope at version 2)
+Depends on: L16.2 16-thin-worker-host/02-core-application.patch (the application of a library's worker)
+Depends on: L6.6 06-restart-without-repair/06-worker-without-inherited-descriptors.patch (what a worker inherits)
+---
+ CMakeLists.txt             |   2 +
+ libs/basemodule.cpp        |   5 +-
+ src/controller.cpp         |  47 ++++---------
+ src/moduleenvelope.cpp     |  35 +++++++++
+ src/moduleenvelope.h       |  30 +++++++-
+ src/moduleprobe.cpp        | 141 +++++++++++++++++++++++++++++++++++++
+ src/moduleprobe.h          |  45 ++++++++++++
+ src/moduleprocessproxy.cpp |  53 ++++++++------
+ src/moduleprocessproxy.h   |   1 +
+ src/ostworker.cpp          |  85 +++++++++++++++++++++-
+ 10 files changed, 383 insertions(+), 61 deletions(-)
+ create mode 100644 src/moduleprobe.cpp
+ create mode 100644 src/moduleprobe.h
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 94e24191..f90aa2ac 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -144,6 +144,8 @@ add_executable(ostserver
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/indibusclient.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/moduleprocessproxy.cpp
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/moduleprocessproxy.h
++    ${CMAKE_CURRENT_SOURCE_DIR}/src/moduleprobe.cpp
++    ${CMAKE_CURRENT_SOURCE_DIR}/src/moduleprobe.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/moduleenvelope.cpp
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/moduleenvelope.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/globaldatastore.cpp
+diff --git a/libs/basemodule.cpp b/libs/basemodule.cpp
+index 76a74f9a..ed97f738 100644
+--- a/libs/basemodule.cpp
++++ b/libs/basemodule.cpp
+@@ -459,8 +459,9 @@ QVariantMap Basemodule::getModuleInfo(void)
+     // mMetadata at construction time - see the constructor's comment on
+     // why (virtual dispatch through metaObject() only resolves to the
+     // real derived class once construction has fully finished). Only
+-    // caller today is Controller::checkModules()'s per-library probe,
+-    // which calls this right after createmodule() returns - i.e. always
++    // caller today is the probe of a library (ost-worker's, for
++    // Controller::checkModules()), which calls this right after
++    // createmodule() returns - i.e. always
+     // post-construction, so getClassName()/getFamilies() are safe here.
+     // ModuleJsonDumper needs the same 3 fields for a *loaded* instance's
+     // real wire "infos" and does its own equivalent merge (it doesn't go
+diff --git a/src/controller.cpp b/src/controller.cpp
+index 62effd16..27328194 100644
+--- a/src/controller.cpp
++++ b/src/controller.cpp
+@@ -1,4 +1,5 @@
+ #include "controller.h"
++#include "moduleprobe.h"
+ #include <QNetworkInterface>
+ #include <QAbstractSocket>
+ #include <QDirIterator>
+@@ -1354,8 +1355,14 @@ void Controller::onExternalEvent(OST::ExtEvent event)
+ // (MODULELIBS, #257): a library is only loaded again when it is new, or its
+ // size, mtime or the server's version changed since - or when pRescan asks
+ // for every one of them (MR). Rows of libraries no longer found are removed.
++// A library is read by a probe, ost-worker in a process of its own
++// (OST::Probe), never in ostserver's: a probe that crashes, does not answer
++// in time or speaks another version of the envelope leaves its library
++// unpublished and unwritten, said as an error; it is read again at the next
++// start and the next MR.
+ void Controller::checkModules(bool pRescan)
+ {
++    const QString workerHost = QCoreApplication::applicationDirPath() + "/ost-worker";
+     QVariantMap git = mControllerData["git"].toMap();
+     QString ostversion = git["Githash"].toString() + " " + git["Gittag"].toString();
+     QVariantMap known;
+@@ -1387,40 +1394,16 @@ void Controller::checkModules(bool pRescan)
+                     continue;
+                 }
+ 
+-                QLibrary library(path + "/" + lib);
+-                if (!library.load())
++                const OST::Probe::Result probe = OST::Probe::describe(workerHost, file.filePath());
++                if (!probe.ok)
+                 {
+-                    mLogger->info(lib + " " + library.errorString());
+-                }
+-                else
+-                {
+-                    typedef Basemodule *(*CreateModule)(QString, QString, QString, QVariantMap);
+-                    CreateModule createmodule = (CreateModule)library.resolve("initialize");
+-
+-
+-                    if (createmodule)
+-                    {
+-                        Basemodule *mod = createmodule(tt, tt, QString(), QVariantMap());
+-                        if (mod)
+-                        {
+-                            mod->setParent(this);
+-                            mod->setObjectName(lib);
+-                            QVariantMap info = mod->getModuleInfo();
+-                            _availableModuleLibs[tt] = info;
+-                            mLogger->info("found library " + path + "/" + lib) ;
+-                            delete mod;
+-                            dbmanager->setDbModuleLib(file.filePath(), file.size(), mtime, ostversion, info);
+-                            found.append(file.filePath());
+-                        }
+-                    }
+-                    else
+-                    {
+-                        mLogger->warning("Could not initialize module from the loaded library : " + lib);
+-                    }
+-                    // Only its description was needed: a module loaded for
+-                    // real loads its library again (loadModule()).
+-                    library.unload();
++                    logError("Module library %1 not read: %2", {file.filePath(), probe.error});
++                    continue;
+                 }
++                _availableModuleLibs[tt] = probe.infos;
++                mLogger->info("found library " + path + "/" + lib + " (probed in " + QString::number(probe.elapsedMs) + " ms)");
++                dbmanager->setDbModuleLib(file.filePath(), file.size(), mtime, ostversion, probe.infos);
++                found.append(file.filePath());
+ 
+             }
+ 
+diff --git a/src/moduleenvelope.cpp b/src/moduleenvelope.cpp
+index 13b50151..7614925a 100644
+--- a/src/moduleenvelope.cpp
++++ b/src/moduleenvelope.cpp
+@@ -1,4 +1,6 @@
+ #include "moduleenvelope.h"
++#include <QDataStream>
++#include <QIODevice>
+ #include <QJsonArray>
+ #include <QJsonDocument>
+ #include "basemodule.h"
+@@ -26,6 +28,7 @@ const QString CMD_REQUEST_DUMP = QStringLiteral("requestDump");
+ const QString CMD_DUMP_ANSWER = QStringLiteral("dumpAnswer");
+ const QString CMD_GRID_QUERY = QStringLiteral("globalDatastoreGridQuery");
+ const QString CMD_GRID_ANSWER = QStringLiteral("globalDatastoreGridAnswer");
++const QString CMD_DESCRIPTION = QStringLiteral("description");
+ const QString EVT_REGISTER = QStringLiteral("register");
+ }
+ 
+@@ -45,6 +48,7 @@ Kind kindOf(const QJsonObject &message)
+         if (cmd == CMD_GRID_QUERY) return Kind::GridQuery;
+         if (cmd == CMD_REST_ANSWER) return Kind::RestAnswer;
+         if (cmd == CMD_READY) return Kind::Ready;
++        if (cmd == CMD_DESCRIPTION) return Kind::Description;
+         return Kind::Unknown;
+     }
+     if (message.value(EVT).toString() == EVT_REGISTER) return Kind::Register;
+@@ -184,6 +188,37 @@ Register Register::fromJson(const QJsonObject &message)
+     return r;
+ }
+ 
++QJsonObject Description::toJson() const
++{
++    QJsonObject o;
++    o[CMD] = CMD_DESCRIPTION;
++    o["envelope"] = version;
++    o["lib"] = lib;
++    QByteArray bytes;
++    QDataStream stream(&bytes, QIODevice::WriteOnly);
++    stream.setVersion(QDataStream::Qt_6_0);
++    stream << infos;
++    o["infos"] = QString::fromLatin1(bytes.toBase64());
++    if (!error.isEmpty()) o["error"] = error;
++    return o;
++}
++
++Description Description::fromJson(const QJsonObject &message, bool *ok)
++{
++    Description d;
++    d.version = message["envelope"].toInt(0);
++    d.lib = message["lib"].toString();
++    d.error = message["error"].toString();
++    const QByteArray::FromBase64Result bytes = QByteArray::fromBase64Encoding(message["infos"].toString().toLatin1(),
++            QByteArray::AbortOnBase64DecodingErrors);
++    QByteArray decoded = *bytes;
++    QDataStream stream(&decoded, QIODevice::ReadOnly);
++    stream.setVersion(QDataStream::Qt_6_0);
++    stream >> d.infos;
++    *ok = bytes && stream.status() == QDataStream::Ok && stream.atEnd();
++    return d;
++}
++
+ ModuleEvent ModuleEvent::fromModule(OST::EvType evt, const QVariant &data, OST::ElementBase *elt, OST::PropertyBase *prp,
+                                     OST::LovBase *lov, Basemodule *mod)
+ {
+diff --git a/src/moduleenvelope.h b/src/moduleenvelope.h
+index e42341ef..e829c055 100644
+--- a/src/moduleenvelope.h
++++ b/src/moduleenvelope.h
+@@ -7,6 +7,7 @@
+ #include <QStringList>
+ #include <QVariant>
+ #include <QVariantList>
++#include <QVariantMap>
+ #include "model/element/common.h"
+ #include "modulejsondumper.h"
+ 
+@@ -32,8 +33,9 @@ namespace Envelope
+ // at its registration; ostserver refuses a worker of another version
+ // (ModuleProcessProxy): it is not registered, and nothing restarts it.
+ // Raised when a message, a field or its meaning changes: 2, the id of a
+-// RequestDump, which its DumpAnswer gives back.
+-static const int VERSION = 2;
++// RequestDump, which its DumpAnswer gives back; 3, the Description of a
++// probe.
++static const int VERSION = 3;
+ 
+ // What a message is, from its own fields.
+ enum class Kind
+@@ -42,7 +44,9 @@ enum class Kind
+     // ostserver to the worker
+     Terminate, Rest, OtherModuleEvent, RequestDump, GridAnswer, Order,
+     // the worker to ostserver
+-    Register, ModuleEvent, Log, InterModuleRequest, DumpAnswer, GridQuery, RestAnswer, Ready
++    Register, ModuleEvent, Log, InterModuleRequest, DumpAnswer, GridQuery, RestAnswer, Ready,
++    // a probe to ostserver
++    Description
+ };
+ Kind kindOf(const QJsonObject &message);
+ 
+@@ -120,6 +124,26 @@ struct Register
+     static Register fromJson(const QJsonObject &message);
+ };
+ 
++// A probe to ostserver, once: the description of a library's module
++// (Basemodule::getModuleInfo()), which ostserver keeps in its database and
++// publishes as controllerdata.libraries (Controller::checkModules()). A probe
++// is ost-worker started with --module-worker-probe=<the library's path>: it
++// loads the library, creates its module, sends this, and ends. `infos` goes as
++// Qt's QDataStream (Qt_6_0) of the QVariantMap, in base64: the modules are
++// given back the very map, its types included (a QDateTime, a QStringList),
++// as the database keeps it. A library it cannot read is said in `error`, and
++// `infos` is then empty.
++struct Description
++{
++    int version = VERSION;
++    QString lib;
++    QVariantMap infos;
++    QString error;
++    QJsonObject toJson() const;
++    // `ok` false when `infos` cannot be read back.
++    static Description fromJson(const QJsonObject &message, bool *ok);
++};
++
+ // The worker to ostserver: one event of its module (Basemodule::moduleEvent),
+ // with what the clients receive of it and what the other modules receive of
+ // it, both built in the worker, where the module's pointers are valid.
+diff --git a/src/moduleprobe.cpp b/src/moduleprobe.cpp
+new file mode 100644
+index 00000000..45618ca3
+--- /dev/null
++++ b/src/moduleprobe.cpp
+@@ -0,0 +1,141 @@
++#include "moduleprobe.h"
++#include <QElapsedTimer>
++#include <QFileInfo>
++#include <QJsonObject>
++#include <QLocalServer>
++#include <QLocalSocket>
++#include <QProcess>
++#include <QUuid>
++#include "moduleenvelope.h"
++#include "moduleprocessproxy.h"
++
++namespace OST
++{
++namespace Probe
++{
++
++namespace
++{
++// The step of the waits below: what a probe's end or answer may wait to be seen.
++const int POLL_MS = 20;
++
++// How the probe ended, before its description came.
++QString deathOf(const QProcess &process)
++{
++    if (process.exitStatus() == QProcess::CrashExit)
++        return QString("its probe crashed before its description");
++    return QString("its probe ended (exit code %1) before its description").arg(process.exitCode());
++}
++}
++
++Result describe(const QString &workerHost, const QString &library)
++{
++    Result result;
++    QElapsedTimer since;
++    since.start();
++    if (!QFileInfo(workerHost).isExecutable())
++    {
++        result.error = "no executable worker host at " + workerHost;
++        return result;
++    }
++    // As ModuleProcessProxy names its worker's socket.
++    const QString socketName = "ostmoduleprobe-" + QUuid::createUuid().toString(QUuid::WithoutBraces);
++    QLocalServer server;
++    QLocalServer::removeServer(socketName);
++    if (!server.listen(socketName))
++    {
++        result.error = "no local socket for its probe: " + server.errorString();
++        return result;
++    }
++    QProcess process;
++    // What the module says while it is created goes to ostserver's own output.
++    process.setProcessChannelMode(QProcess::ForwardedChannels);
++    ModuleProcessProxy::inheritNothing(&process);
++    process.start(workerHost, {"--module-worker-probe=" + library, "--module-worker-socket=" + socketName});
++    if (!process.waitForStarted(BOUND_MS))
++    {
++        result.error = "its probe did not start: " + process.errorString();
++        return result;
++    }
++
++    // Blocking, without ostserver's event loop: nothing else is read meanwhile
++    // (a client's MR among them, read once this scan is over).
++    QLocalSocket *socket = nullptr;
++    QByteArray buffer;
++    QJsonObject message;
++    bool answered = false;
++    while (!answered)
++    {
++        const bool ended = process.state() == QProcess::NotRunning || process.waitForFinished(0);
++        if (!socket && server.waitForNewConnection(ended ? 0 : POLL_MS)) socket = server.nextPendingConnection();
++        if (socket)
++        {
++            if (!socket->bytesAvailable())
++            {
++                if (socket->state() == QLocalSocket::ConnectedState) socket->waitForReadyRead(ended ? 0 : POLL_MS);
++                else if (!ended) process.waitForFinished(POLL_MS);
++            }
++            buffer += socket->readAll();
++            QString error;
++            if (OST::Envelope::takeMessage(buffer, message, error))
++            {
++                if (!error.isEmpty())
++                {
++                    result.error = "its probe sent what is not a message: " + error;
++                    return result;
++                }
++                answered = true;
++                continue;
++            }
++        }
++        if (ended)
++        {
++            result.error = deathOf(process);
++            return result;
++        }
++        if (since.elapsed() >= BOUND_MS)
++        {
++            process.kill();
++            process.waitForFinished(1000);
++            result.error = QString("its probe did not describe it within %1 s").arg(BOUND_MS / 1000);
++            return result;
++        }
++    }
++    result.elapsedMs = since.elapsed();
++    // The probe ends by itself once it has answered; one that lingers is ended.
++    if (process.state() != QProcess::NotRunning && !process.waitForFinished(1000))
++    {
++        process.kill();
++        process.waitForFinished(1000);
++    }
++
++    if (OST::Envelope::kindOf(message) != OST::Envelope::Kind::Description)
++    {
++        result.error = "its probe answered with no description";
++        return result;
++    }
++    bool readable = false;
++    const OST::Envelope::Description description = OST::Envelope::Description::fromJson(message, &readable);
++    if (description.version != OST::Envelope::VERSION)
++    {
++        result.error = QString("its probe refused: it speaks the envelope version %1, ostserver speaks version %2")
++                       .arg(description.version).arg(OST::Envelope::VERSION);
++        return result;
++    }
++    if (!description.error.isEmpty())
++    {
++        result.error = "its probe could not read it: " + description.error;
++        return result;
++    }
++    if (!readable)
++    {
++        result.error = "its probe's description is unreadable";
++        return result;
++    }
++    result.infos = description.infos;
++    result.ok = true;
++    return result;
++}
++
++}
++}
+diff --git a/src/moduleprobe.h b/src/moduleprobe.h
+new file mode 100644
+index 00000000..972f6e2f
+--- /dev/null
++++ b/src/moduleprobe.h
+@@ -0,0 +1,45 @@
++#ifndef MODULEPROBE_h_
++#define MODULEPROBE_h_
++#include <QString>
++#include <QVariantMap>
++
++/*!
++ * The probe of a module library: its description (Basemodule::getModuleInfo())
++ * read by ost-worker in a process of its own (--module-worker-probe), for
++ * Controller::checkModules(), never in ostserver's. Reading a description
++ * means loading the library and creating its module: in ostserver, the library
++ * and all it links would stay mapped for its whole life, and a module whose
++ * construction crashes, or never returns, would take ostserver with it. The
++ * probe speaks the envelope (src/moduleenvelope.h, Description).
++ */
++namespace OST
++{
++namespace Probe
++{
++
++// How long a probe has, from its start to its description: past it, the
++// probe is killed and the library is not read. A constant of the code, not an
++// option. The slowest probe of OST's modules took 55 ms on an x86-64 machine;
++// a Pi is far slower, and a sound library left unread would be worse than a
++// slow first start: the margin is wide.
++static const int BOUND_MS = 30000;
++
++struct Result
++{
++    bool ok = false;
++    QVariantMap infos;
++    // Why the library was not read, when it was not: the probe crashed, did
++    // not answer within BOUND_MS, was refused for its version, or could not
++    // read the library.
++    QString error;
++    qint64 elapsedMs = 0;
++};
++
++// The description of `library` (a path), read by the worker host
++// `workerHost`. Blocks until the probe answers, ends, or BOUND_MS pass: no
++// event of ostserver is processed meanwhile.
++Result describe(const QString &workerHost, const QString &library);
++
++}
++}
++#endif
+diff --git a/src/moduleprocessproxy.cpp b/src/moduleprocessproxy.cpp
+index 84d084aa..fe175637 100644
+--- a/src/moduleprocessproxy.cpp
++++ b/src/moduleprocessproxy.cpp
+@@ -47,28 +47,7 @@ ModuleProcessProxy::ModuleProcessProxy(const QString &executablePath, const QStr
+     connect(_server, &QLocalServer::newConnection, this, &ModuleProcessProxy::onNewConnection);
+ 
+     _process = new QProcess(this);
+-#ifdef Q_OS_UNIX
+-    // The worker inherits nothing of ostserver but its standard channels.
+-    // libindi opens an INDI client's connection without close-on-exec
+-    // (TcpSocketPrivate::createSocket()), and QProcess closes nothing by
+-    // default: a worker started once ostserver's own GlobalDatastore is
+-    // connected to indiserver would hold that connection too, for as long
+-    // as it lives - ostserver closing it would no longer end it, and
+-    // indiserver would go on writing to a socket nobody reads. Marked
+-    // close-on-exec here, in the child, every descriptor above stderr goes
+-    // at exec() (what Qt 6.6's CloseFileDescriptors does; not every Qt OST
+-    // builds against has it).
+-    _process->setChildProcessModifier([]()
+-    {
+-        // Between fork() and exec(): async-signal-safe calls only.
+-#ifdef CLOSE_RANGE_CLOEXEC
+-        if (::close_range(3, ~0U, CLOSE_RANGE_CLOEXEC) == 0) return;
+-#endif
+-        const long maxFd = ::sysconf(_SC_OPEN_MAX);
+-        for (long fd = 3; fd < maxFd; ++fd)
+-            ::fcntl(int(fd), F_SETFD, FD_CLOEXEC);
+-    });
+-#endif
++    inheritNothing(_process);
+     connect(_process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+             this, &ModuleProcessProxy::onProcessFinished);
+     connect(_process, &QProcess::errorOccurred, this, &ModuleProcessProxy::onProcessError);
+@@ -106,6 +85,36 @@ ModuleProcessProxy::ModuleProcessProxy(const QString &executablePath, const QStr
+     startWorker(false);
+ }
+ 
++// Every process started from ostserver for a module, its worker or a probe
++// of its library (OST::Probe), inherits nothing of it but its standard
++// channels.
++void ModuleProcessProxy::inheritNothing(QProcess *process)
++{
++#ifdef Q_OS_UNIX
++    // libindi opens an INDI client's connection without close-on-exec
++    // (TcpSocketPrivate::createSocket()), and QProcess closes nothing by
++    // default: a worker started once ostserver's own GlobalDatastore is
++    // connected to indiserver would hold that connection too, for as long
++    // as it lives - ostserver closing it would no longer end it, and
++    // indiserver would go on writing to a socket nobody reads. Marked
++    // close-on-exec here, in the child, every descriptor above stderr goes
++    // at exec() (what Qt 6.6's CloseFileDescriptors does; not every Qt OST
++    // builds against has it).
++    process->setChildProcessModifier([]()
++    {
++        // Between fork() and exec(): async-signal-safe calls only.
++#ifdef CLOSE_RANGE_CLOEXEC
++        if (::close_range(3, ~0U, CLOSE_RANGE_CLOEXEC) == 0) return;
++#endif
++        const long maxFd = ::sysconf(_SC_OPEN_MAX);
++        for (long fd = 3; fd < maxFd; ++fd)
++            ::fcntl(int(fd), F_SETFD, FD_CLOEXEC);
++    });
++#else
++    Q_UNUSED(process);
++#endif
++}
++
+ void ModuleProcessProxy::startWorker(bool resume)
+ {
+     QStringList args;
+diff --git a/src/moduleprocessproxy.h b/src/moduleprocessproxy.h
+index ba65a4bc..c5334cfb 100644
+--- a/src/moduleprocessproxy.h
++++ b/src/moduleprocessproxy.h
+@@ -50,6 +50,7 @@ class ModuleProcessProxy : public QObject
+                            const QString &dbPath, int minFreePercent, Basemodule *globalDatastore,
+                            QObject *parent = nullptr);
+ 
++        static void inheritNothing(QProcess *process);
+         bool isRunning() const;
+         QString moduleName() const { return _name; }
+         QString className() const { return _className; }
+diff --git a/src/ostworker.cpp b/src/ostworker.cpp
+index f118d18a..6a8fd8c3 100644
+--- a/src/ostworker.cpp
++++ b/src/ostworker.cpp
+@@ -2,8 +2,14 @@
+ #include <QCoreApplication>
+ #include <QGuiApplication>
+ #include <QStringList>
++#include <QFileInfo>
++#include <QLibrary>
++#include <QLocalSocket>
+ #include <cstdio>
++#include <unistd.h>
+ #include "moduleworker.h"
++#include "moduleenvelope.h"
++#include "basemodule.h"
+ #include "model/element/common.h"
+ 
+ /*!
+@@ -42,6 +48,69 @@ static int hostModule(int &argc, char *argv[], const QCommandLineParser &args)
+     return Application::exec();
+ }
+ 
++// A probe: the description of one library's module, read in a process of its
++// own for Controller::checkModules() (--module-worker-probe), never in
++// ostserver's - a library loaded stays mapped, with all it links, for the
++// life of the process that loaded it (glibc keeps an object that defines
++// STB_GNU_UNIQUE symbols, and Qt's metatypes give every module some), and a
++// module whose construction crashes or never returns takes that process with
++// it. The module is created as ostserver created it for its description,
++// named after its library; its description goes to ostserver once
++// (OST::Envelope::Description), then the process ends at once, without
++// destroying the module: nothing of it is used again, and a destructor that
++// blocks would hold the probe. A library that cannot be read is said in the
++// description's error; ostserver bounds the whole of it in time.
++template <class Application>
++static int probeLibrary(int &argc, char *argv[], const QCommandLineParser &args)
++{
++    Application app(argc, argv);
++    Application::setOrganizationName("alazob.team");
++    Application::setApplicationName("ost");
++    qRegisterMetaType<OST::LogLevel>("OST::LogLevel");
++    qRegisterMetaType<OST::EvType>("OST::EvType");
++
++    QLocalSocket socket;
++    socket.connectToServer(args.value("module-worker-socket"));
++    if (!socket.waitForConnected(5000))
++    {
++        fprintf(stderr, "ost-worker: probe of %s: cannot connect to ostserver: %s\n",
++                qPrintable(args.value("module-worker-probe")), qPrintable(socket.errorString()));
++        return 1;
++    }
++    OST::Envelope::Description description;
++    // The test hook of the registration (OST_TEST_ENVELOPE_VERSION, sendRegistration()),
++    // for a probe: the version announced instead of this build's. Never set otherwise.
++    const QByteArray forcedVersion = qgetenv("OST_TEST_ENVELOPE_VERSION");
++    if (!forcedVersion.isEmpty()) description.version = forcedVersion.toInt();
++    const QString path = args.value("module-worker-probe");
++    description.lib = path;
++    const QString name = QFileInfo(path).completeBaseName();
++    QLibrary library(path);
++    if (!library.load())
++    {
++        description.error = library.errorString();
++    }
++    else
++    {
++        typedef Basemodule *(*CreateModule)(QString, QString, QString, QVariantMap);
++        CreateModule createmodule = (CreateModule)library.resolve("initialize");
++        Basemodule *mod = createmodule ? createmodule(name, name, QString(), QVariantMap()) : nullptr;
++        if (!createmodule) description.error = "no 'initialize' in the library";
++        else if (!mod) description.error = "its 'initialize' created no module";
++        else
++        {
++            mod->setObjectName(name);
++            description.infos = mod->getModuleInfo();
++        }
++    }
++    socket.write(OST::Envelope::frame(description.toJson()));
++    socket.flush();
++    socket.waitForBytesWritten(5000);
++    fflush(stdout);
++    fflush(stderr);
++    _exit(description.error.isEmpty() ? 0 : 1);
++}
++
+ // The libraries whose host constructs a QCoreApplication: neither they nor
+ // what they call draw text, nor call anything else that needs a
+ // QGuiApplication - without one, Qt's font database aborts the process
+@@ -79,6 +148,7 @@ int main(int argc, char *argv[])
+         {"minfree", "Minimum free disk space before skipping image write (%, 0-99)", "minfree"},
+         {"module-worker-resume", "The worker comes back from a rest"},
+         {"module-worker-restore", "File of the values to restore", "module-worker-restore"},
++        {"module-worker-probe", "Module library whose description to send, then exit", "module-worker-probe"},
+     });
+     if (!argParser.parse(cliArgs))
+     {
+@@ -86,11 +156,22 @@ int main(int argc, char *argv[])
+         fputs("\n", stderr);
+         return 1;
+     }
+-    if (!argParser.isSet("module-worker-socket") || !argParser.isSet("module-worker-lib"))
++    const bool probe = argParser.isSet("module-worker-probe");
++    if (!argParser.isSet("module-worker-socket") || !(probe || argParser.isSet("module-worker-lib")))
+     {
+-        fputs("ost-worker: started by ostserver for a module, with --module-worker-lib and --module-worker-socket\n", stderr);
++        fputs("ost-worker: started by ostserver for a module, with --module-worker-lib and --module-worker-socket,"
++              " or for a library's description, with --module-worker-probe and --module-worker-socket\n", stderr);
+         return 1;
+     }
++    if (probe)
++    {
++        // The application the library's module would have in its worker.
++        QString module = QFileInfo(argParser.value("module-worker-probe")).completeBaseName();
++        if (module.startsWith("libost")) module.remove(0, 6);
++        if (needsNoGuiApplication(module))
++            return probeLibrary<QCoreApplication>(argc, argv, argParser);
++        return probeLibrary<QGuiApplication>(argc, argv, argParser);
++    }
+ 
+     if (needsNoGuiApplication(argParser.value("module-worker-lib")))
+         return hostModule<QCoreApplication>(argc, argv, argParser);
+-- 
+2.53.0
+

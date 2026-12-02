@@ -1,0 +1,65 @@
+From 2ce4fdd531f092791c6c3d58a06e4727bcd2e36a Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Mon, 23 Nov 2026 03:29:16 +0100
+Subject: [PATCH] indimodule: end a capture's watchdog when its exposure fails
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Problem: after a capture whose exposure the camera refuses, the module's
+next capture can end at once in error, "exposure timeout", before its own
+exposure has even been asked for: a sequence started again by the planner
+ends 0.7 s after its start, on the timeout of the capture before it.
+
+Root cause: requestCapture() arms a watchdog for the exposure and 5 s more
+(issue #276, ad8ed08b), stopped only when the image arrives (CCD1) or by
+abortCapture(). A camera that refuses or fails the exposure sets
+CCD_EXPOSURE in alert and sends no image: the module ends its capture on
+the alert, but the watchdog runs on, and fires during the next capture,
+before that one's requestCapture() arms it again.
+
+Fix: CCD_EXPOSURE in alert, for the device of the capture under way, ends
+the watchdog and shows the capture's progress failed.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository), the part
+plandelays: the planner's sequence ended by a camera alert (an exposure of
+-1 s refused by the CCD simulator), then the sequencer silenced during the
+next sequence: the planner ends on its slave's timeout, slavetimeout
+(plandelays.sequencer_silenced). Without this patch the next sequence ends
+on the former capture's watchdog before the silence, sequenceerror,
+« requestCapture - exposure timeout on CCD Simulator » (trial run 5930).
+Written on the base alone.
+
+Lot: L2
+Depends on: none
+---
+ libs/indimodule.cpp | 13 ++++++++++++-
+ 1 file changed, 12 insertions(+), 1 deletion(-)
+
+diff --git a/libs/indimodule.cpp b/libs/indimodule.cpp
+index 1203fb0f..bd39cd4f 100644
+--- a/libs/indimodule.cpp
++++ b/libs/indimodule.cpp
+@@ -769,7 +769,18 @@ void IndiModule::updateProperty (INDI::Property property)
+     if (mIsImager && mCaptureTimeoutTimer->isActive()
+             && QString(property.getDeviceName()) == mCaptureDeviceName)
+     {
+-        if (strcmp(property.getName(), "CCD_EXPOSURE") == 0)
++        // The camera refused or failed the exposure (CCD_EXPOSURE in
++        // alert): no image will come, and the module ends its capture on
++        // that alert. The watchdog ends with it; left running, it would
++        // fire during the module's next capture, before that one has
++        // started, as an "exposure timeout" of it.
++        if (strcmp(property.getName(), "CCD_EXPOSURE") == 0 && property.getState() == IPS_ALERT)
++        {
++            QMetaObject::invokeMethod(mCaptureTimeoutTimer, &QTimer::stop, Qt::QueuedConnection);
++            getEltPrg("captureprogress", "exposureprogress")->setPrgValue(0.0, false);
++            getEltPrg("captureprogress", "exposureprogress")->setDynLabel("Failed", true);
++        }
++        else if (strcmp(property.getName(), "CCD_EXPOSURE") == 0)
+         {
+             INDI::PropertyNumber exp = property;
+             auto *expW = exp.findWidgetByName("CCD_EXPOSURE_VALUE");
+-- 
+2.53.0
+

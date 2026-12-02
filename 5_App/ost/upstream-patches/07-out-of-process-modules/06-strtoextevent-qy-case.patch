@@ -1,0 +1,39 @@
+From 52e2d572870008fa7edf980fd983b80650137886 Mon Sep 17 00:00:00 2001
+From: gehelem <gilles@joag.fr>
+Date: Sat, 10 Oct 2026 16:25:13 +0200
+Subject: [PATCH] Fix StrToExtEvent() missing QY case breaking inter-module
+ queries to isolated workers
+
+StrToExtEvent() had no entry for "QY" (inter-module query), even
+though ExtEvToString() produces it. An in-process module's
+otherModuleQuery() never went through this string round-trip (direct
+ExtEvent passed by value through a Basemodule* pointer), so the gap
+stayed invisible until module process isolation (issues #234/#235)
+started routing isolated workers' requests through
+ModuleProcessProxy::sendExternalEvent()/ModuleWorker, which serializes
+ev to a string and back.
+
+The fallthrough to ExtEvType::ZZ silently turned every QY query
+targeting an isolated module into an invalid event, logged by the
+target as "Basemodule::onExternalEventBase - invalid event here -
+ZZ".
+
+Rebased on 2579a243 without change.
+
+Changelog: fixed
+---
+ libs/model/element/common.h | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/libs/model/element/common.h b/libs/model/element/common.h
+index c30768db..3d82b848 100644
+--- a/libs/model/element/common.h
++++ b/libs/model/element/common.h
+@@ -486,6 +486,7 @@ inline ExtEvType StrToExtEvent(QString s)
+     if (s == "MK") return  ExtEvType::MK;
+     if (s == "PL") return  ExtEvType::PL;
+     if (s == "PS") return  ExtEvType::PS;
++    if (s == "QY") return  ExtEvType::QY;
+     if (s == "CL") return  ExtEvType::CL;
+     if (s == "CS") return  ExtEvType::CS;
+     if (s == "CD") return  ExtEvType::CD;

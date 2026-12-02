@@ -1,0 +1,31 @@
+The output of the reds of L14's server patches, trial run 4672, job `reds`, head 91505e2 (tests/sky_reds.sh, after `bench.sh build`):
+the SHA-256 of each patch's diff as the run saw them; each patch and what depends on it reversed on the built series, ostserver rebuilt, the part `position` played and failing on the expectation named;
+then the mutant in which nothing connects the mount again when its driver reappears. In the L14.3 pass, `driver_back_ostserver_alive` reads False because it reads the `location` property, absent without L14.3: not a fall of ostserver.
+
+== the patches' diffs
+694dfabcb6a51d2a5a956b3fb744f693037bf55d3176c15a60978974ae944228  01-gps-reading-guarded.patch
+8072cd9d14deeedee2a07172be500bb0ff9b0e001961e702e171a332ce00bbe1  02-mount-position.patch
+eb25eb8e15ad4a1f991955752bc763bf6d68466ffcb3d6268f7f6864b36d100e  03-location-chosen.patch
+ee579a673140b1bd5ff19b1d0fb9643715565e3dae00466a2b2d74aa7cd7c274  04-choices-kept.patch
+42d64ffe31e8de8b15bb774db841aac023965b9dd4ee6ba0338f1cf1641b033f  05-gps-time.patch
+c5d1b8ba160f1ad68466e3731a8f8ddd3f11720e75af7a049c0c2a4460e5fc22  06-sky-screen.patch
+== red: without 01-gps-reading-guarded
+ost-bench:   position: ConnectionError('the server closed the connection')
+RED SEEN: without 01-gps-reading-guarded: the server closed the connection\|ostserver fell on a GPS location
+== red: without 06-sky-screen 05-gps-time 04-choices-kept 02-mount-position
+ost-bench:   position: RuntimeError('no mountposition after the mount was chosen')
+RED SEEN: without 06-sky-screen 05-gps-time 04-choices-kept 02-mount-position: no mountposition after the mount was chosen
+== red: without 06-sky-screen 05-gps-time 04-choices-kept 03-location-chosen
+ost-bench:   position.location_published: False (expected True)
+RED SEEN: without 06-sky-screen 05-gps-time 04-choices-kept 03-location-chosen: location_published
+== red: without 06-sky-screen 05-gps-time 04-choices-kept
+ost-bench:   position.position_after_restart: False (expected True)
+ost-bench:   position.location_after_restart: False (expected True)
+RED SEEN: without 06-sky-screen 05-gps-time 04-choices-kept: position_after_restart\|location_after_restart
+== red: without 06-sky-screen 05-gps-time
+ost-bench:   position.gps_time_published: False (expected True)
+RED SEEN: without 06-sky-screen 05-gps-time: gps_time_published
+== red: the mount not connected again after its driver's fall
+ost-bench:   position.driver_reconnected_without_gesture: False (expected True)
+RED SEEN: the mount not connected again after its driver's fall: position.driver_reconnected_without_gesture
+== every server patch of L14 proved red

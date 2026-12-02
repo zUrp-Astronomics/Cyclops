@@ -1,0 +1,208 @@
+From fa06ff149743a97d1cdb1eb08bf42259b2da0516 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Tue, 24 Nov 2026 14:00:00 +0100
+Subject: [PATCH] Tell systemd when ostserver is ready, and feed its watchdog
+ from the loop
+
+Problem: under its unit (Type=simple), systemd sees only an ostserver
+that has died. An ostserver whose event loop is held for good (a call
+that blocks, a wait without end) stays "active" while no client gets an
+answer, and nothing restarts it; and the unit is "active" from the fork
+on, before ostserver serves anyone.
+
+Fix: systemd's notification protocol (sd_notify(3)), spoken by hand, in
+main(): with NOTIFY_SOCKET in its environment, ostserver sends READY=1
+from the event loop's first turn, once the controller's constructor is
+done (it listens, reads the module libraries, starts indiserver and the
+configuration, but serves no client before the loop runs); with
+WATCHDOG_USEC too, it sends WATCHDOG=1 from a timer of the loop, every
+quarter of WATCHDOG_USEC. NOTIFY_SOCKET, WATCHDOG_USEC and WATCHDOG_PID
+are taken out of ostserver's environment before the controller starts
+anything, so that no child (indiserver, a worker, a probe, systemctl)
+inherits them: under NotifyAccess=all a child's message would be taken
+for ostserver's. WATCHDOG_PID is not compared with ostserver's PID: the
+unit starts ostserver through /bin/sh and xargs, and systemd gives the
+main process's, the shell's. Without NOTIFY_SOCKET nothing is read,
+nothing is changed and nothing is sent. No library: ostserver links
+nothing more.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository), the part
+notify: ostserver started by the unit's own ExecStart= line under a
+NOTIFY_SOCKET the bench reads, its start held 30 s by a probe that hangs:
+READY=1 once, not before a WebSocket client is answered; WATCHDOG=1 at
+the period it logs, from ostserver's PID, the shell's in WATCHDOG_PID;
+no child holds NOTIFY_SOCKET; without NOTIFY_SOCKET, nothing sent.
+
+Lot: L4
+---
+ src/ost.cpp | 140 ++++++++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 140 insertions(+)
+
+diff --git a/src/ost.cpp b/src/ost.cpp
+index 1afe68ac..c5b5df7c 100644
+--- a/src/ost.cpp
++++ b/src/ost.cpp
+@@ -10,6 +10,101 @@
+  * Should become some kind of service to start & respawn with host
+  */
+ 
++#include <QTimer>
++#include <sys/socket.h>
++#include <sys/un.h>
++#include <unistd.h>
++#include <cerrno>
++#include <climits>
++#include <cstddef>
++#include <cstring>
++
++namespace
++{
++// systemd's notification protocol (sd_notify(3)), spoken by hand: one
++// datagram per state, to the socket NOTIFY_SOCKET names (a path, or an
++// abstract name after an '@'). No library: ostserver links nothing more.
++// Without NOTIFY_SOCKET - run by hand, by a script, by the bench - nothing
++// is read, nothing is changed in the environment, and nothing is sent.
++class SystemdNotifier
++{
++    public:
++        // NOTIFY_SOCKET and WATCHDOG_USEC read, then taken out of ostserver's
++        // environment, WATCHDOG_PID with them, so that no process it starts
++        // (indiserver, the workers, the probes, systemctl) inherits them: under
++        // NotifyAccess=all, systemd would take a child's message for
++        // ostserver's. WATCHDOG_PID is not compared with ostserver's PID: the
++        // unit starts ostserver through /bin/sh and xargs, and systemd gives
++        // the PID of its main process, the shell's.
++        SystemdNotifier()
++        {
++            _socket = qgetenv("NOTIFY_SOCKET");
++            if (_socket.isEmpty()) return;
++            bool ok = false;
++            const qulonglong usec = qEnvironmentVariable("WATCHDOG_USEC").toULongLong(&ok);
++            if (ok) _watchdogUsec = usec;
++            qunsetenv("NOTIFY_SOCKET");
++            qunsetenv("WATCHDOG_USEC");
++            qunsetenv("WATCHDOG_PID");
++        }
++        bool active() const
++        {
++            return !_socket.isEmpty();
++        }
++        QString socketName() const
++        {
++            return QString::fromLocal8Bit(_socket);
++        }
++        // The period of WATCHDOG=1, in ms: a quarter of WATCHDOG_USEC, within
++        // the half sd_watchdog_enabled(3) asks for; 0 without a watchdog.
++        int beatPeriodMs() const
++        {
++            if (_watchdogUsec == 0) return 0;
++            return static_cast<int>(qBound<qulonglong>(1, _watchdogUsec / 4000, INT_MAX));
++        }
++        qulonglong watchdogUsec() const
++        {
++            return _watchdogUsec;
++        }
++        // Sends `state`; false, with `error`, when it could not be sent.
++        bool notify(const QByteArray &state, QString &error) const
++        {
++            sockaddr_un address;
++            memset(&address, 0, sizeof(address));
++            address.sun_family = AF_UNIX;
++            if (_socket.size() >= static_cast<int>(sizeof(address.sun_path))
++                    || (_socket[0] != '/' && _socket[0] != '@'))
++            {
++                error = "NOTIFY_SOCKET is neither a path nor an abstract name";
++                return false;
++            }
++            memcpy(address.sun_path, _socket.constData(), _socket.size());
++            socklen_t length = offsetof(sockaddr_un, sun_path) + _socket.size();
++            if (_socket[0] == '@') address.sun_path[0] = '\0';
++            else length += 1;
++            const int fd = ::socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
++            if (fd < 0)
++            {
++                error = QString::fromLocal8Bit(strerror(errno));
++                return false;
++            }
++            const ssize_t sent = ::sendto(fd, state.constData(), state.size(), MSG_NOSIGNAL,
++                                          reinterpret_cast<const sockaddr *>(&address), length);
++            const int saved = errno;
++            ::close(fd);
++            if (sent != state.size())
++            {
++                error = QString::fromLocal8Bit(strerror(saved));
++                return false;
++            }
++            return true;
++        }
++    private:
++        QByteArray _socket;
++        qulonglong _watchdogUsec = 0;
++};
++}
++
+ int main(int argc, char *argv[])
+ {
+     qDebug() << "MAIN 0";
+@@ -206,6 +301,10 @@ int main(int argc, char *argv[])
+ 
+     mLogger.setLogLevel(static_cast<OST::LogLevel>(loglevel));
+ 
++    // Before the controller, which starts indiserver and the probes: none of
++    // them inherits systemd's variables.
++    const SystemdNotifier notifier;
++
+     Controller controller(
+         webroot,
+         dbPath,
+@@ -232,6 +331,47 @@ int main(int argc, char *argv[])
+ 
+     Q_UNUSED(controller);
+ 
++    // Under systemd (Type=notify): READY=1 from the event loop's first turn,
++    // not before. The controller's constructor listens, reads the module
++    // libraries, starts indiserver and the configuration, but no client is
++    // served until the loop runs. Then WATCHDOG=1 from the loop, at a quarter
++    // of WATCHDOG_USEC: a loop held longer than the unit's WatchdogSec= stops
++    // it, and systemd ends ostserver.
++    bool beatFailed = false;
++    if (notifier.active())
++    {
++        QTimer::singleShot(0, &app, [&notifier, &mLogger]()
++        {
++            QString error;
++            if (!notifier.notify("READY=1", error))
++            {
++                mLogger.error(QString("systemd: READY=1 not sent to NOTIFY_SOCKET %1: %2")
++                              .arg(notifier.socketName(), error));
++                return;
++            }
++            if (notifier.beatPeriodMs() > 0)
++                mLogger.info(QString("systemd: READY=1 sent to NOTIFY_SOCKET %1, WATCHDOG=1 every %2 ms (WATCHDOG_USEC %3)")
++                             .arg(notifier.socketName()).arg(notifier.beatPeriodMs()).arg(notifier.watchdogUsec()));
++            else
++                mLogger.info(QString("systemd: READY=1 sent to NOTIFY_SOCKET %1, no watchdog").arg(notifier.socketName()));
++        });
++        if (notifier.beatPeriodMs() > 0)
++        {
++            QTimer *beat = new QTimer(&app);
++            QObject::connect(beat, &QTimer::timeout, &app, [&notifier, &mLogger, &beatFailed]()
++            {
++                QString error;
++                const bool sent = notifier.notify("WATCHDOG=1", error);
++                // A failure logged when it starts, not at every beat after it.
++                if (!sent && !beatFailed)
++                    mLogger.error(QString("systemd: WATCHDOG=1 not sent to NOTIFY_SOCKET %1: %2")
++                                  .arg(notifier.socketName(), error));
++                beatFailed = !sent;
++            });
++            beat->start(notifier.beatPeriodMs());
++        }
++    }
++
+     int nAppReturnCode = QGuiApplication::exec();
+     mLogger.info(QString("OST app terminated with status : %1").arg(nAppReturnCode));
+     return nAppReturnCode;
+-- 
+2.53.0
+

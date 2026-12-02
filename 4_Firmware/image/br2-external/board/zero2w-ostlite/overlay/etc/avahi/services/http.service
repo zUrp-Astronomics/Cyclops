@@ -1,0 +1,19 @@
+<?xml version="1.0" standalone='no'?>
+<!DOCTYPE service-group SYSTEM "avahi-service.dtd">
+<!--
+  SOURCE: cyclops — 4_Firmware/image/br2-external/board/zero2w-ostlite/overlay/etc/avahi/services/http.service
+  AUTHOR: engineer
+  DATE: 2026-11-08 (#499)
+  STATUS: active
+
+  Announces the measurements' page over mDNS/DNS-SD (_http._tcp, port 80), beside the host name
+  cyclops-ostlite.local that avahi-daemon publishes by itself. Replaces the measurement image's
+  file of the same path. OST's own announcement (zeroconf) is off: this is the system's avahi.
+-->
+<service-group>
+  <name replace-wildcards="yes">Cyclops OST-lite measurements on %h</name>
+  <service>
+    <type>_http._tcp</type>
+    <port>80</port>
+  </service>
+</service-group>

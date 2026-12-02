@@ -1,0 +1,81 @@
+#!/bin/sh
+# SOURCE: cyclops — 4_Firmware/image/br2-external/package/camview-bench/S60camview-bench
+# AUTHOR: engineer
+# DATE: 2026-10-17 (#151)
+# STATUS: active — a bench tool, throwaway (its anchors: 4_Firmware/camview-bench/src/main.rs)
+#
+# Installed as /etc/init.d/S60camview-bench. Starts the live camera view at boot — a bench tool:
+# http://cyclops-shc.local:808/ — /usr/lib/camview-bench/camview-run in the background, which runs
+# /usr/bin/camview-bench with the arguments of /etc/default/camview-bench (its journal to syslog,
+# tags `camview-bench` and `camview-run`) and starts it again whenever it ends; the program runs
+# libcamera's `cam`, the sensor bounded to one frame a second. After S20isp, which loads the ISP
+# the camera needs, and after everything else of the boot: it holds nothing the hand controller
+# (S35shc) or the LX200 server (S50lx200) need, and the boot does not wait for it — without a
+# camera, or with one in error, the page says there is no image.
+#
+# The camera serves one process at a time: **stop it before a procedure that opens the camera**
+# (4_Firmware/capture/README.md, "Trial on the Pi"; 4_Firmware/solve/README.md, "On the Pi") and
+# start it after. Stopping it stops the supervisor, then the program, then its `cam` (the one
+# writing into FRAMES_DIR), and waits for it to be gone, 5 s at most: the camera is free.
+#
+# The variables are for the test on a PC (check.sh, beside this file); the card uses the defaults.
+
+PIDFILE="${PIDFILE:-/var/run/camview-run.pid}"
+PROGRAM=camview-bench
+# Where camview-bench has cam write its frames (its default, --frames-dir).
+FRAMES_DIR="${FRAMES_DIR:-/dev/shm/camview-bench}"
+# Where the processes are read (the test points it past qemu-user's -L prefix, whose /proc is empty).
+PROC="${PROC:-/proc}"
+
+# The pids of the cam writing into FRAMES_DIR.
+our_cams() {
+	for cmdline in "$PROC"/[0-9]*/cmdline; do
+		[ -r "$cmdline" ] || continue
+		args="$(tr '\0' ' ' 2>/dev/null <"$cmdline")" || continue
+		case "$args" in
+		*" --file=$FRAMES_DIR/"*)
+			pid="${cmdline#"$PROC"/}"
+			echo "${pid%/cmdline}"
+			;;
+		esac
+	done
+}
+
+start() {
+	printf 'Starting the live camera view (bench, port 808): '
+	start-stop-daemon -S -q -b -m -p "$PIDFILE" -x /usr/lib/camview-bench/camview-run &&
+		echo OK || echo FAIL
+}
+
+stop() {
+	printf 'Stopping the live camera view: '
+	start-stop-daemon -K -q -p "$PIDFILE"
+	rm -f "$PIDFILE"
+	killall "$PROGRAM" 2>/dev/null
+	waited=0
+	while pids="$(our_cams)" && [ -n "$pids" ]; do
+		if [ "$waited" -ge 5 ]; then
+			echo "FAIL (cam $pids still running)"
+			return 1
+		fi
+		# shellcheck disable=SC2086
+		kill -9 $pids 2>/dev/null
+		sleep 1
+		waited=$((waited + 1))
+	done
+	echo OK
+}
+
+case "$1" in
+start) start ;;
+stop) stop ;;
+restart | reload)
+	stop
+	sleep 1
+	start
+	;;
+*)
+	echo "Usage: $0 {start|stop|restart}"
+	exit 1
+	;;
+esac

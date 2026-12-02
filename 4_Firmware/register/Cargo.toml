@@ -1,0 +1,24 @@
+# SOURCE: cyclops — 4_Firmware/register/Cargo.toml
+# AUTHOR: engineer
+# DATE: 2026-10-19
+# STATUS: active
+#
+# The relative registration of a frame's stars against a fixed reference (#294): the match through
+# the predicted transform and its covariance, one to one, geometric only; the weighted, robust fit
+# of an affine, a similarity or a translation, the ladder between them; the displacement of the
+# held point and its covariance; the indicators of the frame's validity, the mass among them. A
+# brick of the core, ring 0, at the sensor's edge (the workshop's `plans/anneaux-noyau.md`): pixels
+# in and out. Pure, total, bounded. std only, no dependency: a 6×6 Cholesky and a few 2×2s are a
+# few dozen lines.
+
+[package]
+name = "cyclops-register"
+version = "0.1.0"
+description = "Relative registration of a frame's stars against a fixed reference: match, robust fit, held point, frame indicators"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true

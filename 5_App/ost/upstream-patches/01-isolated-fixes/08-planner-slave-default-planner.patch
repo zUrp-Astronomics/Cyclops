@@ -1,0 +1,71 @@
+From 02f5d54709c1e56306f5372df64fcbf7da7142b1 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Mon, 2 Nov 2026 06:31:56 +0100
+Subject: [PATCH] navigator, parkmanager: name a planner as the default planner
+ slave
+
+Problem: a navigator or a parkmanager loaded on no profile that sets
+its slaves (a new profile, or the module's defaults) names the module
+"Navigator" as its planner. The navigator's "add to planner" sends the
+target to the navigator itself, which has no planning ("property
+planning not found"), and the planner never gets the line;
+parkmanager's closing sends its stop to the navigator, which has no
+such action, and the planner goes on.
+
+Root cause: slaves.plannermodule defaults to "Navigator" in
+navigator.json and parkmanager.json, a field whose list is the loaded
+planners (loadedModules-planner) and whose hint asks for "the planner
+module INSTANCE": the block copied from the planner's own
+slaves.navigatormodule, its value kept.
+
+Fix: the default is "Planner", as the planner's own slaves default to
+their class's name ("Navigator", "Sequencer"). A profile, OST's demo
+d1 or the wizard's wiring still set it as before.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository), the
+part slaves: a navigator and a parkmanager on profiles without slaves,
+and a planner labelled Planner. With this patch, both defaults read
+Planner in the dump, the navigator's "add to planner" puts its target
+in the planner's planning, and parkmanager's "close" stops the planner
+(its actions.stop set). Without it (slaves), both read Navigator, the
+planning stays empty and the planner is not stopped. Proved on the base
+and stacked with the series.
+
+Rebased on 2579a243 without change.
+
+Lot: L1
+Depends on: none
+---
+ src/modules/navigator/navigator.json     | 2 +-
+ src/modules/parkmanager/parkmanager.json | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/src/modules/navigator/navigator.json b/src/modules/navigator/navigator.json
+index b32cfb2d..ff5e56bb 100644
+--- a/src/modules/navigator/navigator.json
++++ b/src/modules/navigator/navigator.json
+@@ -104,7 +104,7 @@
+             "listOfValuesIsExternal":true,
+             "autoupdate": true,
+             "directedit": true,
+-            "value": "Navigator",
++            "value": "Planner",
+             "order": 4,
+             "hint": "Name of the planner module INSTANCE to use"
+         }
+diff --git a/src/modules/parkmanager/parkmanager.json b/src/modules/parkmanager/parkmanager.json
+index 55096f6b..846ab016 100644
+--- a/src/modules/parkmanager/parkmanager.json
++++ b/src/modules/parkmanager/parkmanager.json
+@@ -15,7 +15,7 @@
+             "listOfValuesIsExternal":true,
+             "autoupdate": true,
+             "directedit": true,
+-            "value": "Navigator",
++            "value": "Planner",
+             "order": 4,
+             "hint": "Name of the planner module INSTANCE to use"
+         }
+-- 
+2.53.0
+

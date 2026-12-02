@@ -1,0 +1,66 @@
+# SOURCE: cyclops — .gitea/workflows/mutants.yml
+# AUTHOR: engineer
+# DATE: 2026-10-18
+# STATUS: active
+# REVISED: 2026-10-21, #307: any member of the workspace, named
+#
+# MUTATION TESTING — on demand, never a status (#158). `4_Firmware/ci/mutants.sh` plays
+# cargo-mutants (pinned, checked by SHA-256) on a crate of the workspace, named without `cyclops-`
+# (a name that is not a member is refused), against the tests of the members that link it; `all`
+# plays liaison, messages and lx200, one after the other, the others are played one at a time;
+# `capture` without its binary, which needs libcamera (the run says so). The map of the survivors
+# it gives is `4_Firmware/mutants/CARTE.md`.
+#
+# ⚠ THE NAME IS A GUARD. It is not `CI`: the jobs of the `CI` workflow (`CI / *`) are statuses
+# required on `main`, and a mutation run takes from minutes (messages) to hours (liaison, lx200,
+# solve). For the same reason it is started by hand only (`workflow_dispatch`), never on a push or
+# a PR.
+#
+# Inputs: the crate (or `all`: liaison, messages, lx200, one after the other) and a shard `k/n` of
+# its mutants, k counted from 0 (`0/1`: all of them), so that a crate too long for one job is
+# played in several (solve: eight shards of about 80 mutants, run 2338). The results
+# (`target/mutants/<crate>/mutants.out/`: missed.txt, timeout.txt, caught.txt, unviable.txt,
+# outcomes.json, a log per mutant) are published as the artifact `mutants`.
+#
+# Same image as the `test` job of ci.yml — the suite the mutants meet is that one, in that image.
+# Change it there, change it here.
+
+name: mutants
+
+on:
+  workflow_dispatch:
+    inputs:
+      crate:
+        description: "a member of the workspace without cyclops- (solve, capture, liaison…), or all: liaison, messages and lx200"
+        required: true
+        default: messages
+      shard:
+        description: "k/n: shard k of n of the mutants, k from 0 (0/1: all)"
+        required: true
+        default: "0/1"
+
+jobs:
+  mutants:
+    runs-on: shell
+    container: catthehacker/ubuntu:act-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: cargo-mutants on the crate, against the suite's tests
+        env:
+          CRATE: ${{ inputs.crate }}
+          SHARD: ${{ inputs.shard }}
+        run: |
+          # A dispatch without inputs (by the API) gives them empty: the defaults above.
+          CRATE="${CRATE:-messages}" SHARD="${SHARD:-0/1}"
+          if [ "$CRATE" = all ]; then set -- ; else set -- "$CRATE"; fi
+          bash 4_Firmware/ci/mutants.sh "$@" -- --shard "$SHARD"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mutants
+          path: |
+            4_Firmware/target/mutants/*/mutants.out/*.txt
+            4_Firmware/target/mutants/*/mutants.out/outcomes.json
+            4_Firmware/target/mutants/*/mutants.out/log/
+          if-no-files-found: warn

@@ -1,0 +1,22 @@
+# SOURCE: cyclops — 4_Firmware/fusion/Cargo.toml
+# AUTHOR: engineer
+# DATE: 2026-10-19
+# STATUS: active
+#
+# The fusion of the absolute and the relative aim on the same frame (#245): the bias b between the
+# relative reference and the sky, its guards, the change of reference anchored on the fused aim,
+# and the fallback on the absolute alone. A brick of the core, ring 0 (the workshop's
+# `plans/anneaux-noyau.md`). Pure, total, bounded: it computes and does nothing else. std only, no
+# dependency: 2×2 covariances, a Cholesky factor and an exponential are a few dozen lines.
+
+[package]
+name = "cyclops-fusion"
+version = "0.1.0"
+description = "The fusion of the absolute and the relative aim on the same frame: the bias, its guards, the change of reference, the fallback"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true

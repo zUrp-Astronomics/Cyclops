@@ -1,0 +1,18 @@
+{
+"p": {
+    "telescope": {
+        "devcat": "Parameters", "group": "", "order": "0100",
+        "label": "Telescope", "permission": 2, "hasprofile": true,
+        "e": {
+            "focallength": { "type": "float", "label": "Focal length (mm)", "order": "10", "directedit": true, "value": 0, "format": "%.1f" }
+        }
+    },
+    "result": {
+        "devcat": "Parameters", "group": "", "order": "0200",
+        "label": "Result", "permission": 0,
+        "e": {
+            "maxexposure": { "type": "float", "label": "Maximum exposure (s)", "order": "10", "value": 0, "format": "%.2f" }
+        }
+    }
+}
+}

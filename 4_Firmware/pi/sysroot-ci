@@ -1,0 +1,67 @@
+# The sysroot of the job `pi-camera` (4_Firmware/ci/build-pi.sh): Raspberry Pi OS Lite 64-bit,
+# Debian 13 "trixie", arm64, with the Pi's own libcamera. Posed in CI by the sysroot recipe
+# (scripts/ci/recettes/sysroot.sh, the step `Outils — sysroot` of .gitea/workflows/ci.yml): resolved
+# once per content of this file and of its two keys, from an empty dpkg state, on the repositories
+# below only, then read again from the cache without any index, apt-get or dpkg-deb. Nothing of it
+# is ever run by the host: clang reads it (`--sysroot`), and pkg-config (4_Firmware/pi/env-croisee.sh).
+# At warm, no index is read: the entry keeps the versions of its resolution. Changing `revision`
+# resolves again, and takes the target's updates (Debian's security fixes, Raspberry Pi's rebuilds).
+#
+# THE ONLY PLACE OF libcamera's VERSION AND OF ITS THREE SUMS. build-pi.sh reads the version from the
+# `deb` lines below (it checks pkg-config against it, and writes it in BUILD-INFO.txt); nothing else
+# writes them. libcamera-sys generates part of its bindings from the version pkg-config reports, so
+# code that compiles against upstream libcamera may not compile against the Pi's: compiling against
+# anything else would prove nothing.
+# The libcamera that Raspberry Pi OS trixie published, arm64, on archive.raspberrypi.com, is not the
+# archive's current one: its index moved on to 0.8.0+rpt20261104-1 (2026-11, #536) and no longer
+# serves libcamera-dev nor libcamera-ipa at this version, while its pool still serves the three
+# packages below. They are taken from the pool, each checked against its SHA-256 before apt or
+# dpkg-deb reads it (the recipe refuses a file that does not carry its sum); their other dependencies
+# (libpisp1, libtensorflow-lite2.20.0, Debian's packages) come from the repositories. libcamera-dev
+# needs libcamera0.7 at its exact version, which needs libcamera-ipa at its exact version. The sums
+# are the files' own, read on the pool on 2026-11-11 (libcamera0.7's is also the one the archive's
+# signed index gave). Moving to another version is decided on purpose, by changing these three
+# lines together: never float.
+# Re-pinned 2026-10-15 (#62, CI run 1768): 0.7.2+rpt20260817-1 left the archive's index for
+# 0.7.2+rpt20261009-1: the same upstream version and soname (libcamera.so.0.7), but headers that
+# use std::span, C++20, and no longer declare two properties, which libcamera-rs 0.7.0 does not
+# build against — hence its patched copies in 4_Firmware/vendor/ (vendor/README.md; CI run 1770).
+# What a warm job no longer sees: the pool removing one of these files. The entry is immutable; the
+# next resolution (a change of this file) stops on it, the recipe naming the file.
+#
+# THE KEYS, files of this directory, binary, hence `.gpg` (apt picks its reading from the extension):
+#   debian-archive-keyring.gpg       the keyring of Debian trixie, `debian-archive-keyring` 2025.1,
+#                                    /usr/share/keyrings/debian-archive-keyring.pgp of the image
+#                                    `debian:trixie` (sha256 506b815c…2017, trial run 7416);
+#   raspberrypi-archive-keyring.gpg  the archive's signing key, CF8A1AF502A2AA2D763BAE7E82B129927FA3303E,
+#                                    /usr/share/keyrings/raspberrypi-archive-keyring.pgp of the
+#                                    package raspberrypi-archive-keyring_2025.1+rpt1_all.deb, whose
+#                                    sha256 2e727149d7acb8cc7f604e66d0049161039c8aa1eaf1175e54f9e69d963d60e4
+#                                    was checked before extracting it (sha256 of the key 3a299015…8071,
+#                                    trial run 7416). That key carries SHA-512 self-signatures; the
+#                                    older raspberrypi.gpg.key file at the archive's root is
+#                                    self-signed with SHA-1, which trixie's apt refuses since
+#                                    2026-02-01.
+# The repositories are in http:// (the runner's apt proxy does not serve https://, and the recipe
+# refuses it): their integrity is their signature, checked by apt against these keys, and the sum of
+# each `.deb` taken from its url.
+#
+# THE LIBC is the one the resolution gives, Raspberry Pi's rebuild (2.41-12+rpt1+deb13u5 when this
+# file was written), as on the Pi: build-pi.sh writes its version in BUILD-INFO.txt.
+architecture arm64
+# archive.raspberrypi.com is read directly, without the runner's apt cache: on 2026-11-28 and
+# 2026-11-29 the cache answered `503 Cannot allocate memory` for it alone (scripts/ci/README.md,
+# section 4.11).
+direct archive.raspberrypi.com
+depot debian-archive-keyring.gpg http://deb.debian.org/debian trixie main
+depot debian-archive-keyring.gpg http://deb.debian.org/debian trixie-updates main
+depot debian-archive-keyring.gpg http://deb.debian.org/debian-security trixie-security main
+depot raspberrypi-archive-keyring.gpg http://archive.raspberrypi.com/debian trixie main
+deb http://archive.raspberrypi.com/debian/pool/main/libc/libcamera/libcamera-dev_0.7.2+rpt20261009-1_arm64.deb 5761f70c4ce40f52b7c95eb95950914349f55720f99b84cbeacfffb5f3d8bc0a
+deb http://archive.raspberrypi.com/debian/pool/main/libc/libcamera/libcamera0.7_0.7.2+rpt20261009-1_arm64.deb 371424b861f0a6611babab81561c66e7c8cb8160798fe31a2f011826673ff549
+deb http://archive.raspberrypi.com/debian/pool/main/libc/libcamera/libcamera-ipa_0.7.2+rpt20261009-1_arm64.deb 0ee197e03669f755dc437d5a1784b10eb12369fad299f5ef87dbc1bbc43a386f
+# The target's C library and its C++ library, headers included: what clang links against, and what
+# libcamera-sys's C++20 shim and its bindgen read (<span>).
+paquet libc6-dev
+paquet libstdc++-14-dev
+revision 2026-11-30

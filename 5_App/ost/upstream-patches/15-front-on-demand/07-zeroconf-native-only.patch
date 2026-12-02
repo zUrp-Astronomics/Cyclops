@@ -1,0 +1,128 @@
+From 8cdcea1dbba3eea114d787e09e71e937bf9774fa Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Fri, 6 Nov 2026 10:51:14 +0100
+Subject: [PATCH] front: leave Capacitor and zeroconf to the native app
+
+Problem: every browser page loads Capacitor and the zeroconf plugin, 28 KB, to
+learn that it is not the native app.
+
+Root cause: app.js imports zeroconf.js statically for isAvailable(), and it
+imports Capacitor statically.
+
+Fix: js/platform.js tells the native app from a browser by what Capacitor reads
+itself, the bridge the native shell injects before any script. app.js imports
+zeroconf.js when Discover is pressed, and zeroconf.js imports Capacitor in
+discover().
+
+Verification: OST's bench (5_App/ost of the Cyclops repository),
+tests/front_proof.py in a headless Chromium: a web page asks for none of it,
+zeroconf.isAvailable() is false without asking for anything, and Capacitor says the
+same; with the Android bridge simulated, Discover shows, watches through the real
+Capacitor core and fills the host (trial run 4555). Not played on a real Android.
+Without this patch the criterion 10 fails, a web page's isAvailable() asking for
+Capacitor (trial run 4555). Proved on the base, stacked with the series, and at
+every position.
+
+Rebased on 2579a243 without change.
+
+Lot: L15
+Depends on: none
+---
+ front/js/app.js      |  7 ++++---
+ front/js/platform.js | 10 ++++++++++
+ front/js/zeroconf.js | 12 ++++++------
+ 3 files changed, 20 insertions(+), 9 deletions(-)
+ create mode 100644 front/js/platform.js
+
+diff --git a/front/js/app.js b/front/js/app.js
+index 5356cd7c..e17922c9 100644
+--- a/front/js/app.js
++++ b/front/js/app.js
+@@ -15,7 +15,7 @@ import * as Panels from "./panels.js";
+ import { setBgLayer } from "./imagelayer.js";
+ import { templates } from "./templates/index.js";
+ import { setLanguage, getLanguage, t } from "./i18n.js";
+-import * as zeroconf from "./zeroconf.js";
++import { isNativePlatform } from "./platform.js";
+ import { showToast } from "./toast.js";
+ 
+ // A pool of active backends (issue #256) instead of a single global
+@@ -363,7 +363,7 @@ const hist = loadHistory();
+ if (hist[0]) {
+   serverHostInput.value = hist[0].host;
+   setSsl(!!hist[0].ssl);
+-} else if (!zeroconf.isAvailable()) {
++} else if (!isNativePlatform()) {
+   // Web: auto-init from the browser's own URL (Gilles, 2026-10-06: "l'URL
+   // doit etre initialise automatiquement sur la version web, avec l'URL
+   // du navigateur"). The Android app has no page URL to derive anything
+@@ -662,12 +662,13 @@ clearCacheBtnEl.addEventListener("click", async () => {
+ });
+ 
+ // ---- OST server discovery (Android app only, js/zeroconf.js) ----------
+-if (zeroconf.isAvailable()) {
++if (isNativePlatform()) {
+   discoverRowEl.classList.remove("hidden");
+   discoverBtnEl.addEventListener("click", async () => {
+     discoverBtnEl.disabled = true;
+     discoverResultsEl.innerHTML = "";
+     discoverResultsEl.appendChild(el("div", { class: "muted small", text: t("chrome.discovering") }));
++    const zeroconf = await import("./zeroconf.js");
+     const servers = await zeroconf.discover();
+     discoverBtnEl.disabled = false;
+     discoverResultsEl.innerHTML = "";
+diff --git a/front/js/platform.js b/front/js/platform.js
+new file mode 100644
+index 00000000..2842a39f
+--- /dev/null
++++ b/front/js/platform.js
+@@ -0,0 +1,10 @@
++// platform.js — whether this page runs inside the native app, without loading
++// Capacitor to know it. It reads what Capacitor itself reads (getPlatformId() and
++// createCapacitor() in lib/capacitor-core.js): the bridge the native shell injects
++// before any page script, or a custom platform. A browser page has none of them.
++
++export function isNativePlatform() {
++  const custom = window.CapacitorCustomPlatform;
++  if (custom) return custom.name !== "web";
++  return !!(window.androidBridge || (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.bridge));
++}
+diff --git a/front/js/zeroconf.js b/front/js/zeroconf.js
+index 047624a1..df587398 100644
+--- a/front/js/zeroconf.js
++++ b/front/js/zeroconf.js
+@@ -32,16 +32,14 @@
+ // est en reseau local, donc sans SSL" - so the URLs built here are
+ // always ws://host:port and http://host/ostmedia/, never wss/https.
+ 
+-import { ZeroConf } from "../lib/capacitor-zeroconf.js";
+-import { Capacitor } from "../lib/capacitor-core.js";
++import { isNativePlatform } from "./platform.js";
+ 
+ const SERVICE_TYPE = "_ostserver_ws._tcp.";
+ const SERVICE_DOMAIN = "local.";
+ const DEFAULT_PORT = 9624;
+ 
+ export function isAvailable() {
+-  try { return !!(Capacitor && Capacitor.isNativePlatform && Capacitor.isNativePlatform()); }
+-  catch (e) { return false; }
++  return isNativePlatform();
+ }
+ 
+ export function stripLocalSuffix(host) {
+@@ -84,8 +82,10 @@ export function parseWatchEvent(result) {
+  * demand (a button press), never continuously in the background, so
+  * there's no persistent subscription to manage between calls.
+  */
+-export function discover(timeoutMs) {
+-  if (!isAvailable()) return Promise.resolve([]);
++export async function discover(timeoutMs) {
++  if (!isAvailable()) return [];
++  // Capacitor only comes here: a browser never asks for it.
++  const { ZeroConf } = await import("../lib/capacitor-zeroconf.js");
+   const found = new Map();
+   return new Promise((resolve) => {
+     let settled = false;
+-- 
+2.53.0
+

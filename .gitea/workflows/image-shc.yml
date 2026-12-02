@@ -1,0 +1,67 @@
+# SOURCE: cyclops — .gitea/workflows/image-shc.yml
+# AUTHOR: engineer
+# DATE: 2026-10-16 (#109; the camera's stack, for the trial E-0: 2026-10-17, #124)
+# STATUS: active
+#
+# THE HAND CONTROLLER'S IMAGE — packaging, not CI. It builds the hand controller's image (#109) for
+# the Raspberry Pi Zero 2 W (4_Firmware/image/, script `4_Firmware/ci/build-image.sh shc`): a
+# the image of the trials on the card — TeenAstro's hand controller, ported to Linux, on the
+# Waveshare 1.3" OLED HAT, straight on the mount's hand-controller port through the Pi's UART; and,
+# since #124, the product image's camera's stack, the same (libcamera at its tag, cyclops-capture
+# and cyclops-solve built against it, the databases, GNU time, the IMX296 turned on): the camera
+# trial and the plate-solving measurement on the Pi run on this image (the trial E-0). No OST, no
+# INDI, no driver, no nginx. It publishes the image as an artifact, `cyclops-shc-zero2w`,
+# compressed, with its BUILD-INFO.txt (the commit, rustc, the hand controller's delays, its checks
+# under qemu, the kernel's SPI and UART, the journal's bound, libcamera, the camera's programs with
+# their SHA-256 and their checks under qemu, the databases, the root filesystem's use, the sizes).
+#
+# ⚠ THE NAME IS A GUARD. It is not `CI`: the jobs of the `CI` workflow (`CI / *`) are statuses
+# required on `main`, and a build of an hour must neither block nor gate a PR. For the same
+# reason it is started by hand only (`workflow_dispatch`), never on a push or a PR.
+#
+# It runs on the `images` runner, dedicated to long builds (`BR2_DL_DIR` and the ccache kept
+# between jobs), so that the single runner of the code CI stays free. `ubuntu:24.04` has no node,
+# which `actions/checkout` and `actions/upload-artifact` need: the first step installs it, as
+# image.yml does.
+#
+# The image is its own access point (#404, la_campagne: 4_Firmware/image/README.md): it joins no
+# network, and the repository's secrets WIFI_SSID and WIFI_PSK are not given to it.
+# SSH_AUTHORIZED_KEYS, a secret, is optional: the public keys allowed to log in as root over
+# ssh — the trials read the hand controller's journal and run the procedures over ssh, so set it.
+#
+# 120 minutes, kept. Timed with the camera's stack (#124, trial run 1941, on the runner's caches):
+# Buildroot's make 1125 s, the whole script 1205 s, about 20 minutes. From nothing in the caches,
+# the camera's stack adds about 15 minutes of Buildroot to the base (libcamera, gnutls, the two
+# programs: image/README.md), the base itself under the measurement image's hour: under the 2
+# hours. Since #404 the image is also booted five times under qemu-system, about 20 minutes more
+# (trial run 3091: Buildroot's make 1716 s, the whole script 3044 s). A run that comes near the
+# limit says to raise it.
+
+name: image-shc
+
+on:
+  workflow_dispatch:
+
+jobs:
+  zero2w-shc:
+    runs-on: images
+    container: ubuntu:24.04
+    timeout-minutes: 120
+    steps:
+      - name: node and git for actions/checkout
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            nodejs git ca-certificates >/dev/null
+      - uses: actions/checkout@v4
+      - name: Buildroot hand controller's image, checked, the hand controller and its start-up run under qemu
+        env:
+          SSH_AUTHORIZED_KEYS: ${{ secrets.SSH_AUTHORIZED_KEYS }}
+        run: bash 4_Firmware/ci/build-image.sh shc
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cyclops-shc-zero2w
+          path: 4_Firmware/target/image-shc/artifact/
+          if-no-files-found: error
+          # The image is already xz-compressed.
+          compression-level: 0

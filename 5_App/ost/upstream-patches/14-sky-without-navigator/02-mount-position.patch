@@ -1,0 +1,229 @@
+From cfc1fedf05b35581d46d6818509e7fa741266150 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Mon, 9 Nov 2026 06:12:16 +0100
+Subject: [PATCH] globaldatastore: publish the position of the mount chosen
+
+Problem: the sky's position exists only as a navigator's mountposition:
+seeing a mount's position costs a whole navigator worker.
+
+Root cause: only IndiModule's navigator role follows EQUATORIAL_EOD_COORD;
+the GlobalDatastore, which already lives in the controller with a GPS
+device, follows nothing of its own.
+
+Fix: a "mount" device in the GlobalDatastore's devices property, and a
+mountposition property (RA in hours, DEC in degrees, of date), created when
+a real position arrives and deleted when the device or indiserver is lost,
+so that nothing readable can pass for a position that is not one. The
+mount chosen is connected as its driver appears, which no module does
+here. libindi's thread only reads guarded values; the store is written
+on the module's own thread.
+
+Verification: part `position` of the bench: no mountposition while no
+mount is chosen, the dump and events follow an indi_setprop goto of the
+simulator, withdrawn and back when the driver or indiserver falls. Without this patch, and those built on it, no mountposition appears
+after the mount is chosen (`position_published`, trial run 4672).
+
+Rebased on 2579a243 without change.
+
+Lot: L14
+Depends on: L2.3 02-module-indi-client/03-reconnect-restarted-indiserver.patch (serverDisconnected())
+---
+ src/globaldatastore.cpp | 133 ++++++++++++++++++++++++++++++++++++++++
+ src/globaldatastore.h   |  13 ++++
+ 2 files changed, 146 insertions(+)
+
+diff --git a/src/globaldatastore.cpp b/src/globaldatastore.cpp
+index 25c4e08f..bdaa68e9 100644
+--- a/src/globaldatastore.cpp
++++ b/src/globaldatastore.cpp
+@@ -7,6 +7,7 @@ GlobalDatastore::GlobalDatastore(const QString &name, const QString &label,
+     Q_INIT_RESOURCE(globaldatastore);
+     loadOstPropertiesFromFile(":globaldatastore.json");
+     giveMeADevice("gps", "GPS", INDI::BaseDevice::GPS_INTERFACE);
++    giveMeADevice("mount", "Mount", INDI::BaseDevice::TELESCOPE_INTERFACE);
+     setMetadata("template", "globaldatastore");
+ 
+ }
+@@ -15,6 +16,125 @@ void GlobalDatastore::onAfterInit()
+ {
+ }
+ 
++/*
++ * What a page needs of the sky without a navigator: "mountposition" (RA in
++ * hours, DEC in degrees, of date), from the device chosen in devices.mount.
++ * The property exists only while a position is known, so nothing it says can
++ * be taken for a position that is not.
++ *
++ * The hooks below run on libindi's thread: everything read of an update is
++ * read there, guarded (findWidgetByName() gives null on a widget a driver
++ * did not send, and this runs in the controller); the store is written on
++ * this module's own thread.
++ */
++void GlobalDatastore::readFollowed(INDI::Property property)
++{
++    if (!property.isValid()) return;
++    if (strcmp(property.getName(), "EQUATORIAL_EOD_COORD") == 0
++            && property.getDeviceName() == getString("devices", "mount"))
++    {
++        INDI::PropertyNumber coords = property;
++        auto *ra = coords.isValid() ? coords.findWidgetByName("RA") : nullptr;
++        auto *dec = coords.isValid() ? coords.findWidgetByName("DEC") : nullptr;
++        if (!ra || !dec)
++        {
++            logWarning("EQUATORIAL_EOD_COORD update missing RA/DEC widget, skipping");
++            return;
++        }
++        double raValue = ra->value;
++        double decValue = dec->value;
++        QMetaObject::invokeMethod(this, [this, raValue, decValue]()
++        {
++            publishPosition(raValue, decValue);
++        }, Qt::QueuedConnection);
++    }
++}
++
++void GlobalDatastore::publishPosition(double ra, double dec)
++{
++    if (!getStore().contains("mountposition"))
++    {
++        auto *pm = new OST::PropertyMulti("mountposition", "Mount position", OST::ReadOnly, "Control", "", "Control0000",
++                                          false, false);
++        auto *eltRa = new OST::ElementFloat("RA", "RA", "10", "");
++        eltRa->setValue(ra, false);
++        pm->addElt(eltRa);
++        auto *eltDec = new OST::ElementFloat("DEC", "DEC", "20", "");
++        eltDec->setValue(dec, false);
++        pm->addElt(eltDec);
++        createProperty(pm);
++        return;
++    }
++    // Both emitted: a slew's second axis moves while the first has arrived.
++    getEltFloat("mountposition", "RA")->setValue(ra, true);
++    getEltFloat("mountposition", "DEC")->setValue(dec, true);
++}
++
++/*
++ * What a device said no longer holds once it is gone: called on libindi's
++ * thread for a device or a property removed, and when the connection to
++ * indiserver is lost; `device` empty for every device.
++ */
++void GlobalDatastore::forgetFollowed(const QString &device)
++{
++    QMetaObject::invokeMethod(this, [this, device]()
++    {
++        if (getStore().contains("mountposition")
++                && (device.isEmpty() || device == getString("devices", "mount")))
++            deleteOstProperty("mountposition");
++    }, Qt::QueuedConnection);
++}
++
++/*
++ * A device chosen comes up connected, whenever its driver appears: nothing
++ * else will connect it when no module uses it. Called on libindi's thread
++ * from onNewProperty(), on this module's own from a choice.
++ */
++void GlobalDatastore::connectChosen(const QString &device)
++{
++    QMetaObject::invokeMethod(this, [this, device]()
++    {
++        if (!isServerConnected()) return;
++        INDI::BaseDevice dp = getDevice(device.toStdString().c_str());
++        if (dp.isValid() && dp.getProperty("CONNECTION").isValid() && !dp.isConnected())
++            connectDevice(device);
++    }, Qt::QueuedConnection);
++}
++
++bool GlobalDatastore::isChosen(const QString &device)
++{
++    return device == getString("devices", "mount");
++}
++
++void GlobalDatastore::onNewProperty(INDI::Property property)
++{
++    if (property.isValid() && strcmp(property.getName(), "CONNECTION") == 0 && isChosen(property.getDeviceName()))
++        connectChosen(property.getDeviceName());
++    readFollowed(property);
++}
++
++void GlobalDatastore::onUpdateProperty(INDI::Property property)
++{
++    readFollowed(property);
++}
++
++void GlobalDatastore::onRemoveProperty(INDI::Property property)
++{
++    if (strcmp(property.getName(), "EQUATORIAL_EOD_COORD") == 0)
++        forgetFollowed(property.getDeviceName());
++}
++
++void GlobalDatastore::onRemoveDevice(INDI::BaseDevice dp)
++{
++    forgetFollowed(dp.getDeviceName());
++}
++
++void GlobalDatastore::serverDisconnected(int exit_code)
++{
++    IndiModule::serverDisconnected(exit_code);
++    forgetFollowed("");
++}
++
+ void GlobalDatastore::registerLov(const QString &propName, const QString &keyCol,
+                                   const QString &labelCol, OST::LovBase* lov)
+ {
+@@ -59,6 +179,19 @@ void GlobalDatastore::onExternalEvent(OST::ExtEvent event)
+     {
+         getGPSData();
+     }
++
++    /* another mount chosen: what the previous one said no longer holds */
++    if (event.ev == OST::ExtEvType::SV && event.prpkey == "devices"
++            && (event.eltkey == "mount" || event.eltkey == "equipments"))
++    {
++        forgetFollowed("");
++        QString mount = getString("devices", "mount");
++        if (!mount.isEmpty() && isServerConnected())
++        {
++            connectChosen(mount);
++            readFollowed(getDevice(mount.toStdString().c_str()).getProperty("EQUATORIAL_EOD_COORD", INDI_NUMBER));
++        }
++    }
+ }
+ void GlobalDatastore::getGPSData(void)
+ {
+diff --git a/src/globaldatastore.h b/src/globaldatastore.h
+index 93a236d1..75aa02e1 100644
+--- a/src/globaldatastore.h
++++ b/src/globaldatastore.h
+@@ -39,9 +39,16 @@ class GlobalDatastore : public IndiModule
+ 
+         void onAfterInit() override;
+ 
++        void serverDisconnected(int exit_code) override;
++
+     protected:
+         void onExternalEvent(OST::ExtEvent event) override;
+ 
++        void onNewProperty(INDI::Property property) override;
++        void onUpdateProperty(INDI::Property property) override;
++        void onRemoveProperty(INDI::Property property) override;
++        void onRemoveDevice(INDI::BaseDevice dp) override;
++
+     private:
+         struct ManagedLov
+         {
+@@ -52,6 +59,12 @@ class GlobalDatastore : public IndiModule
+ 
+         QMap<QString, ManagedLov> mManagedLovs;
+ 
++        void readFollowed(INDI::Property property);
++        void connectChosen(const QString &device);
++        bool isChosen(const QString &device);
++        void forgetFollowed(const QString &device);
++        void publishPosition(double ra, double dec);
++
+         void rebuildLov(const QString &propName);
+         void getGPSData(void);
+ };
+-- 
+2.53.0
+

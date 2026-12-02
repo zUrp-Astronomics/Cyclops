@@ -1,0 +1,82 @@
+From 21b8fc4d9efafb94d7d1812d929072e1a6aa8902 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Thu, 29 Oct 2026 14:51:17 +0100
+Subject: [PATCH] Open each PHD2 guide log in a file of its own
+
+Problem: the guider and BlindPEC both write their guide log as
+<webroot>/PHD2_GuideLog_<date>_<time>.txt, the time to the second. Two
+guide logs opened in the same second - the guider and BlindPEC started
+together, or two instances of one of them - are one file: the second
+opening empties the first's, and both go on writing into it, their
+headers and rows mixed, one log lost.
+
+Root cause: PHD2GuideLog::open() names the file from the base name and
+the time to the second, and opens it with QIODevice::Truncate.
+
+Fix: open() creates a new file, never one already there
+(QIODevice::NewOnly, an exclusive creation, so two processes cannot both
+take a name); a name taken, it takes the next free one,
+<base>_<date>_<time>_2.txt, _3...
+
+Verification: a test of OST's bench (5_App/ost of the Cyclops
+repository, phd2guidelog_test.cpp, built against libs/phd2guidelog.cpp
+and Qt Core): two guide logs opened in the same second with the guider's
+and BlindPEC's base name, then a row each. With this change, two files,
+each with its own header and its row; without it, one file, the first
+log's header gone (the test fails). Proved on the base alone and
+stacked with the series.
+
+Rebased on 2579a243 without change.
+
+Lot: L1
+Depends on: none
+---
+ libs/phd2guidelog.cpp | 17 ++++++++++++-----
+ libs/phd2guidelog.h   |  3 ++-
+ 2 files changed, 14 insertions(+), 6 deletions(-)
+
+diff --git a/libs/phd2guidelog.cpp b/libs/phd2guidelog.cpp
+index 33320dfc..1cdf51d8 100644
+--- a/libs/phd2guidelog.cpp
++++ b/libs/phd2guidelog.cpp
+@@ -27,11 +27,18 @@ void PHD2GuideLog::open(const QString &webroot, const QString &baseName, const H
+     QDir().mkpath(webroot);
+ 
+     const QString ts = QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm:ss");
+-    const QString fname = webroot + "/" + baseName + "_" +
+-                           QDateTime::currentDateTime().toString("yyyy-MM-dd_HHmmss") + ".txt";
+-    _file.setFileName(fname);
+-    if (!_file.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text))
+-        return;
++    const QString stem = webroot + "/" + baseName + "_" +
++                         QDateTime::currentDateTime().toString("yyyy-MM-dd_HHmmss");
++    // A new file, never one already there: the guider and BlindPEC (and
++    // two instances of either) name theirs alike, to the second. The
++    // name taken, the next free one, <stem>_2.txt, <stem>_3.txt...
++    _file.setFileName(stem + ".txt");
++    for (int n = 2; !_file.open(QIODevice::WriteOnly | QIODevice::NewOnly | QIODevice::Text); ++n)
++    {
++        if (!_file.exists() || n > 99)
++            return;
++        _file.setFileName(stem + "_" + QString::number(n) + ".txt");
++    }
+     _frame = 0;
+     _t0Ms  = QDateTime::currentDateTime().toMSecsSinceEpoch();
+ 
+diff --git a/libs/phd2guidelog.h b/libs/phd2guidelog.h
+index 331e18cb..e65a9f60 100644
+--- a/libs/phd2guidelog.h
++++ b/libs/phd2guidelog.h
+@@ -54,7 +54,8 @@ public:
+ 
+     ~PHD2GuideLog();
+ 
+-    // webroot/<baseName>_<timestamp>.txt, e.g. baseName "PHD2_GuideLog".
++    // webroot/<baseName>_<timestamp>.txt, e.g. baseName "PHD2_GuideLog";
++    // <baseName>_<timestamp>_2.txt (_3...) when another writer has that name.
+     void open(const QString &webroot, const QString &baseName, const HeaderInfo &h);
+     void writeRow(const Row &r);
+     void close();
+-- 
+2.53.0
+

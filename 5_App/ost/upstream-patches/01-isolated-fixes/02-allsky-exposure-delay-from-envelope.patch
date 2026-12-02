@@ -1,0 +1,76 @@
+From ecf19316a9c913097aa60e57df41b53507f80b0e Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Thu, 29 Oct 2026 14:50:38 +0100
+Subject: [PATCH] allsky: read the exposure and the delay where the client sets
+ them
+
+Problem: allsky keeps its delay longer than its exposure: an exposure
+set longer than the delay lengthens the delay, a delay set shorter than
+the exposure shortens the exposure. From the front, neither happens. An
+exposure of 8 s with a delay of 5 s stays so, a delay shorter than
+the exposure leaves the exposure longer than it, and every delay set
+logs "Delay must be greater than exposure, decreasing exposure value"
+and tries to set the exposure to 0 ("value too low 0").
+
+Root cause: Allsky::onExternalEvent() reads the value set as
+event.data[event.eltkey], but the event's data is the client's envelope,
+{"m":{<module>:{"p":{<property>:{"e":{<element>:<value>}}}}}}
+(Controller::onExternalEvent()): there is no key named after the element
+at its top, and the value read is 0. The element itself gets the value
+sent (Basemodule::onExternalEventBase() sets it, and the 0 the module
+then writes is refused by the element's minimum): only the module's rule
+between the two works on 0.
+
+Fix: read the value in the envelope, as Basemodule::onExternalEventBase()
+and the other modules (meteo, planner) do.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository), the
+part allsky: the allsky module loaded, its delay 5 s; parms.exposure set
+to 8 s, then parms.delay to 4 s, by SV as the front sends them, each
+read back in a fresh dump. With this change: an exposure of 8 s and a
+delay of 9 s, then a delay of 4 s and an exposure of 3.8 s. Without it:
+8 s and 5 s, then 8 s and 4 s, the exposure longer than the delay (the
+expectation allsky fails). Proved on the base alone and stacked with the
+series.
+
+Rebased on 2579a243 without change.
+
+Lot: L1
+Depends on: none
+---
+ src/modules/allsky/allsky.cpp | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/src/modules/allsky/allsky.cpp b/src/modules/allsky/allsky.cpp
+index 91bb8a2c..d11cea97 100644
+--- a/src/modules/allsky/allsky.cpp
++++ b/src/modules/allsky/allsky.cpp
+@@ -149,9 +149,15 @@ void Allsky::onExternalEvent(OST::ExtEvent event)
+         //should i disable here other prog ?
+     }
+ 
++    // The value set, where the envelope carries it:
++    // {"m":{<module>:{"p":{<property>:{"e":{<element>:<value>}}}}}}
++    // (Controller::onExternalEvent()), as Basemodule reads it.
++    QJsonValue eltValue = event.data["m"].toObject()[getModuleName()].toObject()["p"].toObject()[event.prpkey]
++                          .toObject()["e"].toObject()[event.eltkey];
++
+     if (event.ev == OST::ExtEvType::SV && event.prpkey == "parms" && event.eltkey == "exposure")
+     {
+-        double f = event.data[event.eltkey].toDouble();
++        double f = eltValue.toDouble();
+         int  d = getInt("parms", "delay");
+         if ( f > d )
+         {
+@@ -165,7 +171,7 @@ void Allsky::onExternalEvent(OST::ExtEvent event)
+ 
+     if (event.ev == OST::ExtEvType::SV && event.prpkey == "parms" && event.eltkey == "delay")
+     {
+-        double d = event.data[event.eltkey].toInt();
++        double d = eltValue.toInt();
+         double  e = getFloat("parms", "exposure");
+         if ( e > d )
+         {
+-- 
+2.53.0
+

@@ -1,0 +1,49 @@
+From 401550ad949bfeab0855a59c05d519874c96cbaf Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Mon, 9 Nov 2026 06:13:04 +0100
+Subject: [PATCH] globaldatastore: keep the mount, GPS and location chosen
+ across restarts
+
+Problem: chosen in the GlobalDatastore, a mount or a location would be
+lost at the next start: its profile is saved only by an explicit save.
+
+Root cause: the Global data screen has no save for those choices, a page that
+chooses from the sky has no save button either.
+
+Fix: the default profile saved when devices or location is set.
+
+Verification: part `position` of the bench, position_after_restart and
+location_after_restart: ostserver killed then started again with INDI left
+running, both back without a new gesture. Without this patch, position_after_restart and location_after_restart
+fail (trial run 4672, L14.5 taken out with it, whose SV line its hunk
+takes).
+
+Rebased on 2579a243 without change.
+
+Lot: L14
+Depends on: L14.2 14-sky-without-navigator/02-mount-position.patch
+Depends on: L14.3 14-sky-without-navigator/03-location-chosen.patch
+---
+ src/globaldatastore.cpp | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/src/globaldatastore.cpp b/src/globaldatastore.cpp
+index bdaa68e9..5a94cf08 100644
+--- a/src/globaldatastore.cpp
++++ b/src/globaldatastore.cpp
+@@ -180,6 +180,12 @@ void GlobalDatastore::onExternalEvent(OST::ExtEvent event)
+         getGPSData();
+     }
+ 
++    /* a mount, a GPS or a location chosen is there again at the next start */
++    if (event.ev == OST::ExtEvType::SV && (event.prpkey == "devices" || event.prpkey == "location"))
++    {
++        saveProfile("default");
++    }
++
+     /* another mount chosen: what the previous one said no longer holds */
+     if (event.ev == OST::ExtEvType::SV && event.prpkey == "devices"
+             && (event.eltkey == "mount" || event.eltkey == "equipments"))
+-- 
+2.53.0
+

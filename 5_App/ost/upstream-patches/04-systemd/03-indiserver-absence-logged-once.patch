@@ -1,0 +1,123 @@
+From af8a85106100ffb45aa8edb9e0d91b8b6e9f57ca Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Wed, 18 Nov 2026 15:09:38 +0100
+Subject: [PATCH] Log indiserver's absence once, and its return once
+
+Problem: while indiserver is away, every INDI module's timer tries to
+connect every 2 s, and libindi writes a line to stderr at each attempt,
+which a worker's output (L6.12) carries into ostserver's log: one line per
+module and per attempt, as long as the absence lasts; on a Pi, an
+indiserver away for a night fills the journal. And a module whose loss
+serverDisconnected() logged logs its first failed attempt too.
+
+Root cause: IndiModule's timer (connectIndiTimer(), every 2 s) calls
+connectIndi() as long as the module is not connected, and each
+connectIndi() calls libindi's connectServer(). The base logs connectIndi()'s
+failure once per outage (b09b8590, mIndiConnectFailureLogged), but nothing
+tells the timer that the absence is known, nor counts the loss already
+logged.
+
+Fix: once the absence is logged - by serverDisconnected() ("Indi server
+connection lost, reconnecting"), which now marks it so, or by the first
+connectIndi() that failed - the timer calls connectIndi() again only when
+the server accepts a connection, asked by a plain socket (connected and
+closed at once, without libindi); its return is logged by connectIndi()
+("Indi server connected"), which ends the absence. connectIndi() itself
+does what it did for the module that calls it: it is an API member (the
+contract of a module, L5.12), connectIndiTimer() is internal.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository), the part
+absence: indiserver killed, 35 s without it, then YA: with the patch, each
+INDI module (the navigator's and the inspector's workers, OST's
+GlobalDatastore) logs the loss once, nothing in between, and its return
+once (absence.modules); on e2f899ba, without it, an error and libindi's
+line every 2 s. Proved on the base, L2.3 and L2.4, and stacked with the
+series.
+
+Rebased on 2579a243: reduced. The base logs connectIndi()'s failure once
+per outage (b09b8590, mIndiConnectFailureLogged, reset by a connection):
+this patch's own flag and its lines in connectIndi() are gone, its probe
+reads the base's flag, which serverDisconnected() sets with the loss it
+logs.
+
+Lot: L4
+Depends on: L2.3 02-module-indi-client/03-reconnect-restarted-indiserver.patch (serverDisconnected(), which logs the loss)
+Depends on: L2.4 02-module-indi-client/04-indi-client-for-device-modules.patch (connectIndiTimer() as it decides whether to connect)
+---
+ libs/indimodule.cpp | 46 +++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 46 insertions(+)
+
+diff --git a/libs/indimodule.cpp b/libs/indimodule.cpp
+index a905f3d7..65daaf7e 100644
+--- a/libs/indimodule.cpp
++++ b/libs/indimodule.cpp
+@@ -563,6 +563,39 @@ bool IndiModule::onExternalEventIndi(OST::ExtEvent event)
+     return true;
+ 
+ }
++#include <netdb.h>
++#include <poll.h>
++#include <sys/socket.h>
++#include <unistd.h>
++#include <cerrno>
++// Whether something accepts a connection at host:port, asked without
++// libindi: the connection closed at once; a refusal, or no answer within
++// 1 s, is false.
++static bool acceptsConnections(const QByteArray &host, int port)
++{
++    addrinfo hints {};
++    hints.ai_socktype = SOCK_STREAM;
++    addrinfo *found = nullptr;
++    if (::getaddrinfo(host.constData(), QByteArray::number(port).constData(), &hints, &found) != 0) return false;
++    bool accepted = false;
++    for (addrinfo *a = found; a && !accepted; a = a->ai_next)
++    {
++        const int fd = ::socket(a->ai_family, a->ai_socktype | SOCK_CLOEXEC | SOCK_NONBLOCK, a->ai_protocol);
++        if (fd < 0) continue;
++        if (::connect(fd, a->ai_addr, a->ai_addrlen) == 0) accepted = true;
++        else if (errno == EINPROGRESS)
++        {
++            pollfd p {fd, POLLOUT, 0};
++            int error = 0;
++            socklen_t length = sizeof error;
++            accepted = ::poll(&p, 1, 1000) == 1 && ::getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &length) == 0
++                       && error == 0;
++        }
++        ::close(fd);
++    }
++    ::freeaddrinfo(found);
++    return accepted;
++}
+ void IndiModule::connectIndiTimer()
+ {
+     // The timer keeps a connection only for a module that uses INDI - it
+@@ -579,6 +612,18 @@ void IndiModule::connectIndiTimer()
+     {
+         return;
+     }
++    // While indiserver is away, its loss has been logged once - by
++    // serverDisconnected(), or by the connectIndi() that failed first - and
++    // its return will be, by connectIndi() ("Indi server connected"). The
++    // attempts in between say nothing: connectIndi() is called only once
++    // the server accepts connections again. connectIndi() logs its first
++    // failure only (mIndiConnectFailureLogged), but libindi writes a line to
++    // stderr at each connectServer(), which a worker's output carries into
++    // ostserver's log: every 2 s, for as long as indiserver is away.
++    if (mIndiConnectFailureLogged && !acceptsConnections(getString("server", "host").toUtf8(), getInt("server", "port")))
++    {
++        return;
++    }
+     connectIndi();
+ }
+ 
+@@ -651,6 +696,7 @@ void IndiModule::serverDisconnected(int exit_code)
+             if (!isServerConnected()) return;
+             disconnectServer();
+             logWarning("%1 - Indi server connection lost, reconnecting", {QString("serverDisconnected")});
++            mIndiConnectFailureLogged = true;
+             getEltBool("serveractions", "conserv")->setValue(false, false);
+             getEltBool("serveractions", "disconserv" )->setValue(true, true);
+         });
+-- 
+2.53.0
+

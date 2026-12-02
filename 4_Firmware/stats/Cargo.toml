@@ -1,0 +1,23 @@
+# SOURCE: cyclops — 4_Firmware/stats/Cargo.toml
+# AUTHOR: engineer
+# DATE: 2026-10-19
+# STATUS: active
+#
+# The tests that say whether a filter is consistent (#242): the whiteness of its innovations
+# (Ljung-Box), their normalized square (NIS) in its χ² interval, and the RMS against a predicted
+# floor. A brick of the core, ring 0 (the workshop's `plans/anneaux-noyau.md`). Pure, total,
+# bounded: it computes and does nothing else. std only, no dependency: the χ² distribution is a
+# regularized incomplete gamma function, a series and a continued fraction of a few dozen lines,
+# cheaper to prove against a named reference than a dependency to justify.
+
+[package]
+name = "cyclops-stats"
+version = "0.1.0"
+description = "The consistency tests of a filter: Ljung-Box whiteness, NIS in its chi-squared interval, RMS against a floor"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true

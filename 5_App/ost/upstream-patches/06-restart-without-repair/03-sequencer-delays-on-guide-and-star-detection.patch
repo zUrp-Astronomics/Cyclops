@@ -1,0 +1,217 @@
+From dee04823542a777e69758e1fdc82832933414b8a Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Sun, 1 Nov 2026 10:33:53 +0100
+Subject: [PATCH] sequencer: end the sequence in error when the guider or the
+ star detection never answers
+
+Problem: a sequence waits in two states for an answer that nothing
+bounds. In WaitGuide it waits for the guider to confirm guiding
+(GuideDone); in FindingStars, for the star detection of the frame just
+taken (FindStarsDone). A guider whose process died - under process
+isolation, a module's worker can die alone - or a detection that never
+ends holds the sequence there for ever, and the night with it. WaitGuide
+entered after an RMS alert, to wait for the guider's recalibration, has
+no delay at all; entered from GuideGate, only GuideStarting's
+GuiderTimeout (120 s) ends it.
+
+Root cause: sequencer.scxml gives a timeout to the other waiting states
+(WaitCooling, FilterStep, Exposing, Focusing, GuideStarting, Dithering,
+Recalibrating), not to WaitGuide nor to FindingStars.
+
+Fix: one timer, armed on entry to WaitGuide or FindingStars and stopped on
+exit (connectToState), submits GuideTimeout or FindStarsTimeout, which
+sequencer.scxml routes to Error, as its other timeouts are; a line in the
+log says which slave did not answer, and SMError() names the cause. Each
+delay is a property, saved with the profile: guideparameters.guidetimeout
+(300 s: a recalibration, which WaitGuide waits for after an RMS alert, is
+bounded at 300 s by Recalibrating's RecalTimeout), parameters.
+findstarstimeout (120 s); 0 waits for ever, as before.
+
+Verification: Cyclops's OST bench (part seqdelays: OST's simulator demo
+d1, every module in a worker of its own, guidetimeout 20 s,
+findstarstimeout 10 s). The guider's worker killed (SIGKILL) as the
+sequencer starts it: the sequence ends in error 19.8 s after the kill,
+cause GuideTimeout, with the log line above. A star detection held
+(every thread the sequencer's worker starts during the sequence stopped
+by ptrace, StellarSolver's extraction first): the sequence ends in error
+13.4 s after its start, cause FindStarsTimeout. Without the patch both
+sequences are still running 60 s later, and the expectations
+seqdelays.waitguide and seqdelays.findingstars fail (Cyclops trial run
+3535, jobs green and red-l63). The defaults, 300 s and 120 s, are read
+in the dump (masters.delays). Proved stacked on the series, alone on the
+base, and at every position of the series.
+
+Rebased on 2579a243 without change.
+
+Lot: L6
+Depends on: none
+---
+ src/modules/sequencer/sequencer.cpp   | 42 ++++++++++++++++++++++++++-
+ src/modules/sequencer/sequencer.h     |  6 ++++
+ src/modules/sequencer/sequencer.json  | 20 +++++++++++++
+ src/modules/sequencer/sequencer.scxml |  6 ++++
+ 4 files changed, 73 insertions(+), 1 deletion(-)
+
+diff --git a/src/modules/sequencer/sequencer.cpp b/src/modules/sequencer/sequencer.cpp
+index b90be1ae..c77638a1 100644
+--- a/src/modules/sequencer/sequencer.cpp
++++ b/src/modules/sequencer/sequencer.cpp
+@@ -53,6 +53,14 @@ Sequencer::Sequencer(QString name, QString label, QString profile, QVariantMap a
+     mElapsedTimer->setInterval(1000);
+     connect(mElapsedTimer, &QTimer::timeout, this, &Sequencer::onElapsedTimerTick);
+ 
++    // The answers WaitGuide and FindingStars wait for have no delay in the
++    // scxml: a guider that died, or a detection that never ends, would hold
++    // the sequence there for ever. One timer, armed on entry to either state
++    // (they are exclusive) and stopped on exit.
++    mWaitTimer = new QTimer(this);
++    mWaitTimer->setSingleShot(true);
++    connect(mWaitTimer, &QTimer::timeout, this, &Sequencer::onWaitTimeout);
++
+     recomputeSequenceTotals();
+ 
+     pMachine = QScxmlStateMachine::fromFile(":sequencer.scxml");
+@@ -79,6 +87,15 @@ Sequencer::Sequencer(QString name, QString label, QString profile, QVariantMap a
+     pMachine->connectToState("Done",          QScxmlStateMachine::onEntry(this, &Sequencer::SMDone));
+     pMachine->connectToState("Aborted",       QScxmlStateMachine::onEntry(this, &Sequencer::SMAborted));
+     pMachine->connectToState("Error",         QScxmlStateMachine::onEntry(this, &Sequencer::SMError));
++    // Delays of the states that wait for a slave's answer without one
++    pMachine->connectToState("WaitGuide", this, [this](bool active)
++    {
++        armWaitTimer(active, "GuideTimeout", getInt("guideparameters", "guidetimeout"));
++    });
++    pMachine->connectToState("FindingStars", this, [this](bool active)
++    {
++        armWaitTimer(active, "FindStarsTimeout", getInt("parameters", "findstarstimeout"));
++    });
+ 
+     // SMError() alone can't tell which of the 9 "target=Error" transitions
+     // fired - QScxmlStateMachine::onEntry's connected slot only gets a
+@@ -89,7 +106,7 @@ Sequencer::Sequencer(QString name, QString label, QString profile, QVariantMap a
+     for (const QString errorEvent :
+             {"CameraAlert", "CoolingTimeout", "FilterTimeout",
+              "FocusTimeout", "GuiderTimeout", "GuiderLost", "ExposureTimeout",
+-             "DitherTimeout", "RecalTimeout"
++             "DitherTimeout", "RecalTimeout", "GuideTimeout", "FindStarsTimeout"
+             })
+     {
+         pMachine->connectToEvent(errorEvent, this, &Sequencer::SMErrorCause);
+@@ -638,6 +655,29 @@ void Sequencer::onElapsedTimerTick()
+     getEltString("progress", "realelapsed")->setValue(formatDuration(elapsed), true);
+ }
+ 
++void Sequencer::armWaitTimer(bool active, const QString &timeoutEvent, int seconds)
++{
++    mWaitTimer->stop();
++    mWaitTimeoutEvent.clear();
++    if (!active || seconds <= 0)
++        return;
++    mWaitTimeoutEvent = timeoutEvent;
++    mWaitTimer->start(seconds * 1000);
++}
++
++void Sequencer::onWaitTimeout()
++{
++    if (mWaitTimeoutEvent.isEmpty() || !pMachine->isRunning())
++        return;
++    int seconds = mWaitTimer->interval() / 1000;
++    if (mWaitTimeoutEvent == "GuideTimeout")
++        logError("No guiding confirmed by %1 within %2 s - the sequence ends in error",
++        {getString("slaves", "guidermodule"), QString::number(seconds)});
++    else
++        logError("Star detection not ended within %1 s - the sequence ends in error", {QString::number(seconds)});
++    pMachine->submitEvent(mWaitTimeoutEvent);
++}
++
+ // =============================================================================
+ // Inter-module events (focus / guider → sequencer)
+ // =============================================================================
+diff --git a/src/modules/sequencer/sequencer.h b/src/modules/sequencer/sequencer.h
+index 8f2dc57a..be1dec27 100644
+--- a/src/modules/sequencer/sequencer.h
++++ b/src/modules/sequencer/sequencer.h
+@@ -78,6 +78,10 @@ class MODULE_INIT Sequencer: public IndiModule
+         // Timer
+         void onGuidingSettleTimeout();
+         void onElapsedTimerTick();
++        // The delay of WaitGuide and FindingStars: armed on entry to either,
++        // stopped on exit; its expiry submits the state's timeout event.
++        void armWaitTimer(bool active, const QString &timeoutEvent, int seconds);
++        void onWaitTimeout();
+ 
+     private:
+         void newBLOB(INDI::PropertyBlob pblob);
+@@ -104,6 +108,8 @@ class MODULE_INIT Sequencer: public IndiModule
+         QScxmlStateMachine  *pMachine     = nullptr;
+         QTimer              *mSettleTimer = nullptr;
+         QTimer              *mElapsedTimer = nullptr;
++        QTimer              *mWaitTimer = nullptr;
++        QString              mWaitTimeoutEvent;
+         QString              mLastErrorCause;
+ 
+         // ── Per-sequence state ──────────────────────────────────────────────
+diff --git a/src/modules/sequencer/sequencer.json b/src/modules/sequencer/sequencer.json
+index 8df18da3..57467e77 100644
+--- a/src/modules/sequencer/sequencer.json
++++ b/src/modules/sequencer/sequencer.json
+@@ -322,6 +322,16 @@
+                 ],
+                 "hint": "Frame type for every line of this sequence"
+             },
++            "findstarstimeout": {
++                "type": "int",
++                "label": "Star detection timeout (s, 0=none)",
++                "autoupdate": true,
++                "directedit": true,
++                "value": 120,
++                "order": 2,
++                "format": "999",
++                "hint": "The sequence ends in error when the star detection of a Light or Flat frame has not ended within this many seconds; 0 waits for ever"
++            },
+             "gain": {
+                 "type": "int",
+                 "label": "Gain",
+@@ -372,6 +382,16 @@
+                 "format": "99",
+                 "hint": "Wait time in seconds after resuming guiding before continuing sequence (allows guiding to stabilize)"
+             },
++            "guidetimeout": {
++                "type": "int",
++                "label": "Guider answer timeout (s, 0=none)",
++                "autoupdate": true,
++                "directedit": true,
++                "value": 300,
++                "order": 1,
++                "format": "999",
++                "hint": "The sequence ends in error when the guider has not confirmed guiding within this many seconds while the sequence waits for it; 0 waits for ever"
++            },
+             "ditherevery": {
+                 "type": "int",
+                 "label": "Dither every N shots (0=disabled)",
+diff --git a/src/modules/sequencer/sequencer.scxml b/src/modules/sequencer/sequencer.scxml
+index 7d3ad26b..dc95e590 100644
+--- a/src/modules/sequencer/sequencer.scxml
++++ b/src/modules/sequencer/sequencer.scxml
+@@ -138,6 +138,9 @@
+                     <onentry><!--log label="WaitGuide entry"/--></onentry>
+                     <onexit><!--log label="WaitGuide exit"/--></onexit>
+                     <transition event="GuideDone" target="WaitSettle"/>
++                    <!-- C++ submits GuideTimeout when the guider has not
++                         confirmed guiding within guideparameters.guidetimeout -->
++                    <transition event="GuideTimeout" target="Error"/>
+                 </state>
+ 
+                 <!-- WaitSettle: timer-based, 0s → immediate SettleDone.
+@@ -190,6 +193,9 @@
+                     <onentry><!--log label="FindingStars entry"/--></onentry>
+                     <onexit><!--log label="FindingStars exit"/--></onexit>
+                     <transition event="FindStarsDone" target="EvalShot"/>
++                    <!-- C++ submits FindStarsTimeout when the detection has not
++                         ended within parameters.findstarstimeout -->
++                    <transition event="FindStarsTimeout" target="Error"/>
+                 </state>
+ 
+                 <!-- EvalShot: C++ immediately submits NextShot|LineDone|DoFocus|DoRecal -->
+-- 
+2.53.0
+

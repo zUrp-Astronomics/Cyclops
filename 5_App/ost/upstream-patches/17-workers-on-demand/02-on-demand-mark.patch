@@ -1,0 +1,257 @@
+From 62de9b5803c59ccf263af42851faf1ff8e41ef3b Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Sun, 8 Nov 2026 21:45:39 +0100
+Subject: [PATCH] controller: keep a module's on-demand mark in its
+ configuration
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Problem: nothing can say that a module should only run when it is given
+something to do (the lot L17): the choice has to live in a configuration, and
+apply to a single module.
+
+Root cause: a configuration saves a module's label, type and profile, and a
+load takes them from there.
+
+Fix: a mark « on demand », per module, in a table of its own,
+CONFIGURATIONS_ONDEMAND, created at need: a base created before this lot has
+no such table and db.sql only plays at the creation of a base, and the
+4-value positional INSERTs of db.sql and of the bench's seeds must keep
+working. ML takes it (optional key `ondemand`, the only change to what the
+pages send; CS and CL carry it; a fallen module restarted keeps it. The mark
+does nothing yet.
+
+Verification: OST's bench, part ondemand: a module loaded by ML with the mark,
+saved by CS, loaded by CL keeps its profile and its mark (ondemand.mark); an
+existing base without the table loads and marks nothing (ondemand.no_mark).
+
+Rebased on 2579a243 without change.
+
+Lot: L17
+Depends on: L5.1 05-core-module-boundary/01-save-isolated-modules-with-profile.patch (the proxy's profile saved by saveConf())
+Depends on: L6.1 06-restart-without-repair/01-announce-removal-to-modules.patch (the removal of a module, next to the load this patch changes)
+Depends on: L6.7 06-restart-without-repair/07-restart-fallen-worker.patch (the restart that must keep the mark)
+Depends on: L16.1 16-thin-worker-host/01-worker-host.patch (the worker host beside which the proxy is created)
+---
+ libs/dbmanager.cpp       | 49 ++++++++++++++++++++++++++++++++++++++++
+ libs/dbmanager.h         |  2 ++
+ src/controller.cpp       | 19 ++++++++++------
+ src/controller.h         |  4 ++--
+ src/moduleprocessproxy.h |  5 ++++
+ 5 files changed, 70 insertions(+), 9 deletions(-)
+
+diff --git a/libs/dbmanager.cpp b/libs/dbmanager.cpp
+index 62584d5e..e1ab7a75 100644
+--- a/libs/dbmanager.cpp
++++ b/libs/dbmanager.cpp
+@@ -253,6 +253,32 @@ bool DBManager::getDbConfiguration(const QString &pConfigName, QVariantMap &resu
+     mDb.close();
+     return true;
+ }
++// The mark « on demand » of a configuration's modules, in a table of its own: an
++// existing base has no column to read and db.sql only plays at the creation of a
++// base, and the positional 4-value INSERT INTO CONFIGURATIONS of db.sql must keep
++// working. Created here, the first time it is read or written.
++static const char *ON_DEMAND_TABLE =
++    "CREATE TABLE IF NOT EXISTS CONFIGURATIONS_ONDEMAND (CONFIGNAME TEXT NOT NULL, MODULELABEL TEXT NOT NULL, "
++    "PRIMARY KEY(CONFIGNAME, MODULELABEL));";
++
++bool DBManager::getDbOnDemandModules(const QString &pConfigName, QStringList &labels)
++{
++    if(!mDb.open())
++    {
++        logError("getDbOnDemandModules dbOpen - ERROR: %1 - %2", {mDb.databaseName(), mDb.lastError().text()});
++        return false;
++    }
++    if (!mQuery.exec(ON_DEMAND_TABLE)
++            || !mQuery.exec("SELECT MODULELABEL FROM CONFIGURATIONS_ONDEMAND WHERE CONFIGNAME='" + pConfigName + "'"))
++    {
++        logError("getDbOnDemandModules - ERROR : %1", {mQuery.lastError().text()});
++        mDb.close();
++        return false;
++    }
++    while (mQuery.next()) labels << mQuery.value(0).toString();
++    mDb.close();
++    return true;
++}
+ bool DBManager::saveDbConfiguration(const QString &pConfigName, QVariantMap &pConf)
+ {
+     if(!mDb.open())
+@@ -287,6 +313,29 @@ bool DBManager::saveDbConfiguration(const QString &pConfigName, QVariantMap &pCo
+         }
+ 
+     }
++
++    QString marksql = QString(ON_DEMAND_TABLE) + "DELETE FROM CONFIGURATIONS_ONDEMAND WHERE CONFIGNAME='" + pConfigName + "';";
++    for (const QString &statement : marksql.split(';', Qt::SkipEmptyParts))
++    {
++        if (!mQuery.exec(statement))
++        {
++            logError("saveDbConfiguration - ERROR : %1", {mQuery.lastError().text()});
++            mDb.close();
++            return false;
++        }
++    }
++    for (const QString &key : pConf.keys())
++    {
++        if (!pConf[key].toMap()["ondemand"].toBool()) continue;
++        QString sql = "INSERT OR REPLACE INTO CONFIGURATIONS_ONDEMAND (CONFIGNAME,MODULELABEL) VALUES ('" +
++                      pConfigName + "','" + pConf[key].toMap()["label"].toString() + "');";
++        if (!mQuery.exec(sql))
++        {
++            logError("saveDbConfiguration - ERROR : %1", {mQuery.lastError().text()});
++            mDb.close();
++            return false;
++        }
++    }
+     mDb.close();
+     return true;
+ 
+diff --git a/libs/dbmanager.h b/libs/dbmanager.h
+index 297c5804..aa3594cc 100644
+--- a/libs/dbmanager.h
++++ b/libs/dbmanager.h
+@@ -36,6 +36,8 @@ class DBManager : public Datastore
+         bool getDbConfigurations(QVariantList &result );
+         bool saveDbConfiguration(const QString &pConfigName, QVariantMap &pConf);
+         bool deleteDbConfiguration(const QString &pConfigName);
++        // The modules marked « on demand » in a configuration (CONFIGURATIONS_ONDEMAND).
++        bool getDbOnDemandModules(const QString &pConfigName, QStringList &labels);
+         bool getDbConfigurations(QVariantMap &result );
+         bool searchCatalog(const QString &pArgument, QList<catalogResult> &pResult);
+         bool populateCatalog(const QString &pFileName, const QString &pName);
+diff --git a/src/controller.cpp b/src/controller.cpp
+index 7baec919..3ec190ca 100644
+--- a/src/controller.cpp
++++ b/src/controller.cpp
+@@ -299,7 +299,7 @@ void Controller::broadcastIsolatedModuleRemoved(const QString &name)
+     emit otherModuleEvent(OST::EvType::dm, name, QString(), QString(), name, 0);
+ }
+ 
+-bool Controller::loadModule(QString lib, QString label, QString profile)
++bool Controller::loadModule(QString lib, QString label, QString profile, bool onDemand)
+ {
+     QString name = label;
+     name.replace(" ", "");
+@@ -337,6 +337,7 @@ bool Controller::loadModule(QString lib, QString label, QString profile)
+         }
+         auto *proxy = new ModuleProcessProxy(workerHost, lib, name, label, profile,
+                                              _webroot, _dbpath, mMinFreePercent, mGlobalDatastore, this);
++        proxy->setOnDemand(onDemand);
+         mIsolatedModules[name] = proxy;
+ 
+         connect(proxy, &ModuleProcessProxy::registered, this, [this, proxy, lowerlib, name]()
+@@ -459,7 +460,7 @@ bool Controller::loadModule(QString lib, QString label, QString profile)
+                 }
+             }
+             broadcastIsolatedModuleRemoved(crashedName);
+-            if (p) restartFallenModule(crashedName, p->lib(), p->label(), p->profile(), p->registeredForMs());
++            if (p) restartFallenModule(crashedName, p->lib(), p->label(), p->profile(), p->onDemand(), p->registeredForMs());
+             if (p) p->deleteLater();
+         });
+ 
+@@ -595,7 +596,7 @@ static const int MODULE_RESTART_FIRST_DELAY_MS = 1000;
+ static const qint64 MODULE_RESTART_RESET_MS = 60000;
+ 
+ void Controller::restartFallenModule(const QString &name, const QString &lib, const QString &label,
+-                                     const QString &profile, qint64 registeredForMs)
++                                     const QString &profile, bool onDemand, qint64 registeredForMs)
+ {
+     ModuleRestart &restart = mModuleRestarts[name];
+     if (registeredForMs >= MODULE_RESTART_RESET_MS) restart.falls = 0;
+@@ -612,14 +613,14 @@ void Controller::restartFallenModule(const QString &name, const QString &lib, co
+     {name, QString::number(delayMs / 1000), profile, QString::number(restart.falls), QString::number(MODULE_RESTART_CAP)});
+     restart.timer = new QTimer(this);
+     restart.timer->setSingleShot(true);
+-    connect(restart.timer, &QTimer::timeout, this, [this, name, lib, label, profile]()
++    connect(restart.timer, &QTimer::timeout, this, [this, name, lib, label, profile, onDemand]()
+     {
+         ModuleRestart &due = mModuleRestarts[name];
+         due.timer->deleteLater();
+         due.timer = nullptr;
+         // Not started (its worker's host gone, which loadModule() logs): nothing
+         // fell, nothing is tried again.
+-        if (!loadModule(lib, label, profile)) mModuleRestarts.remove(name);
++        if (!loadModule(lib, label, profile, onDemand)) mModuleRestarts.remove(name);
+     });
+     restart.timer->start(delayMs);
+ }
+@@ -674,13 +675,15 @@ void Controller::loadConf(const QString &pConf)
+         logError("Configuration %1 not found", {pConf});
+         return;
+     }
++    QStringList onDemand;
++    dbmanager->getDbOnDemandModules(pConf, onDemand);
+     for(QVariantMap::const_iterator iter = result.begin(); iter != result.end(); ++iter)
+     {
+         QVariantMap line = iter.value().toMap();
+         QString namewithoutblanks = iter.key();
+         namewithoutblanks.replace(" ", "");
+         forgetModuleRestart(namewithoutblanks);
+-        loadModule(line["moduletype"].toString(), iter.key(), line["profilename"].toString());
++        loadModule(line["moduletype"].toString(), iter.key(), line["profilename"].toString(), onDemand.contains(iter.key()));
+     }
+     logInfo("Load configuration %1 sucessfull", {pConf});
+ 
+@@ -739,6 +742,7 @@ void Controller::saveConf(const QString &pConf)
+         n["label"] = it.value()->label();
+         n["profile"] = it.value()->profile();
+         n["type"] = it.value()->className().isEmpty() ? it.value()->lib() : it.value()->className();
++        n["ondemand"] = it.value()->onDemand();
+         ms[it.key()] = n;
+     }
+     if (!dbmanager->saveDbConfiguration(pConf, ms))
+@@ -1010,7 +1014,8 @@ void Controller::onExternalEvent(OST::ExtEvent event)
+         case OST::ExtEvType::ML:
+         {
+             forgetModuleRestart(QString(event.data["label"].toString()).remove(' '));
+-            loadModule(event.data["lib"].toString(), event.data["label"].toString(), event.data["profile"].toString());
++            loadModule(event.data["lib"].toString(), event.data["label"].toString(), event.data["profile"].toString(),
++                       event.data["ondemand"].toBool());
+             return;
+         }
+         case OST::ExtEvType::MK:
+diff --git a/src/controller.h b/src/controller.h
+index 81c946b5..dbadf2c6 100644
+--- a/src/controller.h
++++ b/src/controller.h
+@@ -171,10 +171,10 @@ class Controller : public QObject
+         };
+         QMap<QString, ModuleRestart> mModuleRestarts;
+         void restartFallenModule(const QString &name, const QString &lib, const QString &label,
+-                                 const QString &profile, qint64 registeredForMs);
++                                 const QString &profile, bool onDemand, qint64 registeredForMs);
+         void forgetModuleRestart(const QString &name);
+ 
+-        bool loadModule(QString lib, QString label, QString profile);
++        bool loadModule(QString lib, QString label, QString profile, bool onDemand = false);
+         void loadConf(const QString &pConf);
+         void saveConf(const QString &pConf);
+         void deleteConfiguration(const QString &pConf);
+diff --git a/src/moduleprocessproxy.h b/src/moduleprocessproxy.h
+index 86e99357..ea5b83a1 100644
+--- a/src/moduleprocessproxy.h
++++ b/src/moduleprocessproxy.h
+@@ -80,6 +80,10 @@ class ModuleProcessProxy : public QObject
+         QString profile() const { return _profile; }
+         // How long ago its worker registered, in ms; -1 when it never did.
+         qint64 registeredForMs() const { return _registered ? _sinceRegistration.elapsed() : -1; }
++        // Whether the configuration or the ML that loaded the module marks it
++        // « on demand ».
++        bool onDemand() const { return _onDemand; }
++        void setOnDemand(bool onDemand) { _onDemand = onDemand; }
+         // Asks the worker to exit cleanly (graceful "cmd":"terminate"
+         // message, same socket); falls back to QProcess::terminate()/
+         // kill() after a short grace period if it doesn't.
+@@ -145,6 +149,7 @@ class ModuleProcessProxy : public QObject
+         QStringList _families;
+         bool _registered = false;
+         bool _terminateRequested = false;
++        bool _onDemand = false;
+         QElapsedTimer _sinceRegistration;
+ 
+         // Issue #234 - set only for the duration of a
+-- 
+2.53.0
+

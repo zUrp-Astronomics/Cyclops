@@ -1,0 +1,79 @@
+From 6b4999bca54a6ef0a81f8a564fb30d596d7c478a Mon Sep 17 00:00:00 2001
+From: gehelem <gilles@joag.fr>
+Date: Sat, 10 Oct 2026 11:56:18 +0200
+Subject: [PATCH] dummy: add a deliberate crash trigger for issue #234 testing
+
+New "Fault isolation test" property, one bool button ("crash this
+module now") - onExternalEvent() logs a clear warning then
+dereferences a null pointer. Confirmed live by Gilles: triggers it,
+the whole server goes down (every module, every connected client) -
+exactly the architecture described in
+notes/NOTES-backend-module-lifecycle-and-fault-isolation.md, now
+empirically reproduced rather than just reasoned about from reading
+the code.
+
+Not meant to stay permanently - remove once real fault isolation
+makes manual reproduction unnecessary.
+
+Rebased on 2579a243: the same lines, their context moved (src/modules/dummy/dummy.json, its keys renamed by 97602179).
+---
+ src/modules/dummy/dummy.cpp  | 17 +++++++++++++++++
+ src/modules/dummy/dummy.json | 17 +++++++++++++++++
+ 2 files changed, 34 insertions(+)
+
+diff --git a/src/modules/dummy/dummy.cpp b/src/modules/dummy/dummy.cpp
+index c30e6f22..b84f7f86 100644
+--- a/src/modules/dummy/dummy.cpp
++++ b/src/modules/dummy/dummy.cpp
+@@ -244,6 +244,23 @@ Dummy::~Dummy()
+  */
+ void Dummy::onExternalEvent(OST::ExtEvent event)
+ {
++    // Issue #234 ("no fault isolation between modules") - deliberate,
++    // on-demand crash to actually observe/demonstrate the problem
++    // (confirm every other module and every connected client go down
++    // with it) before any isolation work starts. Logged first so the
++    // crash is unmistakably recognizable as this trigger in
++    // journalctl/server logs, not a mystery null pointer turning up
++    // somewhere else. Remove once the fault-isolation work this issue
++    // is about makes this kind of manual reproduction unnecessary - not
++    // meant to stay in dummy permanently.
++    if (event.ev == OST::ExtEvType::SV && event.prpkey == "crashtest" && event.eltkey == "crash")
++    {
++        logWarning("Dummy: deliberate crash triggered (issue #234, fault-isolation testing) - about to dereference a null pointer");
++        int *deliberateNullPointer = nullptr;
++        *deliberateNullPointer = 234;
++        return;
++    }
++
+     //qDebug() << "Dummy::onExternalEvent" << event.data;
+     //if (getModuleName() != e.module ) return;
+     //foreach(const QString &keyprop, e.data.keys())
+diff --git a/src/modules/dummy/dummy.json b/src/modules/dummy/dummy.json
+index e87a72b0..389f96bb 100644
+--- a/src/modules/dummy/dummy.json
++++ b/src/modules/dummy/dummy.json
+@@ -626,6 +626,23 @@
+             }
+         }
+     },
++    "crashtest": {
++        "devcat": "Fault isolation test (issue #234)",
++        "group": "",
++        "permission": 2,
++        "label": "Fault isolation test (issue #234)",
++        "order": "99",
++        "e": {
++            "crash": {
++                "type": "bool",
++                "label": "Crash this module now (deliberate null pointer dereference)",
++                "order": "99",
++                "value": false,
++                "directedit": true,
++                "autoupdate": true
++            }
++        }
++    },
+     "actions2": {
+         "level1": "Examples",
+         "rule":1,

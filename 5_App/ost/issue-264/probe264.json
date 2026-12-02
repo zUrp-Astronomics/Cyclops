@@ -1,0 +1,41 @@
+{
+"p": {
+    "boolrule0": {
+        "devcat": "Probe", "group": "", "order": "2", "label": "No directedit, rule 0", "permission": 2, "rule": 0,
+        "e": {
+            "a": { "type": "bool", "label": "A", "order": "01", "value": true },
+            "b": { "type": "bool", "label": "B", "order": "02", "value": false },
+            "c": { "type": "bool", "label": "C", "order": "03", "value": false }
+        }
+    },
+    "boolrule1": {
+        "devcat": "Probe", "group": "", "order": "3", "label": "No directedit, rule 1", "permission": 2, "rule": 1,
+        "e": {
+            "a": { "type": "bool", "label": "A", "order": "01", "value": true },
+            "b": { "type": "bool", "label": "B", "order": "02", "value": false },
+            "c": { "type": "bool", "label": "C", "order": "03", "value": false }
+        }
+    },
+    "boolrule2": {
+        "devcat": "Probe", "group": "", "order": "4", "label": "No directedit, rule 2", "permission": 2, "rule": 2,
+        "e": {
+            "a": { "type": "bool", "label": "A", "order": "01", "value": true },
+            "b": { "type": "bool", "label": "B", "order": "02", "value": false },
+            "c": { "type": "bool", "label": "C", "order": "03", "value": false }
+        }
+    },
+    "probe": {
+        "devcat": "Probe", "group": "", "order": "1", "label": "Probe", "permission": 2,
+        "e": {
+            "value":     { "type": "int",    "label": "Value",     "order": "01", "directedit": true, "value": 0 },
+            "btn":       { "type": "bool",   "label": "Button",    "order": "02", "directedit": true, "value": false },
+            "batch":     { "type": "bool",   "label": "Batch",     "order": "03", "directedit": true, "value": false },
+            "batcha":    { "type": "string", "label": "Batch text", "order": "04", "value": "before" },
+            "storemiss": { "type": "bool",   "label": "Store miss", "order": "05", "directedit": true, "value": false },
+            "emptyslave": { "type": "bool",  "label": "Empty slave", "order": "06", "directedit": true, "value": false },
+            "help":      { "type": "bool",   "label": "Help",      "order": "07", "directedit": true, "value": false },
+            "wrongprg":  { "type": "prg",    "label": "A prgtype the factory does not test", "order": "08", "prgtype": "progressbar", "value": 0 }
+        }
+    }
+}
+}

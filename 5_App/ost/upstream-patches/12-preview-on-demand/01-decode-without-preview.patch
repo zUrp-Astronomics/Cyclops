@@ -1,0 +1,141 @@
+From 1ec0f3788b8e52ed2345fd655d4b890218fcda46 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Wed, 4 Nov 2026 18:20:28 +0100
+Subject: [PATCH] libs: decode a frame without preparing its preview
+
+Problem: a module that decodes a camera's frame through loadBlob()
+always prepares the frame's preview, whether anyone looks at it or not:
+the histogram, computed in CalcStats(), and the stretched QImage of
+generateQImage(), which the module then writes as its JPEG. On a small
+host running a finder or a focus without a screen open, that is CPU and
+memory taken from the module's work for an image nobody sees.
+
+Root cause: loadBlob() has two modes, the full one and justLoadBuffer,
+and neither fits: justLoadBuffer, made for the stacker's ingestion, also
+skips parseHeader(), the debayer and every statistic, which the modules'
+cores read - the extraction its buffer debayered, the sharpness min and
+max, the collimation its stddev.
+
+Fix: fileio gets a preview switch, setPreview(), on by default. Off,
+loadBlob() decodes the frame as before - its headers, its debayered
+buffer, min, max, median, mean, stddev, SNR - but CalcHisto() computes no
+histogram and generateQImage() is not called: the histogram stays empty
+(ImgStats() publishes none) and the QImage null, what a frame decoded
+before left of either dropped. hasPreview() says which way a frame was
+decoded, for its module to write no JPEG of a frame decoded without its
+QImage. justLoadBuffer and every caller that never sets the switch behave
+as before.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository). Its test
+preview_decode_test decodes the same frames, mono then colour (an RGGB
+Bayer frame), with and without the preview: the same header records, the
+same debayered buffer, byte for byte, and the same statistics (min, max,
+median, mean, stddev, SNR, dimensions, channels); without, no histogram
+and a null QImage. The test fails when the debayer or a statistic is
+skipped without the preview: the colour frame then has one channel
+instead of three, or a median of 0 (trial run 4206, two mutations of
+this patch); it passes with it (trial run 4212). Every part of the bench as
+before, the preview on by default. Proved on the base, stacked with the
+series, and alone on its dependencies.
+
+Rebased on 2579a243 without change.
+
+Lot: L12
+Depends on: none
+---
+ libs/fileio.cpp | 28 ++++++++++++++++++++++++++--
+ libs/fileio.h   | 18 ++++++++++++++++++
+ 2 files changed, 44 insertions(+), 2 deletions(-)
+
+diff --git a/libs/fileio.cpp b/libs/fileio.cpp
+index 1cab1876..fd58d2d3 100644
+--- a/libs/fileio.cpp
++++ b/libs/fileio.cpp
+@@ -418,7 +418,14 @@ bool fileio::loadBlob(INDI::PropertyBlob pblob, int histoSize, int i, bool justL
+ 
+     fits_close_file(fptr, &status);
+     if (!justLoadBuffer)
+-        generateQImage();
++    {
++        // The preview off (setPreview()), no QImage: the one a frame
++        // decoded before left is dropped, not shown again for this one.
++        if (mPreview)
++            generateQImage();
++        else
++            rawImage = QImage();
++    }
+     return true;
+ }
+ //This method was copied and pasted from Fitsdata in KStars
+@@ -1436,6 +1443,22 @@ void fileio::calculateMedian()
+ template <typename T>
+ void fileio::CalcHisto(int size)
+ {
++    // The histogram is the preview's (OST::ImgData's, which the front
++    // draws): no module's core reads it. The preview off (setPreview()),
++    // it is not computed, and what a frame decoded before left of it is
++    // dropped.
++    if (!mPreview)
++    {
++        m_CumulativeFrequency.clear();
++        m_HistogramBinWidth.clear();
++        m_HistogramFrequency.clear();
++        m_HistogramIntensity.clear();
++        m_HistogramBinCount = 0;
++        m_JMIndex = 1;
++        m_HistogramConstructed = false;
++        return;
++    }
++
+     double dsize = size - 1;
+     if (dsize >= 1023) dsize = 1023;
+     if (dsize <= 0) dsize = 31;
+@@ -1547,7 +1570,8 @@ OST::ImgData fileio::ImgStats()
+         dta.mean[i] = stats.mean[i];
+         dta.stddev[i] = stats.stddev[i];
+         dta.median[i] = stats.median[i];
+-        dta.histogram[i] = getHistogramFrequency(i);
++        if (m_HistogramConstructed)
++            dta.histogram[i] = getHistogramFrequency(i);
+     }
+     return dta;
+ }
+diff --git a/libs/fileio.h b/libs/fileio.h
+index 3864344a..69fb66a0 100644
+--- a/libs/fileio.h
++++ b/libs/fileio.h
+@@ -141,6 +141,23 @@ class fileio : public QObject
+             mStretchMode = mode;
+         }
+ 
++        // Whether loadBlob() prepares the frame's preview: its histogram
++        // (CalcStats()) and its stretched QImage (generateQImage()). Off,
++        // the frame is decoded all the same - its headers, its debayered
++        // buffer, and the statistics the modules' cores read (min, max,
++        // median, mean, stddev) -, but the histogram stays empty and the
++        // QImage null: a module whose preview nobody looks at spends
++        // nothing on it. On by default, so every caller that never touches
++        // this keeps today's behavior.
++        void setPreview(bool preview)
++        {
++            mPreview = preview;
++        }
++        bool hasPreview() const
++        {
++            return mPreview;
++        }
++
+     private:
+         QString file;
+         fitsfile *fptr { nullptr };
+@@ -153,6 +170,7 @@ class fileio : public QObject
+         bool justLoadBuffer = false;
+         StretchParams stretchParams;
+         StretchMode mStretchMode = StretchMode::Auto;
++        bool mPreview = true;
+         BayerParams debayerParams;
+         bool mIsBayered = false;
+         void logIssue(QString messsage);
+-- 
+2.53.0
+

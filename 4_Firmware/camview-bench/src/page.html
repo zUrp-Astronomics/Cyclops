@@ -1,0 +1,209 @@
+<!doctype html>
+<!--
+  SOURCE: cyclops — 4_Firmware/camview-bench/src/page.html
+  AUTHOR: engineer
+  DATE: 2026-10-17 (#151)
+  STATUS: active — bench tool, throwaway
+
+  The live view's page, served at / on port 808 (src/http.rs). It asks for /status.json every
+  second and loads the view again when a new frame is there. Since #403 it shows where the camera
+  points (the last resolution, its frame and age; the alt-az), sends the browser's time when it
+  opens (and again while the Pi says it has none), keeps the site entered, and has the two buttons
+  of the saving: « save » (the frame shown) and « continuous » (off at the start).
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>camview-bench</title>
+<style>
+  [hidden] { display: none !important; }
+  html, body { margin: 0; background: #000; color: #ccc; font: 14px/1.3 monospace; }
+  #bar { padding: 4px 6px; }
+  #age.alert, #msg.alert, #solve.alert, #savemsg.alert, #cont.on { background: #c00; color: #fff; font-weight: bold; }
+  #sky { padding: 4px 6px; color: #fff; font-size: 16px; }
+  #sky div { margin: 2px 0; }
+  #solve.old { color: #fc6; }
+  #frame { display: block; width: 100%; max-height: 68vh; object-fit: contain; image-rendering: pixelated; }
+  #none { padding: 3em 1em; text-align: center; font-size: 18px; background: #300; color: #fff; }
+  #ctl { padding: 4px 6px; }
+  #ctl * { font: inherit; }
+  input { width: 6em; }
+</style>
+</head>
+<body>
+<div id="bar"><span id="age">…</span> <span id="sharp"></span></div>
+<div id="sky">
+  <div id="solve">resolution: …</div>
+  <div id="altaz">alt-az: …</div>
+</div>
+<div id="none">no image</div>
+<img id="frame" alt="the camera" hidden>
+<div id="ctl">
+  <button id="view">view: full</button>
+  <button id="reset">reset best</button>
+  <form id="set">exposure <input id="exp" inputmode="numeric"> µs, gain <input id="gain" inputmode="decimal"> <button>apply</button></form>
+  <div>
+    <button id="save">save</button>
+    <button id="cont">continuous: OFF</button>
+    <span id="saved"></span>
+  </div>
+  <div id="savemsg"></div>
+  <form id="site">site: latitude <input id="lat" inputmode="decimal"> ° N, longitude
+    <input id="lon" inputmode="decimal"> ° E (west negative) <button>keep</button></form>
+  <div id="utc"></div>
+  <div id="msg"></div>
+  <div>camview-bench — a bench tool. Settings applied here last until the service restarts
+  (defaults: /etc/default/camview-bench).</div>
+</div>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const STALE_S = 3;
+let view = "full", shown = "", busy = false, filled = false, siteFilled = false;
+let frameId = null, continuous = false, timeSent = 0;
+
+function post(path) {
+  return fetch(path, { method: "POST" }).then((r) => r.text());
+}
+
+// The browser's time to the Pi: at the opening, and again while the Pi says it has none.
+function sendTime() {
+  timeSent = Date.now();
+  post("/time?unix_ms=" + Date.now()).then((t) => { $("utc").textContent = t; });
+}
+
+function hms(deg) {
+  let t = Math.round(((deg % 360) + 360) % 360 / 15 * 36000) % (24 * 36000);
+  const h = Math.floor(t / 36000), m = Math.floor(t / 600) % 60, s = (t % 600) / 10;
+  return h + "h" + String(m).padStart(2, "0") + "m" + s.toFixed(1).padStart(4, "0") + "s";
+}
+
+function dms(deg) {
+  const t = Math.round(Math.abs(deg) * 3600);
+  return (deg < 0 ? "−" : "+") + Math.floor(t / 3600) + "°"
+    + String(Math.floor(t / 60) % 60).padStart(2, "0") + "′" + String(t % 60).padStart(2, "0") + "″";
+}
+
+function showSky(s) {
+  const solve = $("solve");
+  if (s.solve_result === null) {
+    solve.textContent = s.solve_message;
+    solve.className = "";
+  } else {
+    const of = "frame " + s.solve_frame + ", " + s.solve_age_s.toFixed(1) + " s old, "
+      + s.solve_ms.toFixed(0) + " ms, " + s.solve_stars + " stars";
+    if (s.solve_result === "solved") {
+      solve.textContent = "RA " + hms(s.ra_deg) + " (" + s.ra_deg.toFixed(3) + "°)  Dec "
+        + dms(s.dec_deg) + " (" + s.dec_deg.toFixed(3) + "°)  roll " + s.roll_deg.toFixed(1)
+        + "°  field " + s.fov_deg.toFixed(2) + "° (J2000) | " + of;
+    } else {
+      solve.textContent = "NO SOLUTION: " + s.solve_reason + " | " + of;
+    }
+    solve.className = s.solve_result !== "solved" ? "alert" : (s.solve_age_s > 5 ? "old" : "");
+  }
+  if (s.az_deg !== null) {
+    $("altaz").textContent = "azimuth " + s.az_deg.toFixed(1) + "° (from N through E)  height "
+      + s.alt_deg.toFixed(1) + "° (refraction included)";
+  } else if (s.altaz_missing !== null) {
+    $("altaz").textContent = "alt-az: " + s.altaz_missing + " missing";
+  } else {
+    $("altaz").textContent = "alt-az: no solution";
+  }
+  $("utc").textContent = s.utc === null ? "UTC: not known yet" : "UTC " + s.utc + " (" + s.utc_from + ")";
+  if (s.utc === null && Date.now() - timeSent > 10000) sendTime();
+  if (!siteFilled && s.lat_deg !== null) {
+    siteFilled = true; $("lat").value = s.lat_deg; $("lon").value = s.lon_deg;
+  }
+  continuous = s.continuous;
+  $("cont").textContent = s.continuous ? "continuous: ON (press to stop)" : "continuous: OFF";
+  $("cont").className = s.continuous ? "on" : "";
+  $("saved").textContent = "saved " + s.saved
+    + (s.continuous ? ", " + s.continuous_saved + " since continuous on" : "")
+    + (s.missed > 0 ? ", " + s.missed + " missed" : "")
+    + " | " + s.save_dir + ", " + (s.free_mb === null ? "?" : s.free_mb.toFixed(0)) + " MB free (floor "
+    + s.floor_mb.toFixed(0) + ")";
+  $("savemsg").textContent = s.save_message;
+  $("savemsg").className = s.low_space || s.save_message.startsWith("NOT SAVED") ? "alert" : "";
+}
+
+function show(s) {
+  const img = $("frame");
+  if (s.frame === null) {
+    $("none").hidden = false;
+    $("none").textContent = "no image: " + s.message;
+    img.hidden = true;
+    $("age").textContent = "no frame";
+    $("age").className = "alert";
+    $("sharp").textContent = "";
+  } else {
+    $("none").hidden = true;
+    img.hidden = false;
+    const want = view + ":" + s.frame;
+    if (want !== shown) { shown = want; img.src = "/" + view + ".bmp?f=" + s.frame; }
+    const stale = s.age_s > STALE_S;
+    $("age").textContent = stale
+      ? "LAST FRAME " + s.age_s.toFixed(0) + " s OLD: THE STREAM IS CUT"
+      : "frame " + s.frame + ", " + s.age_s.toFixed(1) + " s old";
+    $("age").className = stale ? "alert" : "";
+    const pct = s.brenner_best > 0 ? Math.round(100 * s.brenner / s.brenner_best) : 100;
+    $("sharp").textContent = "| sharpness (Brenner, centre) " + s.brenner.toFixed(1)
+      + ", best " + s.brenner_best.toFixed(1) + " (" + pct + " %)"
+      + " | " + s.frame_exposure_us + " µs, gain " + s.frame_gain
+      + " | stretch " + (view === "full" ? s.stretch_full : s.stretch_centre).join("–");
+  }
+  frameId = s.frame_id;
+  showSky(s);
+  $("msg").textContent = s.message;
+  $("msg").className = s.running ? "" : "alert";
+  if (!filled) { filled = true; $("exp").value = s.exposure_us; $("gain").value = s.gain; }
+}
+
+function tick() {
+  if (busy) return;
+  busy = true;
+  fetch("/status.json", { cache: "no-store" })
+    .then((r) => r.json())
+    .then(show)
+    .catch(() => {
+      $("age").textContent = "NO ANSWER FROM THE PI";
+      $("age").className = "alert";
+    })
+    .finally(() => { busy = false; });
+}
+
+$("view").onclick = () => {
+  view = view === "full" ? "centre" : "full";
+  $("view").textContent = view === "full" ? "view: full" : "view: centre 1:1";
+  shown = "";
+  tick();
+};
+$("reset").onclick = () => fetch("/best/reset", { method: "POST" }).then(tick);
+$("set").onsubmit = (e) => {
+  e.preventDefault();
+  const q = "exposure_us=" + encodeURIComponent($("exp").value.trim())
+    + "&gain=" + encodeURIComponent($("gain").value.trim());
+  fetch("/settings?" + q, { method: "POST" })
+    .then((r) => r.text())
+    .then((t) => { $("msg").textContent = t; });
+};
+$("save").onclick = () => {
+  post("/save" + (frameId === null ? "" : "?frame=" + frameId))
+    .then((t) => { $("savemsg").textContent = t; tick(); });
+};
+$("cont").onclick = () => {
+  post("/continuous?on=" + (continuous ? "0" : "1"))
+    .then((t) => { $("savemsg").textContent = t; tick(); });
+};
+$("site").onsubmit = (e) => {
+  e.preventDefault();
+  const q = "lat=" + encodeURIComponent($("lat").value.trim().replace(",", "."))
+    + "&lon=" + encodeURIComponent($("lon").value.trim().replace(",", "."));
+  post("/site?" + q).then((t) => { $("savemsg").textContent = t; tick(); });
+};
+sendTime();
+setInterval(tick, 1000);
+tick();
+</script>
+</body>
+</html>

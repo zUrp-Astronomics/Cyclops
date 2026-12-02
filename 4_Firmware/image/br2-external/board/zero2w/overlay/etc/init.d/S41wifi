@@ -1,0 +1,102 @@
+#!/bin/sh
+# SOURCE: cyclops — 4_Firmware/image/br2-external/board/zero2w/overlay/etc/init.d/S41wifi
+# AUTHOR: engineer
+# DATE: 2026-10-15
+# STATUS: active
+#
+# Joins the wifi network written at build time in /etc/wpa_supplicant.conf, then asks DHCP for an
+# address, sending the hostname so that the router lists the Pi by name.
+#
+# The wifi chip's driver (brcmfmac) is a module that S10mdev loads at coldplug, and the chip's
+# firmware loads asynchronously: wlan0 may appear a few seconds after this script starts, so it
+# waits for it (WAIT_SECONDS at most). udhcpc runs in the background (-b) and keeps asking until a
+# lease comes, so that an access point slow to accept the Pi does not leave it without an address.
+# wpa_supplicant writes to syslog (/var/log/messages); udhcpc to the console.
+#
+# The chip's power management is turned off: brcmfmac turns it on by default, and with it the wifi
+# of the Zero 2 W was very unstable (the OST image on the board, 2026-10-16, #80). It is done once
+# wpa_supplicant has brought wlan0 up (`iw dev wlan0 set power_save off`), at every start; the
+# state read back is logged, to the console and to syslog. A failure is logged the same way and
+# does not stop the wifi: the Pi is then as unstable as before, not unreachable.
+
+IFACE=wlan0
+CONF=/etc/wpa_supplicant.conf
+WAIT_SECONDS=30
+WPA_PIDFILE=/var/run/wpa_supplicant.$IFACE.pid
+DHCP_PIDFILE=/var/run/udhcpc.$IFACE.pid
+
+log() {
+	echo "S41wifi: $*"
+	logger -t S41wifi -- "$*" 2>/dev/null || true
+}
+
+# Never fails: whatever happens is logged, and the start goes on.
+power_save_off() {
+	if ! command -v iw >/dev/null 2>&1; then
+		log "power_save on $IFACE: FAIL (no iw in the image), left as the driver set it"
+		return 0
+	fi
+	if ! out="$(iw dev "$IFACE" set power_save off 2>&1)"; then
+		log "power_save on $IFACE: FAIL (iw dev $IFACE set power_save off: $(echo "$out" | tr '\n' ' ' | sed 's/ *$//'))"
+	fi
+	state="$(iw dev "$IFACE" get power_save 2>&1 | tr '\n' ' ' | sed 's/ *$//')"
+	case "$state" in
+	*"Power save: off"*) log "power_save on $IFACE: off (read back: $state)" ;;
+	*) log "power_save on $IFACE: FAIL, not off (read back: $state)" ;;
+	esac
+	return 0
+}
+
+start() {
+	printf 'Starting wifi on %s: ' "$IFACE"
+	if [ ! -s "$CONF" ]; then
+		echo "FAIL ($CONF missing)"
+		return 1
+	fi
+	waited=0
+	while [ ! -e "/sys/class/net/$IFACE" ]; do
+		if [ "$waited" -ge "$WAIT_SECONDS" ]; then
+			echo "FAIL (no $IFACE after ${WAIT_SECONDS}s)"
+			return 1
+		fi
+		sleep 1
+		waited=$((waited + 1))
+	done
+	start-stop-daemon -S -q -p "$WPA_PIDFILE" -x /usr/sbin/wpa_supplicant -- \
+		-B -s -D nl80211 -i "$IFACE" -c "$CONF" -P "$WPA_PIDFILE" || {
+		echo "FAIL (wpa_supplicant)"
+		return 1
+	}
+	# On a line of its own, then the start's own line goes on.
+	echo
+	power_save_off
+	printf 'Starting wifi on %s, DHCP: ' "$IFACE"
+	start-stop-daemon -S -q -p "$DHCP_PIDFILE" -x /sbin/udhcpc -- \
+		-b -R -i "$IFACE" -p "$DHCP_PIDFILE" -x "hostname:$(hostname)" || {
+		echo "FAIL (udhcpc)"
+		return 1
+	}
+	echo OK
+}
+
+stop() {
+	printf 'Stopping wifi on %s: ' "$IFACE"
+	start-stop-daemon -K -q -p "$DHCP_PIDFILE"
+	start-stop-daemon -K -q -p "$WPA_PIDFILE"
+	rm -f "$DHCP_PIDFILE" "$WPA_PIDFILE"
+	echo OK
+}
+
+case "$1" in
+start) start ;;
+stop) stop ;;
+restart | reload)
+	stop
+	sleep 1
+	start
+	;;
+*)
+	echo "Usage: $0 {start|stop|restart}"
+	exit 1
+	;;
+esac

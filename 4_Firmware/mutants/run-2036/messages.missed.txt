@@ -1,0 +1,18 @@
+messages/src/framing.rs:95:24: replace == with != in read_message
+messages/src/framing.rs:110:5: replace write_message -> io::Result<()> with Ok(())
+messages/src/heartbeat.rs:67:9: replace HeartbeatSender::lost -> u64 with 1
+messages/src/liaison.rs:254:29: replace || with && in GestureReadback::of
+messages/src/liaison.rs:254:45: replace != with == in GestureReadback::of
+messages/src/outbox.rs:135:36: replace > with >= in Outbox::push
+messages/src/outbox.rs:158:27: replace match guard e.kind() == io::ErrorKind::WouldBlock with true in Outbox::flush
+messages/src/outbox.rs:159:27: replace match guard e.kind() == io::ErrorKind::Interrupted with true in Outbox::flush
+messages/src/outbox.rs:159:27: replace match guard e.kind() == io::ErrorKind::Interrupted with false in Outbox::flush
+messages/src/outbox.rs:152:32: replace -= with /= in Outbox::flush
+messages/src/outbox.rs:159:36: replace == with != in Outbox::flush
+messages/src/outbox.rs:168:9: replace Outbox::bytes -> usize with 0
+messages/src/outbox.rs:168:9: replace Outbox::bytes -> usize with 1
+messages/src/outbox.rs:172:9: replace Outbox::is_empty -> bool with true
+messages/src/outbox.rs:172:9: replace Outbox::is_empty -> bool with false
+messages/src/outbox.rs:182:9: replace Outbox::replaced -> u64 with 1
+messages/src/reason.rs:144:9: replace Reason::hat -> &'static str with "xyzzy"
+messages/src/reason.rs:175:9: replace Reason::panel -> &'static str with "xyzzy"

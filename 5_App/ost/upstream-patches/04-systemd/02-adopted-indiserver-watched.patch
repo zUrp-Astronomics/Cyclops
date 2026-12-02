@@ -1,0 +1,167 @@
+From f6d3b1d082751eef50437eb192ebd76a65c2e201 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Wed, 18 Nov 2026 15:08:12 +0100
+Subject: [PATCH] Watch an adopted indiserver, and forget a dead indiserver's
+ PID
+
+Problem: an indiserver adopted as an orphan ("Reusing orphaned indiserver",
+after ostserver's restart) dies without a trace: nothing is logged, the
+controller's state stays "U", and the PID it holds stays that of a process
+that is gone, which YZ (stopIndi()) then sends SIGKILL to, whatever process
+the system has given that PID since. The indiserver ostserver started
+itself is logged at its end and its state set to "D", but its PID is kept
+as well.
+
+Root cause: the controller learns of indiserver's end through its QProcess
+only (processFinished()); an adopted indiserver is no child of ostserver and
+has no QProcess. Nothing reset _indiPid at the end of either.
+
+Fix: an adopted indiserver is watched through a pidfd (pidfd_open(), Linux
+5.3), readable once the process has ended whoever reaps it, under a
+QSocketNotifier: its end is logged ("The adopted indiserver (PID n) is
+gone"), the state set to "D" and the PID forgotten. stopIndi() forgets the
+watch of the indiserver it stops itself. processFinished() forgets the PID
+of the indiserver ostserver started. Where pidfd_open() is refused, the log
+says the adopted indiserver's end will not be seen.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository), the part
+orphan: ostserver killed and started again adopts the orphaned indiserver,
+which the bench then kills: with the patch, its end is logged, the state in
+the controller's data is "D", and a YZ sends no signal (no "Orphaned
+indiserver stopped (PID n)"); without it, none of the three
+(orphan.after_death fails). Proved on the base and stacked with the series.
+
+Rebased on 2579a243: a conflict in src/controller.h, beside the
+base's scanUsbDevices() and what follows it (2ef52865, 80e4dd6e,
+f3cb53a3): both kept, the same lines.
+
+Lot: L4
+Depends on: none
+---
+ src/controller.cpp | 49 ++++++++++++++++++++++++++++++++++++++++++++++
+ src/controller.h   |  7 +++++++
+ 2 files changed, 56 insertions(+)
+
+diff --git a/src/controller.cpp b/src/controller.cpp
+index c80b8902..662d0b03 100644
+--- a/src/controller.cpp
++++ b/src/controller.cpp
+@@ -8,6 +8,7 @@
+ #include <QHostInfo>
+ #include <QDomDocument>
+ #include <QThread>
++#include <sys/syscall.h>
+ #include <algorithm>
+ #include <fcntl.h>
+ #include <unistd.h>
+@@ -1805,6 +1806,7 @@ void Controller::processFinished(int exitCode, QProcess::ExitStatus exitStatus)
+     else
+         mLogger->warning("indiserver exited (code " + QString::number(exitCode) + ")");
+     setIndiServerState(false);
++    _indiPid = 0;
+ }
+ // "Y" mode also carries live state: "U" once indiserver is actually
+ // running, "D" once it isn't. "N" mode is left untouched.
+@@ -1881,6 +1883,7 @@ void Controller::startIndi(void)
+             // that connects after devices already exist.
+             if (!_indiBus->isServerConnected()) _indiBus->connectServer();
+             setIndiServerState(true);
++            watchAdoptedIndiserver();
+             return;
+         }
+         mLogger->warning("Orphaned indiserver found but FIFO unusable — restarting");
+@@ -1953,6 +1956,7 @@ void Controller::stopIndi(void)
+         mLogger->info("Orphaned indiserver stopped (PID " + QString::number(_indiPid) + ")");
+     }
+     setIndiServerState(false);
++    forgetAdoptedIndiserver();
+     _indiPid = 0;
+     _pendingMdpdBinaries.clear();
+     _pendingAutoConnectBinaries.clear();
+@@ -2243,6 +2247,51 @@ void Controller::killIndiProcess(qint64 pPid)
+     // _activeIndiDrivers from there.
+ }
+ 
++// An indiserver adopted as an orphan (startIndi()) is no child of ostserver:
++// no QProcess tells its end, and the state and the PID ostserver holds of it
++// would stay as they were, "U" and a PID the system may give another process.
++// A pidfd of it becomes readable once it has ended, whoever reaps it: its end
++// is then logged, and the state and the PID updated, as processFinished()
++// does for the indiserver ostserver started itself.
++void Controller::watchAdoptedIndiserver()
++{
++    forgetAdoptedIndiserver();
++    const pid_t pid = _indiPid;
++#ifdef SYS_pidfd_open
++    const int fd = int(::syscall(SYS_pidfd_open, pid, 0));
++    if (fd >= 0)
++    {
++        _adoptedIndiPidfd = fd;
++        _adoptedIndiWatch = new QSocketNotifier(fd, QSocketNotifier::Read, this);
++        connect(_adoptedIndiWatch, &QSocketNotifier::activated, this, [this, pid]()
++        {
++            forgetAdoptedIndiserver();
++            mLogger->warning("The adopted indiserver (PID " + QString::number(pid) + ") is gone");
++            if (_indiPid != pid) return;
++            _indiPid = 0;
++            setIndiServerState(false);
++        });
++        return;
++    }
++#endif
++    mLogger->warning("Cannot watch the adopted indiserver (PID " + QString::number(pid) + "): " +
++                     QString::fromLocal8Bit(strerror(errno)) + " - its end will not be seen");
++}
++void Controller::forgetAdoptedIndiserver()
++{
++    if (_adoptedIndiWatch)
++    {
++        _adoptedIndiWatch->setEnabled(false);
++        _adoptedIndiWatch->deleteLater();
++        _adoptedIndiWatch = nullptr;
++    }
++    if (_adoptedIndiPidfd >= 0)
++    {
++        ::close(_adoptedIndiPidfd);
++        _adoptedIndiPidfd = -1;
++    }
++}
++
+ void Controller::onIndiBusRetryTimer()
+ {
+     if (!_indiBus->isServerConnected())
+diff --git a/src/controller.h b/src/controller.h
+index f7d5a947..5fda005b 100644
+--- a/src/controller.h
++++ b/src/controller.h
+@@ -3,6 +3,7 @@
+ #include <QCoreApplication>
+ #include <QTimer>
+ #include <QElapsedTimer>
++#include <QSocketNotifier>
+ #include <QtSql/QSql>
+ #include <QtSql/QSqlDatabase>
+ #include <QtSql/QSqlQuery>
+@@ -122,6 +123,10 @@ class Controller : public QObject
+         OST::Logger *mLogger;
+         OST::TranslateManager *mTranslater;
+         //Maincontrol *pMainControl;
++        // An indiserver adopted as an orphan (startIndi()): a pidfd of it and
++        // its notifier, which tell its end (watchAdoptedIndiserver()).
++        int              _adoptedIndiPidfd = -1;
++        QSocketNotifier *_adoptedIndiWatch = nullptr;
+         QProcess    *_process     = nullptr;
+         QProcess    *_indiProcess = nullptr;
+         pid_t        _indiPid     = 0;
+@@ -208,6 +213,8 @@ class Controller : public QObject
+         QVariantList scanSerialDevices() const;
+         void pairSerialDevice(const QString &pKey, const QString &pPort, const QString &pBinary);
+         void unpairSerialDevice(const QString &pKey);
++        void watchAdoptedIndiserver();
++        void forgetAdoptedIndiserver();
+         QVariantList activeIndiDriversToVariant() const
+         {
+             QVariantList list;
+-- 
+2.53.0
+

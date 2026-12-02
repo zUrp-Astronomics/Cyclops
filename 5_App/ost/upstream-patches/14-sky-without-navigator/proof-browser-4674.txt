@@ -1,0 +1,109 @@
+The output of the browser proof of the lot L14, trial run 4674, job `sky`, head 89e4361 (tests/sky_proof.sh):
+the SHA-256 of each patch's diff as the run saw them (proof-patches.sha256), L14's criteria 8 to 13, each break's red, then L15's own proof played on top (its last lines).
+
+== the patches' diffs (proof-patches.sha256)
+694dfabcb6a51d2a5a956b3fb744f693037bf55d3176c15a60978974ae944228  01-gps-reading-guarded.patch
+8072cd9d14deeedee2a07172be500bb0ff9b0e001961e702e171a332ce00bbe1  02-mount-position.patch
+eb25eb8e15ad4a1f991955752bc763bf6d68466ffcb3d6268f7f6864b36d100e  03-location-chosen.patch
+ee579a673140b1bd5ff19b1d0fb9643715565e3dae00466a2b2d74aa7cd7c274  04-choices-kept.patch
+42d64ffe31e8de8b15bb774db841aac023965b9dd4ee6ba0338f1cf1641b033f  05-gps-time.patch
+c5d1b8ba160f1ad68466e3731a8f8ddd3f11720e75af7a049c0c2a4460e5fc22  06-sky-screen.patch
+ost-bench: OST's database seeded by ostserver: 36 profiles, 19826 catalogue entries; configurations bench (Navigator, Inspector), blobs (Inspector), clients (Monitor, Inspector on noindi), navfail (Navigator on nofl), allsky (Allsky), logs (Navigator, Navigator2, Inspector), traffic (Navigator, Inspector on blobs), stacker (Stacker, Inspector), stackfolder (Stacker on folder), stackplain (Stacker 
+[11:01:27] ==== L14: the browser's criteria
+[11:01:28] Chromium 156.0.8078.4
+[11:01:28] == L14 critère 8: The sky opens without a navigator: no module loaded, an entry on the page reaches a sky that draws.
+[11:01:35] == L14 critère 8: PASS
+[11:01:35] == L14 critère 9: A page that does not open this sky asks for neither js/sky-screen.js nor the catalogue.
+[11:01:38] == L14 critère 9: PASS
+[11:01:38] == L14 critère 10: The marker: none before a real position; then it follows the mount, as INDI says, not a marker at 0 h 0 °.
+[11:02:42] == L14 critère 10: PASS
+[11:02:42] == L14 critère 11: The location is chosen on this screen, and the sky changes with it.
+[11:02:57] == L14 critère 11: PASS
+[11:02:57] == L14 critère 12: The time: a GPS shifted from the browser leads the sky and it advances between updates; without one, the browser's.
+[11:03:21] == L14 critère 12: PASS
+[11:03:21] == L14 critère 13: Nothing dead on this screen, the Global data grids still editable where they are, nothing else broken.
+[11:03:28] == L14 critère 13: PASS
+2026/11/09 11:03:30 [notice] 59825#59825: signal process started
+[11:03:30] ==== the marker at 0 h 0° broken: criteria [10] have to fail
+[11:03:30] Chromium 156.0.8078.4
+[11:03:30] == L14 critère 10: The marker: none before a real position; then it follows the mount, as INDI says, not a marker at 0 h 0 °.
+[11:03:35] == L14 critère 10: FAIL: critère 10: a marker before any position: {'ra': 0, 'dec': 0, 'lat': 0, 'lon': 0, 'now': 1794222211291}
+[11:03:35]   the GlobalDatastore: ['crashtest', 'devices', 'devicesactions', 'equipments', 'gpstime', 'location', 'locations', 'optics', 'server', 'serveractions', 'servers', 'startup'], its devices {'equipments': 'Simulators', 'gps': 'GPS Simulator', 'mount': ''}
+[11:03:35]   ostserver-front.log: the GlobalDatastore's lines, the last 30:
+    [2026-11-09 11:03:21.835] [INFO] Git Commit subject    =front: open the sky from the GlobalDatastore, without a navigator
+    [2026-11-09 11:03:23.938] [INFO] [GlobalDatastore] Indi server connected
+[11:03:35]   the mount, as INDI says: {}
+2026/11/09 11:03:36 [notice] 60090#60090: signal process started
+[11:03:37] ==== the location not changing the sky broken: criteria [11] have to fail
+[11:03:37] Chromium 156.0.8078.4
+[11:03:37] == L14 critère 11: The location is chosen on this screen, and the sky changes with it.
+[11:03:52] == L14 critère 11: FAIL: critère 11: the sky rendered did not change with the location
+[11:03:52]   the GlobalDatastore: ['crashtest', 'devices', 'devicesactions', 'equipments', 'gpstime', 'location', 'locations', 'optics', 'server', 'serveractions', 'servers', 'startup'], its devices {'equipments': 'Simulators', 'gps': 'GPS Simulator', 'mount': ''}
+[11:03:52]   ostserver-front.log: the GlobalDatastore's lines, the last 30:
+    [2026-11-09 11:03:21.835] [INFO] Git Commit subject    =front: open the sky from the GlobalDatastore, without a navigator
+    [2026-11-09 11:03:23.938] [INFO] [GlobalDatastore] Indi server connected
+[11:03:52]   the mount, as INDI says: {}
+2026/11/09 11:03:53 [notice] 60339#60339: signal process started
+[11:03:54] ==== the GPS time ignored broken: criteria [12] have to fail
+[11:03:54] Chromium 156.0.8078.4
+[11:03:54] == L14 critère 12: The time: a GPS shifted from the browser leads the sky and it advances between updates; without one, the browser's.
+[11:04:12] == L14 critère 12: FAIL: critère 12: the sky's time differs from the browser's by -0.00 h, the GPS's by 6 h
+[11:04:12]   no diagnostic: ConnectionRefusedError(111, 'Connection refused')
+2026/11/09 11:04:13 [notice] 60666#60666: signal process started
+[11:04:13] ==== the sensor's frame offered broken: criteria [13] have to fail
+[11:04:13] Chromium 156.0.8078.4
+[11:04:13] == L14 critère 13: Nothing dead on this screen, the Global data grids still editable where they are, nothing else broken.
+[11:04:21] == L14 critère 13: FAIL: critère 13: the sensor's frame offered: '⣿\nDISPLAY SETTINGS\nclose\nStar catalog\nLight\nDeep\nFull\nZoom\nConstellations\nCardinal points\nMessier objects\nPlanets\nTrue horizon\nEquatorial grid\nAzimuthal grid\nMeridian\nMilky Way\nEcliptic\nObject names\nT'
+[11:04:21]   the GlobalDatastore: ['crashtest', 'devices', 'devicesactions', 'equipments', 'location', 'locations', 'optics', 'server', 'serveractions', 'servers', 'startup'], its devices {'equipments': 'Simulators', 'gps': 'GPS Simulator', 'mount': ''}
+[11:04:21]   ostserver-front.log: the GlobalDatastore's lines, the last 30:
+    [2026-11-09 11:04:14.069] [INFO] Git Commit subject    =front: open the sky from the GlobalDatastore, without a navigator
+    [2026-11-09 11:04:15.972] [INFO] [GlobalDatastore] Indi server connected
+[11:04:21]   the mount, as INDI says: {}
+2026/11/09 11:04:23 [notice] 60934#60934: signal process started
+[11:04:23] ==== the sky in the page broken: criteria [9] have to fail
+[11:04:23] Chromium 156.0.8078.4
+[11:04:23] == L14 critère 9: A page that does not open this sky asks for neither js/sky-screen.js nor the catalogue.
+[11:04:27] == L14 critère 9: FAIL: critère 9: ['js/sky-catalog.js', 'js/sky-engine.js', 'js/sky-projection.js', 'js/sky-screen.js', 'js/templates/sky.js']
+[11:04:27]   the GlobalDatastore: ['crashtest', 'devices', 'devicesactions', 'equipments', 'location', 'locations', 'optics', 'server', 'serveractions', 'servers', 'startup'], its devices {'equipments': 'Simulators', 'gps': 'GPS Simulator', 'mount': ''}
+[11:04:27]   ostserver-front.log: the GlobalDatastore's lines, the last 30:
+    [2026-11-09 11:04:14.069] [INFO] Git Commit subject    =front: open the sky from the GlobalDatastore, without a navigator
+    [2026-11-09 11:04:15.972] [INFO] [GlobalDatastore] Indi server connected
+[11:04:27]   the mount, as INDI says: {}
+[11:04:27] ==== L14.6 taken out: critère 8 has to fail
+2026/11/09 11:04:27 [notice] 61047#61047: signal process started
+[11:04:28] Chromium 156.0.8078.4
+[11:04:28] == L14 critère 8: The sky opens without a navigator: no module loaded, an entry on the page reaches a sky that draws.
+[11:04:58] == L14 critère 8: FAIL: Page.click: Timeout 30000ms exceeded.
+Call log:
+  - waiting for locator("#modbar button[title=\"Sky\"]")
+
+[11:04:58]   the GlobalDatastore: ['crashtest', 'devices', 'devicesactions', 'equipments', 'location', 'locations', 'optics', 'server', 'serveractions', 'servers', 'startup'], its devices {'equipments': 'Simulators', 'gps': 'GPS Simulator', 'mount': ''}
+[11:04:58]   ostserver-front.log: the GlobalDatastore's lines, the last 30:
+    [2026-11-09 11:04:14.069] [INFO] Git Commit subject    =front: open the sky from the GlobalDatastore, without a navigator
+    [2026-11-09 11:04:15.972] [INFO] [GlobalDatastore] Indi server connected
+[11:04:58]   the mount, as INDI says: {}
+[11:04:58] == M9, before and after L14.6 (bytes, after gzip):
+[11:04:58]   before the page    832436    516311
+[11:04:58]   after  the page    834582    517071
+[11:04:58]   after  the sky's screen at its opening    625943    217026  ['js/hips-background.js', 'js/quaternion.js', 'js/sky-catalog.js', 'js/sky-engine.js', 'js/sky-projection.js', 'js/sky-screen.js', 'js/templates/sky.js', 'lib/astronomy-engine.js', 'lib/sphere-clip.js']
+[11:04:58] == what each criterion saw:
+[11:04:58]   critère 8: PASS: {"asked": ["js/sky-catalog.js", "js/sky-engine.js", "js/sky-projection.js", "js/sky-screen.js", "js/templates/index.js", "js/templates/sky.js"]}
+[11:04:58]   critère 9: PASS: {"asked_for": 23}
+[11:04:58]   critère 10: PASS: {"before": {"ra": null, "dec": null, "lat": 0, "lon": 0, "now": 1794222098706}, "after_goto": {"ra": 210.05504444215447, "dec": 70, "lat": 0, "lon": 0, "now": 1794222156781}}
+[11:04:58]   critère 11: PASS: {"latitude_published": -33.5}
+[11:04:58]   critère 12: PASS: {"shift_h": 6, "advance_ms_in_8s": 8006}
+[11:04:58]   critère 13: PASS: {"quicknav": "ok"}
+[11:04:58] == each line broken:
+[11:04:58]   the marker at 0 h 0°: failed [10]: 10 FAIL Failed: critère 10: a marker before any position: {'ra': 0, 'dec': 0, 'lat': 0, 'lon': 0, 'now': 1794222211291}
+[11:04:58]   the location not changing the sky: failed [11]: 11 FAIL Failed: critère 11: the sky rendered did not change with the location
+[11:04:58]   the GPS time ignored: failed [12]: 12 FAIL Failed: critère 12: the sky's time differs from the browser's by -0.00 h, the GPS's by 6 h
+[11:04:58]   the sensor's frame offered: failed [13]: 13 FAIL Failed: critère 13: the sensor's frame offered: '⣿\nDISPLAY SETTINGS\nclose\nStar catalog\nLight\nDeep\nFull\nZoom\nConstellations\nCardinal points\nMessier objects\nPlanets\nTrue horizon\nEquatorial
+[11:04:58]   the sky in the page: failed [9]: 9 FAIL Failed: critère 9: ['js/sky-catalog.js', 'js/sky-engine.js', 'js/sky-projection.js', 'js/sky-screen.js', 'js/templates/sky.js']
+[11:04:58]   L14.6 taken out: failed [8]: 8 FAIL TimeoutError: Page.click: Timeout 30000ms exceeded.
+Call log:
+  - waiting for locator("#modbar button[title=\"Sky\"]")
+
+[11:04:58] == the verdicts: 8 PASS, 9 PASS, 10 PASS, 11 PASS, 12 PASS, 13 PASS
+[11:04:58] == SKY PROOF: every criterion holds, every break turned its criterion red
+[11:12:25] == the verdicts, by criterion: 1 PASS, 2 PASS, 3 PASS, 4 PASS, 5 PASS, 6 PASS, 7 PASS, 8 PASS, 9 PASS, 10 PASS, 11 PASS, 12 PASS
+[11:12:25] == FRONT PROOF: every criterion holds, every patch out turned its criterion red

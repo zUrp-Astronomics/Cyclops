@@ -1,0 +1,817 @@
+From 410d1f24e5bfe769864ebf42014de194bc25ebe7 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Mon, 2 Nov 2026 23:24:10 +0100
+Subject: [PATCH] libs: a star extractor on SEP alone, without StellarSolver's
+ library
+
+Problem: SEP, the star extraction StellarSolver runs, is compiled into
+StellarSolver only: a program that extracts stars and never solves a
+position loads astrometry.net's engine, wcslib, gsl and Qt Widgets with it.
+
+Root cause: the extraction and the plate solving go through the same
+object, Solver, over the same library: StellarSolver's internal extractor
+includes the astrometry engine (internalextractorsolver.h), and SEP, the
+extraction proper, is compiled into StellarSolver only, without a target
+of its own.
+
+Fix: libs/stellarsolver/CMakeLists.txt gets a target sep, SEP's sources
+alone, static. StarExtractor (libs/starextractor.cpp, a static library
+ostextractor over sep) runs the extraction StellarSolver's internal
+extractor runs for Solver::FindStars(), step for step and on the same
+SEP code: the convolution filter of the parameters, the background
+estimated and subtracted, the sources extracted, the largest measured,
+their HFR, the stars filtered and sorted as StellarSolver filters them,
+partitioning off as StellarSolver sets it with Qt 6; then Solver's own
+statistics, the mean HFR and the zones. Its interface is Solver's for the
+extraction: ResetSolver(), FindStars(), successSEP() in the object's
+thread, the extraction in a thread of its own. What uses it is the
+stacker's alignment (L13.5, L23.1, L23.2).
+
+Verification: OST's bench (5_App/ost of the Cyclops repository). The part
+stars compares, on the bench's field and two frames the simulators draw
+from the GSC catalogue, the stars StarExtractor finds with each module's
+parameters with StellarSolver's: the same stars, x, y, flux and HFR equal
+to the bit (stars.same). A parameter of the extraction changed in
+StarExtractor (its background's mesh) fails it. Proved on the base,
+stacked with the series, and alone on its dependencies.
+
+Rebased on 2579a243: reduced, as the move decided for the lot L13 (#613).
+The base extracts the stars of focus, the guider, the inspector and the
+sequencer through IndiModule::findStars(), in the module's ostsolverhost
+(0e3928c2, 33d3264c, 6ed1fb94, 40d2cb1d, 7ad7b478): this patch's
+StarExtractor in those four modules, in place of their Solver, and their
+link to ostextractor are gone. The target sep, StarExtractor and
+ostextractor are left, for the stacker. The modules' extraction stays in
+ostsolverhost, which L13.8 makes the only process to link StellarSolver
+(#615).
+
+Lot: L13
+Depends on: L13.1 13-extract-without-solving/01-solver-out-of-the-base.patch (the links it changes)
+---
+ CMakeLists.txt                    |  10 +
+ libs/starextractor.cpp            | 629 ++++++++++++++++++++++++++++++
+ libs/starextractor.h              |  78 ++++
+ libs/stellarsolver/CMakeLists.txt |   5 +
+ 4 files changed, 722 insertions(+)
+ create mode 100644 libs/starextractor.cpp
+ create mode 100644 libs/starextractor.h
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index c2b05d4c..dd7b5f34 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -425,6 +425,16 @@ target_link_libraries(ostsolver PUBLIC
+     ${STELLARSOLVER_LIBRARIES}
+ )
+ 
++# StarExtractor (libs/starextractor.cpp), the star extraction of the modules that only extract
++# stars, on SEP alone (the target sep of libs/stellarsolver): StellarSolver's extraction without
++# StellarSolver's library. Static, as ostsolver.
++add_library(ostextractor STATIC
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/starextractor.cpp
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/starextractor.h
++)
++set_target_properties(ostextractor PROPERTIES POSITION_INDEPENDENT_CODE ON)
++target_link_libraries(ostextractor PUBLIC Qt${QT_VERSION_MAJOR}::Core PRIVATE sep)
++
+ # Dummy module
+ #list (APPEND RESOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/modules/dummy/dummy.qrc)
+ #qt5_add_resources (RCC_SOURCES ${RESOURCES})
+diff --git a/libs/starextractor.cpp b/libs/starextractor.cpp
+new file mode 100644
+index 00000000..38e9e33b
+--- /dev/null
++++ b/libs/starextractor.cpp
+@@ -0,0 +1,629 @@
++#include "starextractor.h"
++#include <QThread>
++#include <QtMath>
++#include <algorithm>
++#include <cmath>
++#include <cstdlib>
++#include <memory>
++#include <new>
++#include <utility>
++#include <vector>
++
++// SEP, as StellarSolver compiles it (libs/stellarsolver/stellarsolver/sep, the target `sep`).
++#include "sep/sep.h"
++#include "sep/extract.h"
++
++// cfitsio's codes of the image's data type (FITSImage::Statistic::dataType), as StellarSolver reads them.
++#include <fitsio.h>
++
++using namespace SSolver;
++using namespace SEP;
++
++namespace
++{
++
++// StellarSolver::getBuiltInProfiles()[0]: the default parameters, "1-Default".
++Parameters defaultProfile()
++{
++    Parameters profile;
++    profile.listName = "1-Default";
++    profile.description = "Default profile. Generic and not optimized for any specific purpose.";
++    return profile;
++}
++
++// StellarSolver::generateConvFilter(): the convolution filter of a type and a FWHM.
++QVector<float> generateConvFilter(ConvFilterType filter, double fwhm)
++{
++    QVector<float> convFilter;
++    int size = abs(ceil(fwhm));
++    double amplitude = 1.0;
++    if(filter == CONV_DEFAULT)
++    {
++        convFilter = {1, 2, 1,
++                      2, 4, 2,
++                      1, 2, 1
++                     };
++    }
++    else if(filter == CONV_CUSTOM)
++    {
++        // No filter given: a custom filter is set on a StellarSolver, never by OST's modules.
++    }
++    else if(filter == CONV_GAUSSIAN)
++    {
++        for(int y = -size; y <= size; y++ )
++        {
++            for(int x = -size; x <= size; x++ )
++            {
++                double value = amplitude * exp( ( -4.0 * log(2.0) * pow(sqrt( pow(x, 2) + pow(y, 2) ), 2) ) / pow(size * 1.5, 2));
++                convFilter.append(value);
++            }
++        }
++    }
++    else if(filter == CONV_MEXICAN_HAT)
++    {
++        for(int y = -size; y <= size; y++ )
++        {
++            for(int x = -size; x <= size; x++ )
++            {
++                double rr_ww = (pow(x, 2) + pow(y, 2)) / (2 * pow(size, 2));
++                convFilter.append(amplitude * (1 - rr_ww) * exp(- rr_ww));
++            }
++        }
++    }
++    else if(filter == CONV_TOP_HAT)
++    {
++        for(int y = -size; y <= size; y++ )
++        {
++            for(int x = -size; x <= size; x++ )
++            {
++                double a = 0;
++                if(1.2 * abs(x) / size + 1.2 * abs(y) / size <= 1)
++                    a = 1.0;
++                else a = 0;
++
++                convFilter.append(amplitude * a);
++            }
++        }
++    }
++    else if(filter == CONV_RING)
++    {
++        for(int y = -size; y <= size; y++ )
++        {
++            for(int x = -size; x <= size; x++ )
++            {
++                double value1 = amplitude * exp( ( -4.0 * log(2.0) * pow(sqrt( pow(x, 2) + pow(y, 2) ), 2) ) / pow(size, 2));
++                double value2 = amplitude * exp( ( -4.0 * log(2.0) * pow(sqrt( pow(x, 2) + pow(y, 2) ), 2) ) / pow(size / 2.0, 2));
++                convFilter.append(value1 - value2);
++            }
++        }
++    }
++    else
++    {
++        convFilter = {1, 2, 1,
++                      2, 4, 2,
++                      1, 2, 1
++                     };
++    }
++    return convFilter;
++}
++
++// InternalExtractorSolver::getFloatBuffer(): the channel SEP reads, as floats. StellarSolver's
++// colour channel is green unless set (FITSImage::GREEN), and nothing sets it for an extraction.
++template <typename T>
++float *getFloatBuffer(const FITSImage::Statistic &stats, const uint8_t *imageBuffer, int x, int y, int w, int h)
++{
++    float *buffer = nullptr;
++    try
++    {
++        buffer = new float[w * h];
++    }
++    catch (std::bad_alloc &)
++    {
++        return nullptr;
++    }
++
++    int channelShift = stats.channels < 3 ? 0 : ( stats.samples_per_channel * stats.bytesPerPixel * FITSImage::GREEN );
++    auto * rawBuffer = reinterpret_cast<T const *>(imageBuffer + channelShift);
++    float * floatPtr = buffer;
++
++    int x2 = x + w;
++    int y2 = y + h;
++
++    for (int y1 = y; y1 < y2; y1++)
++    {
++        int offset = y1 * stats.width;
++        for (int x1 = x; x1 < x2; x1++)
++        {
++            *floatPtr++ = rawBuffer[offset + x1];
++        }
++    }
++
++    return buffer;
++}
++
++// InternalExtractorSolver::allocateDataBuffer().
++float *allocateDataBuffer(const FITSImage::Statistic &stats, const uint8_t *imageBuffer, uint32_t x, uint32_t y,
++                          uint32_t w, uint32_t h)
++{
++    switch (stats.dataType)
++    {
++        case SEP_TBYTE:
++            return getFloatBuffer<uint8_t>(stats, imageBuffer, x, y, w, h);
++        case TSHORT:
++            return getFloatBuffer<int16_t>(stats, imageBuffer, x, y, w, h);
++        case TUSHORT:
++            return getFloatBuffer<uint16_t>(stats, imageBuffer, x, y, w, h);
++        case TLONG:
++            return getFloatBuffer<int32_t>(stats, imageBuffer, x, y, w, h);
++        case TULONG:
++            return getFloatBuffer<uint32_t>(stats, imageBuffer, x, y, w, h);
++        case TFLOAT:
++            return getFloatBuffer<float>(stats, imageBuffer, x, y, w, h);
++        case TDOUBLE:
++            return getFloatBuffer<double>(stats, imageBuffer, x, y, w, h);
++        default:
++            return nullptr;
++    }
++}
++
++// InternalExtractorSolver::extractPartition(), with HFR (EXTRACT_WITH_HFR): the background
++// estimated and subtracted, the sources extracted, the largest `keep` measured.
++QList<FITSImage::Star> extractPartition(float *data, uint32_t width, uint32_t height, uint32_t keep,
++                                        const Parameters &params, const QVector<float> &constConvFilter)
++{
++    float *imback = nullptr;
++    int status = 0;
++    sep_bkg *bkg = nullptr;
++    sep_catalog * catalog = nullptr;
++    QList<FITSImage::Star> partitionStars;
++    const uint32_t maxRadius = 50;
++    QVector<float> convFilter = constConvFilter;
++
++    auto cleanup = [ & ]()
++    {
++        sep_bkg_free(bkg);
++        bkg = nullptr;
++        Extract::sep_catalog_free(catalog);
++        catalog = nullptr;
++        free(imback);
++        imback = nullptr;
++    };
++
++    //These are for the HFR
++    double requested_frac[2] = { 0.5, 0.99 };
++    double flux_fractions[2] = {0};
++    short flux_flag = 0;
++    std::vector<std::pair<int, double>> ovals;
++    int numToProcess = 0;
++
++    // #0 Create SEP Image structure
++    sep_image im = {data,
++                    nullptr,
++                    nullptr,
++                    nullptr,
++                    SEP_TFLOAT,
++                    0,
++                    0,
++                    0,
++                    static_cast<int>(width),
++                    static_cast<int>(height),
++                    static_cast<int>(width),
++                    static_cast<int>(height),
++                    0,
++                    SEP_NOISE_NONE,
++                    1.0,
++                    0
++                   };
++
++    // #1 Background estimate
++    status = sep_background(&im, 64, 64, 3, 3, 0.0, &bkg);
++    if (status != 0)
++    {
++        cleanup();
++        return partitionStars;
++    }
++
++    // #2 Background evaluation
++    imback = (float *)malloc((width * height) * sizeof(float));
++    status = sep_bkg_array(bkg, imback, SEP_TFLOAT);
++    if (status != 0)
++    {
++        cleanup();
++        return partitionStars;
++    }
++
++    // #3 Background subtraction
++    status = sep_bkg_subarray(bkg, im.data, im.dtype);
++    if (status != 0)
++    {
++        cleanup();
++        return partitionStars;
++    }
++
++    std::unique_ptr<Extract> extractor;
++    extractor.reset(new Extract());
++    // #4 Source Extraction
++    const double extractionThreshold = params.threshold_bg_multiple * bkg->globalrms + params.threshold_offset;
++    status = extractor->sep_extract(&im, extractionThreshold, SEP_THRESH_ABS, params.minarea,
++                                    convFilter.data(),
++                                    sqrt(convFilter.size()), sqrt(convFilter.size()), SEP_FILTER_CONV,
++                                    params.deblend_thresh,
++                                    params.deblend_contrast, params.clean, params.clean_param, &catalog);
++    if (status != 0)
++    {
++        cleanup();
++        return partitionStars;
++    }
++
++    // The detections by the size of their oval, largest first: it correlates with HFR and magnitude.
++    for (int i = 0; i < catalog->nobj; i++)
++    {
++        const double ovalSizeSq = catalog->a[i] * catalog->a[i] + catalog->b[i] * catalog->b[i];
++        ovals.push_back(std::pair<int, double>(i, ovalSizeSq));
++    }
++    if(catalog->nobj > 0)
++        std::sort(ovals.begin(), ovals.end(), [](const std::pair<int, double> &o1, const std::pair<int, double> &o2) -> bool { return o1.second > o2.second;});
++
++    numToProcess = std::min(static_cast<uint32_t>(catalog->nobj), keep);
++    for (int index = 0; index < numToProcess; index++)
++    {
++        int i = ovals[index].first;
++
++        if (catalog->flag[i] & SEP_OBJ_TRUNC)
++        {
++            // Don't accept detections that go over the boundary.
++            continue;
++        }
++
++        // SEP's positions are 0-based, StellarSolver's 1-based (the FITS convention).
++        float xPos = catalog->x[i] + 1;
++        float yPos = catalog->y[i] + 1;
++        float a = catalog->a[i];
++        float b = catalog->b[i];
++        float theta = catalog->theta[i];
++        float cxx = catalog->cxx[i];
++        float cyy = catalog->cxx[i]; // sic: StellarSolver's, which gives cxx for cyy
++        float cxy = catalog->cxy[i];
++        double flux = catalog->flux[i];
++        double peak = catalog->peak[i];
++        int numPixels = catalog->npix[i];
++
++        double kronrad;
++        short kron_flag;
++        double sum = 0;
++        double sumerr;
++        double kron_area;
++
++        if(params.apertureShape != SHAPE_CIRCLE)
++        {
++            sep_kron_radius(&im, xPos, yPos, cxx, cyy, cxy, 6, 0, &kronrad, &kron_flag);
++        }
++
++        bool use_circle;
++
++        switch(params.apertureShape)
++        {
++            case SHAPE_AUTO:
++                use_circle = kronrad * sqrt(a * b) < params.r_min;
++                break;
++
++            case SHAPE_CIRCLE:
++                use_circle = true;
++                break;
++
++            case SHAPE_ELLIPSE:
++                use_circle = false;
++                break;
++        }
++
++        if(use_circle)
++        {
++            sep_sum_circle(&im, xPos, yPos, params.r_min, 0, params.subpix, params.inflags, &sum,
++                           &sumerr, &kron_area, &kron_flag);
++        }
++        else
++        {
++            sep_sum_ellipse(&im, xPos, yPos, a, b, theta, params.kron_fact * kronrad, 0, params.subpix,
++                            params.inflags, &sum, &sumerr,
++                            &kron_area, &kron_flag);
++        }
++
++        float mag = params.magzero - 2.5 * log10(sum);
++
++        // The HFR: the radius of half the flux.
++        sep_flux_radius(&im, catalog->x[i], catalog->y[i], maxRadius, 0, params.subpix, 0, &flux, requested_frac, 2,
++                        flux_fractions,
++                        &flux_flag);
++        float HFR = flux_fractions[0];
++
++        FITSImage::Star oneStar = {xPos,
++                                   yPos,
++                                   mag,
++                                   static_cast<float>(sum),
++                                   static_cast<float>(peak),
++                                   HFR,
++                                   a,
++                                   b,
++                                   qRadiansToDegrees(theta),
++                                   0,
++                                   0,
++                                   numPixels
++                                  };
++        partitionStars.append(oneStar);
++    }
++
++    cleanup();
++
++    return partitionStars;
++}
++
++// InternalExtractorSolver::applyStarFilters(): the list sorted by magnitude and filtered.
++void applyStarFilters(QList<FITSImage::Star> &starList, const Parameters &params, const FITSImage::Statistic &stats)
++{
++    if(starList.size() > 1)
++    {
++        if(params.resort)
++        {
++            std::sort(starList.begin(), starList.end(), [](const FITSImage::Star & s1, const FITSImage::Star & s2)
++            {
++                return s1.mag < s2.mag;
++            });
++        }
++
++        if(params.maxSize > 0.0)
++        {
++            starList.erase(std::remove_if(starList.begin(), starList.end(), [&](FITSImage::Star & oneStar)
++            {
++                return (oneStar.a > params.maxSize || oneStar.b > params.maxSize);
++            }), starList.end());
++        }
++
++        if(params.minSize > 0.0)
++        {
++            starList.erase(std::remove_if(starList.begin(), starList.end(), [&](FITSImage::Star & oneStar)
++            {
++                return ((oneStar.a < params.minSize || oneStar.b < params.minSize));
++            }), starList.end());
++        }
++
++        if(params.resort && params.removeBrightest > 0.0 && params.removeBrightest < 100.0)
++        {
++            int numToRemove = starList.count() * (params.removeBrightest / 100.0);
++            if(numToRemove > 1)
++            {
++                for(int i = 0; i < numToRemove; i++)
++                    starList.removeFirst();
++            }
++        }
++
++        if(params.resort && params.removeDimmest > 0.0 && params.removeDimmest < 100.0)
++        {
++            int numToRemove = starList.count() * (params.removeDimmest / 100.0);
++            if(numToRemove > 1)
++            {
++                for(int i = 0; i < numToRemove; i++)
++                    starList.removeLast();
++            }
++        }
++
++        if(params.maxEllipse > 1)
++        {
++            starList.erase(std::remove_if(starList.begin(), starList.end(), [&](FITSImage::Star & oneStar)
++            {
++                return (oneStar.b != 0 && oneStar.a / oneStar.b > params.maxEllipse);
++            }), starList.end());
++        }
++
++        if(params.saturationLimit > 0.0 && params.saturationLimit < 100.0)
++        {
++            double maxSizeofDataType;
++            if(stats.dataType == TSHORT || stats.dataType == TLONG || stats.dataType == TLONGLONG)
++                maxSizeofDataType = pow(2, stats.bytesPerPixel * 8) / 2 - 1;
++            else if(stats.dataType == TUSHORT || stats.dataType == TULONG)
++                maxSizeofDataType = pow(2, stats.bytesPerPixel * 8) - 1;
++            else // floating point: no saturation level known
++                maxSizeofDataType = -1;
++
++            if(maxSizeofDataType != -1)
++            {
++                starList.erase(std::remove_if(starList.begin(), starList.end(), [&](FITSImage::Star & oneStar)
++                {
++                    return (oneStar.peak > (params.saturationLimit / 100.0) * maxSizeofDataType);
++                }), starList.end());
++            }
++        }
++
++        if(params.resort && params.keepNum > 0)
++        {
++            int numToRemove = starList.size() - params.keepNum;
++            if(numToRemove > 1)
++            {
++                for(int i = 0; i < numToRemove; i++)
++                    starList.removeLast();
++            }
++        }
++    }
++}
++
++}  // namespace
++
++bool StarExtractor::extract(const FITSImage::Statistic &stats, const uint8_t *imageBuffer, Parameters params,
++                            QList<FITSImage::Star> &stars)
++{
++    stars.clear();
++    if (imageBuffer == nullptr)
++        return false;
++    // StellarSolver::updateConvolutionFilter() then InternalExtractorSolver::runSEPExtractor().
++    const QVector<float> convFilter = generateConvFilter(params.convFilterType, params.fwhm);
++    if(convFilter.size() == 0)
++        return false;
++
++    // StellarSolver::checkParameters() turns partitioning off with Qt 6, which OST is built with:
++    // the whole image is one partition, its margins outside the image.
++    uint32_t w = stats.width, h = stats.height;
++    float *data = allocateDataBuffer(stats, imageBuffer, 0, 0, w, h);
++    if(data == nullptr)
++        return false;
++    const QList<FITSImage::Star> partitionStars = extractPartition(data, w, h, static_cast<uint32_t>(params.initialKeep),
++            params, convFilter);
++    delete [] data;
++
++    for (auto oneStar : partitionStars)
++    {
++        // Don't use stars from the margins (StellarSolver's partitions: here the image's edges).
++        if (oneStar.x < 0 || oneStar.y < 0 || oneStar.x > (w - 1) || oneStar.y > (h - 1))
++            continue;
++        stars.append(oneStar);
++    }
++
++    applyStarFilters(stars, params, stats);
++    return true;
++}
++
++StarExtractor::StarExtractor()
++{
++    stellarSolverProfiles = {defaultProfile()};
++}
++
++StarExtractor::~StarExtractor()
++{
++    waitExtraction();
++}
++
++void StarExtractor::waitExtraction()
++{
++    if (mThread == nullptr)
++        return;
++    mThread->wait();
++    delete mThread;
++    mThread = nullptr;
++}
++
++void StarExtractor::ResetSolver(FITSImage::Statistic &stats, uint8_t *m_ImageBuffer)
++{
++    mImgWidth = stats.width;
++    mImgHeight = stats.height;
++
++    HFRavg = 99;
++    HFRavgDev = 0;
++    HFRavgZone.clear();
++    HFRavgDevZone.clear();
++    thetaAvgZone.clear();
++    thetaDevAvgZone.clear();
++    aAxeAvgZone.clear();
++    bAxeAvgZone.clear();
++    eAxeAvgZone.clear();
++    HFRavgCount.clear();
++    for (int i = 0; i < HFRZones * HFRZones; i++ )
++    {
++        HFRavgCount.append(0);
++        HFRavgZone.append(99);
++        HFRavgDevZone.append(0);
++        thetaAvgZone.append(99);
++        thetaDevAvgZone.append(99);
++        aAxeAvgZone.append(99);
++        bAxeAvgZone.append(99);
++        eAxeAvgZone.append(99);
++    }
++    // StellarSolver::loadNewImageBuffer(): a new image is refused while an extraction runs.
++    if (m_ImageBuffer != nullptr && !mRunning)
++    {
++        mImageBuffer = m_ImageBuffer;
++        mStatistics = stats;
++    }
++    stellarSolverProfiles = {defaultProfile()};
++}
++
++void StarExtractor::ResetSolver(FITSImage::Statistic &stats, uint8_t *m_ImageBuffer, int zones)
++{
++    HFRZones = zones;
++    ResetSolver(stats, m_ImageBuffer);
++}
++
++void StarExtractor::FindStars(Parameters param)
++{
++    // As StellarSolver::start(): an extraction still running is waited for, and its stars dropped.
++    waitExtraction();
++    mRunning = true;
++    mExtractedStars.clear();
++    // The extraction runs in a thread of its own, as StellarSolver's; its stars come back in this
++    // object's thread, where successSEP() is emitted.
++    const FITSImage::Statistic stats = mStatistics;
++    const uint8_t *imageBuffer = mImageBuffer;
++    mThread = QThread::create([this, stats, imageBuffer, param]()
++    {
++        QList<FITSImage::Star> found;
++        extract(stats, imageBuffer, param, found);
++        QMetaObject::invokeMethod(this, [this, found]()
++        {
++            mExtractedStars = found;
++            onExtracted();
++        }, Qt::QueuedConnection);
++    });
++    mThread->start();
++}
++
++void StarExtractor::onExtracted()
++{
++    waitExtraction();
++    mRunning = false;
++    stars = mExtractedStars;
++    computeStatistics();
++    emit successSEP();
++}
++
++// Solver::ssReadySEP(): the mean HFR and its deviation, over the image and in each zone, and the
++// stars' shape in each zone.
++void StarExtractor::computeStatistics()
++{
++    double hfrMean = 0, hfrM2 = 0;
++    QVector<double> hfrZoneM2(HFRZones * HFRZones, 0.0);
++    for (int i = 0; i < stars.size(); i++)
++    {
++        /* global Welford */
++        double delta = stars[i].HFR - hfrMean;
++        hfrMean += delta / (i + 1);
++        hfrM2   += delta * (stars[i].HFR - hfrMean);
++
++        /* zoning */
++        int starColumn = HFRZones * stars[i].x / mImgWidth;
++        int starLine = HFRZones * stars[i].y / mImgHeight;
++        int zone = starLine * HFRZones + starColumn;
++
++        double zoneDelta = stars[i].HFR - HFRavgZone[zone];
++        HFRavgZone[zone] = (HFRavgCount[zone] * HFRavgZone[zone] + stars[i].HFR) / (HFRavgCount[zone] + 1);
++        hfrZoneM2[zone] += zoneDelta * (stars[i].HFR - HFRavgZone[zone]);
++
++        thetaAvgZone[zone] = (HFRavgCount[zone] * thetaAvgZone[zone] + stars[i].theta) / (HFRavgCount[zone] + 1);
++        aAxeAvgZone[zone] = (HFRavgCount[zone] * aAxeAvgZone[zone] + stars[i].a) / (HFRavgCount[zone] + 1);
++        bAxeAvgZone[zone] = (HFRavgCount[zone] * bAxeAvgZone[zone] + stars[i].b) / (HFRavgCount[zone] + 1);
++        eAxeAvgZone[zone] = aAxeAvgZone[zone] / bAxeAvgZone[zone];
++        HFRavgCount[zone]++;
++    }
++    HFRavg    = static_cast<float>(hfrMean);
++    HFRavgDev = static_cast<float>(stars.size() > 1 ? std::sqrt(hfrM2 / stars.size()) : 0.0);
++    for (int i = 0; i < HFRZones * HFRZones; i++)
++        HFRavgDevZone[i] = static_cast<float>(HFRavgCount[i] > 1 ? std::sqrt(hfrZoneM2[i] / HFRavgCount[i]) : 0.0);
++    //theta dev
++    HFRavgCount.clear();
++    for (int i = 0; i < HFRZones * HFRZones; i++ )
++    {
++        HFRavgCount.append(0);
++    }
++    for (int i = 0; i < stars.size(); i++)
++    {
++        int starColumn = HFRZones * stars[i].x / mImgWidth;
++        int starLine = HFRZones * stars[i].y / mImgHeight;
++        int zone = starLine * HFRZones + starColumn;
++
++        thetaDevAvgZone[zone] = (HFRavgCount[zone] * thetaDevAvgZone[zone] + (stars[i].theta - thetaAvgZone[zone]) *
++                                 (stars[i].theta - thetaAvgZone[zone])) /
++                                (HFRavgCount[zone] + 1);
++
++        HFRavgCount[zone]++;
++    }
++    for (int i = 0; i < HFRZones * HFRZones; i++ )
++    {
++        thetaDevAvgZone[i] = sqrt(thetaDevAvgZone[i]);
++    }
++}
+diff --git a/libs/starextractor.h b/libs/starextractor.h
+new file mode 100644
+index 00000000..f43476c1
+--- /dev/null
++++ b/libs/starextractor.h
+@@ -0,0 +1,78 @@
++#ifndef STAREXTRACTOR_h_
++#define STAREXTRACTOR_h_
++#include <QtCore>
++#include <cstdint>
++
++// StellarSolver's structures and parameters only: their headers, not the library.
++#include <structuredefinitions.h>
++#include <parameters.h>
++
++// As stellarsolver.h, which the modules had through solver.h: SSolver's names unqualified.
++using namespace SSolver;
++
++class QThread;
++
++/*!
++ * The star extraction of the modules that only extract (positions, flux, HFR, shape), on SEP alone,
++ * without StellarSolver's library and what it loads (astrometry.net's engine, wcslib, gsl, Qt
++ * Widgets): the extraction StellarSolver's internal extractor runs for Solver::FindStars()
++ * (InternalExtractorSolver, EXTRACT_WITH_HFR, libs/stellarsolver), step for step, on the same SEP
++ * code (the target `sep` of libs/stellarsolver/CMakeLists.txt), with the same parameters and the
++ * same defaults, so that it gives the same stars.
++ *
++ * Its interface is Solver's for extraction: ResetSolver(), FindStars(), the signal successSEP() once
++ * the stars are found, in the thread the object lives in, and the same statistics (HFRavg, the
++ * zones). A module that resolves a position keeps Solver (libs/solver.h).
++ */
++class StarExtractor : public QObject
++{
++        Q_OBJECT
++    public:
++        StarExtractor();
++        ~StarExtractor();
++
++        // StellarSolver's first built-in profile, "1-Default" (StellarSolver::getBuiltInProfiles()[0]),
++        // the one the modules extract with.
++        QList<SSolver::Parameters> stellarSolverProfiles;
++
++        QList<FITSImage::Star> stars;
++
++        float HFRavg;
++        float HFRavgDev;
++        int HFRZones = 1; /* default 1 : 1x1 - 2: 2x2 - 3: 3x3 ... */
++        QList<float> HFRavgZone;
++        QList<float> HFRavgDevZone;
++        QList<int> HFRavgCount;
++        QList<float> thetaAvgZone;
++        QList<float> thetaDevAvgZone; // theta deviation
++        QList<float> aAxeAvgZone;
++        QList<float> bAxeAvgZone;
++        QList<float> eAxeAvgZone; // a/b
++        void ResetSolver(FITSImage::Statistic &stats, uint8_t *m_ImageBuffer);
++        void ResetSolver(FITSImage::Statistic &stats, uint8_t *m_ImageBuffer, int zones);
++        void FindStars(SSolver::Parameters param);
++
++        /*!
++         * The extraction itself, in the calling thread: the stars of the image, as StellarSolver's
++         * internal extractor finds and filters them. Returns false when SEP fails (no star then).
++         */
++        static bool extract(const FITSImage::Statistic &stats, const uint8_t *imageBuffer,
++                            SSolver::Parameters params, QList<FITSImage::Star> &stars);
++
++    signals:
++        void successSEP(void);
++
++    private:
++        void onExtracted();
++        void waitExtraction();
++        void computeStatistics();
++
++        const uint8_t *mImageBuffer = nullptr;
++        FITSImage::Statistic mStatistics;
++        QThread *mThread = nullptr;
++        bool mRunning = false;
++        QList<FITSImage::Star> mExtractedStars;
++        int mImgWidth = 0;
++        int mImgHeight = 0;
++};
++#endif
+diff --git a/libs/stellarsolver/CMakeLists.txt b/libs/stellarsolver/CMakeLists.txt
+index d57c6175..66055ca7 100644
+--- a/libs/stellarsolver/CMakeLists.txt
++++ b/libs/stellarsolver/CMakeLists.txt
+@@ -231,6 +231,11 @@ set (sep_SRCS
+    ${CMAKE_CURRENT_SOURCE_DIR}/stellarsolver/sep/util.cpp
+     )
+ 
++# SEP alone, StellarSolver's star extraction without astrometry.net's engine, wcslib nor Qt: a
++# static library for the programs that extract stars and never solve (OST's StarExtractor).
++add_library(sep STATIC ${sep_SRCS})
++set_target_properties(sep PROPERTIES POSITION_INDEPENDENT_CODE ON)
++
+ set(StellarSolver_SRCS
+    ${CMAKE_CURRENT_SOURCE_DIR}/stellarsolver/parameters.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/stellarsolver/extractorsolver.cpp
+-- 
+2.53.0
+

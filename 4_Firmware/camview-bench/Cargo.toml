@@ -1,0 +1,47 @@
+# SOURCE: cyclops — 4_Firmware/camview-bench/Cargo.toml
+# AUTHOR: engineer
+# DATE: 2026-10-17 (#151)
+# STATUS: active — a bench tool, throwaway: its anchors outside its files are listed in src/main.rs
+#
+# The live camera view of the hand controller's image (#151): a web page on port 808 that shows
+# what the camera sees, about once a second, for the bench and the focusing of the lens. It drives
+# Raspberry Pi's `cam` (the image's libcamera), the sensor bounded to one frame a second, and reads
+# its raw frames from /dev/shm. Not the product: E-2's camera process and the webapp's focusing
+# slice replace it, and it leaves in one block.
+#
+# Its dependencies are the workspace's own crates and one crate already in the lock (#403): the
+# image keeps no runtime for a throwaway tool, everything is linked in.
+
+[package]
+name = "cyclops-camview-bench"
+version = "0.1.0"
+description = "Bench tool: a live view of the camera on port 808 of the hand controller's image"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+# cyclops-solve: the resolution of the frames, its library as it is (`Solver::load`,
+# `process_frame`, its default parameters), so that the page shows what `cyclops-solve solve` says
+# of the same frame saved. It brings tetra3, rayon and cyclops-stardb, already in the image's build.
+cyclops-solve = { path = "../solve" }
+# cyclops-capture: the `.cyraw` file the frames are saved in, its writer `frame_file::save` and its
+# header's types — the format the repository's tools read. Its library alone, without `camera`.
+cyclops-capture = { path = "../capture" }
+# rustix: what std does not do, without `unsafe` (forbidden in the workspace): the free space of
+# the frames' filesystem (`statvfs`, the floor) and the setting of the Pi's clock from the
+# browser's time (`clock_settime`). Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT, accepted
+# under MIT; already in the lock, through the liaison and the supervisor.
+rustix = { version = "1", features = ["fs", "time", "std"] }
+
+[dev-dependencies]
+# cyclops-stardb: the committed test database (`test_base_path`), the sky the tests solve.
+cyclops-stardb = { path = "../stardb" }
+
+[[bin]]
+name = "camview-bench"
+path = "src/main.rs"
+
+[lints]
+workspace = true

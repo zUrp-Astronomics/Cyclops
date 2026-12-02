@@ -1,0 +1,14 @@
+# SOURCE: cyclops — 4_Firmware/image/br2-external/board/zero2w-shc/busybox.fragment
+# AUTHOR: engineer
+# DATE: 2026-10-17 (#131)
+# STATUS: active
+#
+# Added to Buildroot's busybox configuration for the hand controller's image.
+# ntpd: the Pi Zero 2 W has no real-time clock, and the LX200 server of the trial E-3 serves the
+# system's time and converts J2000 to JNow at it (/etc/init.d/S49ntp). A convenience of the bench:
+# in the product the time comes from the board's GNSS through the liaison, and NTP leaves.
+CONFIG_NTPD=y
+# udhcpd: the DHCP of the image's own access point (#404, /etc/init.d/S41wifi); dumpleases reads
+# its leases on the card (dumpleases -f /var/run/udhcpd.wlan0.leases).
+CONFIG_UDHCPD=y
+CONFIG_DUMPLEASES=y

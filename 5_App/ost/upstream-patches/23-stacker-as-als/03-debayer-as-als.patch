@@ -1,0 +1,288 @@
+From 4e3f99789f60da1bfa6330e0116a9c7400aebd00 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Thu, 12 Nov 2026 06:09:16 +0100
+Subject: [PATCH] stacker: debayer like ALS (bilinear), with a superpixel
+ option
+
+Problem: the stacker debayers through fileio::debayer(),
+DC1394_BAYER_METHOD_NEAREST at full resolution.
+
+Fix: the stacker debayers the corrected mosaic itself, as ALS does
+(processing.py, Debayer): cv::cvtColor bilinear with ALS's pattern rule
+(cv_debay = pattern[3] + pattern[2], COLOR_Bayer<cv_debay>2RGB), BAYERPAT
+read by cfitsio; the module's property debayer (stacker.json, a choice:
+bilinear, the default, or superpixel), its element debayer.superpixel set,
+gives ALS's debayer_by_superpixel (R, the exact mean of the two G in
+float32, B per 2 x 2 block). It is read with the pre-processing's other
+settings (applyPreprocessConfiguration()), on a change of the property and
+at Play. fileio and the other modules are untouched; XBAYROFF and YBAYROFF
+are ignored, as in ALS.
+
+Verification (m42, 2 frames/s, no alignment): bilinear 2.30 cores, 25.5 W
+(NEAREST 2.45 cores, 26.0 W); superpixel 0.62 cores, 13.9 W, RSS 0.41 GB
+(0.86 GB): everything downstream works on a quarter of the pixels.
+
+OST's bench (5_App/ost of the Cyclops repository): the pass stacker:debayer
+stacks a colour frame of 64 x 48 sensels drawn at random (RGGB): each plane
+of the stack within 1 ADU of the bilinear demosaic of the mosaic, two
+pixels away from the edges; then, debayer.superpixel set, a frame of the
+same mosaic: the stack 32 x 24 x 3, its superpixel exactly (trial run
+5053). Without this patch, the property absent and the stack nearest
+neighbour's, thousands of ADU from the bilinear demosaic (trial run 5057,
+job red-L23.3). The pass dark, a colour camera's frame and its dark, stays
+within its 0.5 ADU.
+
+Rebased on 2579a243: the same lines, their context moved (src/modules/stacker/stacker.json, its keys renamed by 97602179).
+
+Lot: L23
+Depends on: none
+---
+ src/modules/stacker/ingestworker.cpp | 113 ++++++++++++++++++++++++++-
+ src/modules/stacker/ingestworker.h   |   5 ++
+ src/modules/stacker/stacker.cpp      |   3 +-
+ src/modules/stacker/stacker.json     |  27 +++++++
+ 4 files changed, 143 insertions(+), 5 deletions(-)
+
+diff --git a/src/modules/stacker/ingestworker.cpp b/src/modules/stacker/ingestworker.cpp
+index ab260f19..c6f10d9b 100644
+--- a/src/modules/stacker/ingestworker.cpp
++++ b/src/modules/stacker/ingestworker.cpp
+@@ -4,6 +4,7 @@
+ #include <opencv2/imgproc.hpp>
+ #include <QFileInfo>
+ #include <QThread>
++#include <fitsio.h>
+ 
+ namespace
+ {
+@@ -83,6 +84,90 @@ bool rawMonoView(fileio &image, cv::Mat &outView, QString &error)
+ // warpAffine all expect/produce interleaved multi-channel Mats).
+ // SaveWorker converts back to planar at the one place it actually
+ // matters - writing the FITS back out.
++//
++// The stacker's own debayering, ALS's (ALS, https://github.com/gehelem/als, GPL v3 or
++// later: src/als/processing.py, Debayer): cv::cvtColor's bilinear demosaic (ALS turbo,
++// debayer=full), or the superpixel of debayer_by_superpixel (ALS LUCKY), the module's
++// property debayer.superpixel. It replaces fileio::debayer()'s
++// DC1394_BAYER_METHOD_NEAREST for this module only: fileio and the other modules are
++// untouched. The pattern is the frame's BAYERPAT, read here.
++QString readBayerPattern(const QString &path)
++{
++    fitsfile *fptr = nullptr;
++    int status = 0;
++    char value[FLEN_VALUE] = {0};
++    if (fits_open_file(&fptr, path.toLocal8Bit().constData(), READONLY, &status))
++    {
++        return QString();
++    }
++    fits_read_keyword(fptr, "BAYERPAT", value, nullptr, &status);
++    int closeStatus = 0;
++    fits_close_file(fptr, &closeStatus);
++    if (status)
++    {
++        return QString();
++    }
++    return QString(value).remove('\'').trimmed().toUpper();
++}
++
++bool debayerLikeAls(const cv::Mat &mosaic16, const QString &pattern, bool superpixel, cv::Mat &out, QString &error)
++{
++    if (pattern.size() != 4)
++    {
++        error = QString("unsupported bayer pattern %1").arg(pattern);
++        return false;
++    }
++    if (superpixel)
++    {
++        const int h = mosaic16.rows / 2, w = mosaic16.cols / 2;
++        cv::Mat r(h, w, CV_32F), g(h, w, CV_32F, cv::Scalar(0)), b(h, w, CV_32F);
++        for (int index = 0; index < 4; ++index)
++        {
++            const int dy = index / 2, dx = index % 2;
++            cv::Mat site(h, w, CV_32F);
++            for (int y = 0; y < h; ++y)
++            {
++                const uint16_t *row = mosaic16.ptr<uint16_t>(2 * y + dy);
++                float *dst = site.ptr<float>(y);
++                for (int x = 0; x < w; ++x)
++                {
++                    dst[x] = row[2 * x + dx];
++                }
++            }
++            const QChar color = pattern[index];
++            if (color == 'R')
++                site.copyTo(r);
++            else if (color == 'B')
++                site.copyTo(b);
++            else
++                g += site;
++        }
++        g *= 0.5f;  // the exact mean of the two greens, in float32 as ALS
++        cv::merge(std::vector<cv::Mat> {r, g, b}, out);
++        return true;
++    }
++    // ALS: cv_debay = bayer_pattern[3] + bayer_pattern[2], then cv2.COLOR_BAYER_<cv_debay>2RGB
++    const QString cvPattern = QString(pattern[3]) + pattern[2];
++    int code;
++    if (cvPattern == "BG")
++        code = cv::COLOR_BayerBG2RGB;
++    else if (cvPattern == "GB")
++        code = cv::COLOR_BayerGB2RGB;
++    else if (cvPattern == "RG")
++        code = cv::COLOR_BayerRG2RGB;
++    else if (cvPattern == "GR")
++        code = cv::COLOR_BayerGR2RGB;
++    else
++    {
++        error = QString("unsupported bayer pattern %1").arg(pattern);
++        return false;
++    }
++    cv::Mat rgb16;
++    cv::cvtColor(mosaic16, rgb16, code);
++    rgb16.convertTo(out, CV_32F);
++    return true;
++}
++
+ bool debayeredToLinearFloatMat(fileio &image, cv::Mat &outMat, QString &error)
+ {
+     FITSImage::Statistic stats = image.getStats();
+@@ -160,6 +245,12 @@ void IngestWorker::setPreprocessConfig(bool hotPixelRemoval, bool useMasterDark,
+     mMasterDarkPath = masterDarkPath;
+ }
+ 
++void IngestWorker::setSuperpixelDebayer(bool superpixel)
++{
++    QMutexLocker locker(&mConfigMutex);
++    mSuperpixelDebayer = superpixel;
++}
++
+ bool IngestWorker::ensureMasterDarkLoaded(const QString &path, QString &error)
+ {
+     if (path.isEmpty())
+@@ -201,11 +292,13 @@ QVariant IngestWorker::process(const QVariant &item)
+     bool hotPixelRemoval;
+     bool useMasterDark;
+     QString masterDarkPath;
++    bool superpixel;
+     {
+         QMutexLocker locker(&mConfigMutex);
+         hotPixelRemoval = mHotPixelRemovalEnabled;
+         useMasterDark = mUseMasterDark;
+         masterDarkPath = mMasterDarkPath;
++        superpixel = mSuperpixelDebayer;
+     }
+ 
+     // loadImageBufferOnly() skips CalcStats()/CalcHisto()/
+@@ -288,11 +381,23 @@ QVariant IngestWorker::process(const QVariant &item)
+         // fileio's own buffer (raw is a view over it) before it reads
+         // them.
+         work.convertTo(raw, raw.type());
+-        image.debayer();
+-        if (!debayeredToLinearFloatMat(image, frame.data, error))
++        const QString pattern = readBayerPattern(path);
++        if (raw.type() == CV_16U && !pattern.isEmpty())
+         {
+-            emit conversionFailed(path, error);
+-            return QVariant();
++            if (!debayerLikeAls(raw, pattern, superpixel, frame.data, error))
++            {
++                emit conversionFailed(path, error);
++                return QVariant();
++            }
++        }
++        else
++        {
++            image.debayer();
++            if (!debayeredToLinearFloatMat(image, frame.data, error))
++            {
++                emit conversionFailed(path, error);
++                return QVariant();
++            }
+         }
+     }
+     else
+diff --git a/src/modules/stacker/ingestworker.h b/src/modules/stacker/ingestworker.h
+index b994f97c..3173cd72 100644
+--- a/src/modules/stacker/ingestworker.h
++++ b/src/modules/stacker/ingestworker.h
+@@ -22,6 +22,10 @@ class IngestWorker : public QueueWorker
+     public:
+         using QueueWorker::QueueWorker;
+ 
++        // Thread-safe, as setPreprocessConfig(): a colour frame
++        // debayered by superpixel (half its size) instead of bilinear.
++        void setSuperpixelDebayer(bool superpixel);
++
+         // Thread-safe setter (called from Stacker's own thread) -
+         // read back once per frame at the top of process(), via
+         // mConfigMutex, into plain local copies used for the rest of
+@@ -51,6 +55,7 @@ class IngestWorker : public QueueWorker
+         bool mHotPixelRemovalEnabled = false;
+         bool mUseMasterDark = false;
+         QString mMasterDarkPath;
++        bool mSuperpixelDebayer = false;
+ 
+         cv::Mat mMasterDark;
+         QString mMasterDarkLoadedPath;
+diff --git a/src/modules/stacker/stacker.cpp b/src/modules/stacker/stacker.cpp
+index 23b58a17..6b7d8b80 100644
+--- a/src/modules/stacker/stacker.cpp
++++ b/src/modules/stacker/stacker.cpp
+@@ -205,7 +205,7 @@ void Stacker::onExternalEvent(OST::ExtEvent event)
+         return;
+     }
+ 
+-    if (event.ev == OST::ExtEvType::SV && event.prpkey == "preprocess")
++    if (event.ev == OST::ExtEvType::SV && (event.prpkey == "preprocess" || event.prpkey == "debayer"))
+     {
+         applyPreprocessConfiguration();
+     }
+@@ -402,6 +402,7 @@ void Stacker::applyPreprocessConfiguration()
+     QString masterDarkPath = getString("preprocess", "masterdarkpath");
+ 
+     mPreProcessWorker->setPreprocessConfig(hotPixelRemoval, useMasterDark, masterDarkPath);
++    mPreProcessWorker->setSuperpixelDebayer(getEltBool("debayer", "superpixel")->value());
+ }
+ 
+ void Stacker::wireQueueStatus(StackQueue *queue, const QString &eltKey)
+diff --git a/src/modules/stacker/stacker.json b/src/modules/stacker/stacker.json
+index b52b0cfd..b7e4e0bf 100644
+--- a/src/modules/stacker/stacker.json
++++ b/src/modules/stacker/stacker.json
+@@ -173,6 +173,33 @@
+             }
+         }
+     },
++    "debayer": {
++        "devcat": "Preprocess",
++        "group": "",
++        "permission": 2,
++        "rule": 0,
++        "hasprofile": true,
++        "label": "Debayering",
++        "order": "14",
++        "e": {
++            "bilinear": {
++                "type": "bool",
++                "label": "Bilinear (full size)",
++                "order": "10",
++                "value": true,
++                "directedit": true,
++                "autoupdate": true
++            },
++            "superpixel": {
++                "type": "bool",
++                "label": "Superpixel (half size)",
++                "order": "20",
++                "value": false,
++                "directedit": true,
++                "autoupdate": true
++            }
++        }
++    },
+     "image": {
+         "level1": "Status",
+         "level2": "",
+-- 
+2.53.0
+

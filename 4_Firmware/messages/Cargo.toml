@@ -1,0 +1,30 @@
+# SOURCE: cyclops — 4_Firmware/messages/Cargo.toml
+# AUTHOR: engineer
+# DATE: 2026-10-17
+# STATUS: active
+#
+# The common crate of the messages Cyclops's processes exchange on their local sockets
+# (`plans/architecture-processus.md` of the workshop, « Les frontières »): the versioned protocol,
+# its `hello`, states as last values, numbered events, operation requests and their responses, the
+# single table of refusal reasons, the sign of life; and what a publisher needs so that publishing
+# never waits. It imposes no runtime: std only, any loop can use it (Q7 of the same note).
+
+[package]
+name = "cyclops-messages"
+version = "0.1.0"
+description = "The messages of Cyclops's processes: versioned protocol, states, numbered events, operations, the single table of reasons, the sign of life"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+# The messages are JSON lines: readable with `socat` on the card, and a field or an action added
+# by a later version is ignored or refused by name by an older peer, never a break of the framing.
+# serde (MIT OR Apache-2.0), already in the workspace through tetra3, derives the encoding.
+serde = { version = "1.0.229", features = ["derive"] }
+# The JSON of those lines (MIT OR Apache-2.0).
+serde_json = "1"
+
+[lints]
+workspace = true

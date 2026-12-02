@@ -1,0 +1,280 @@
+From 12622dc6deed01d88d2ed11bc6d8b219bcb6e5cc Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Thu, 12 Nov 2026 06:09:16 +0100
+Subject: [PATCH] stacker: detect the alignment stars as astroalign does
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Problem: with alignment on (SEP), the stacker drops every frame of a dense
+or nebulous field: m42-sample 0/20 aligned (inliers 5 for 6 required),
+star 0/20 (2-5), while m101-2s aligns 20/20 (IMX533, 3008 x 3008, RGGB).
+
+Root cause: SepFrameAligner::detectStars() asks stellarsolver's extraction
+(StarExtractor, which runs it step for step) for 50 objects (initialKeep),
+and stellarsolver cuts on OVAL SIZE before any sort by brightness
+(internalextractorsolver.cpp:626-636; one partition under Qt 6,
+stellarsolver.cpp:334-340): the 10 kept are the brightest of the 50
+biggest blobs. On m42 and star, 3 of them are saturated and 2-5 are
+extended or fragments of one object (Trapezium, a bright star split by
+deblending), whose centroids move from frame to frame. stellarsolver also
+skips its saturation filter on float data (:809-821).
+
+Fix: detectStars() runs astroalign 2.6.2's _find_sources, the detection
+ALS aligns with: sep_background (64 x 64 tiles, 3 x 3 filter), threshold
+5 x globalrms, sep_extract with minarea 5 and SEP's defaults (3 x 3
+kernel, deblend 32 / 0.005, clean), sorted by flux, the maxStars first,
+no photometry. SEP is the copy embedded in libs/stellarsolver, through its
+static target sep: the stacker links sep instead of ostextractor, which
+nothing of it calls any more, and compiles no copy of SEP's sources; its
+header includes StellarSolver's structure definitions instead of
+starextractor.h. libs/stellarsolver and the extraction other modules use
+are untouched. The detection is a port of astroalign's code, which carries
+its MIT notice and permission text.
+
+Verification (linbench, i7-7700HQ, 2 frames/s x 10 s, 21 frames, alignment
+SEP): aligned m42 17/21 (stock 1/21), m101 21/21 (21/21), star 1/21
+(1/21); stack rate held 2.0-2.5 frames/s (stock 2.0), RSS 0.92 GB. The
+full extraction alternative (no initialKeep) aligns m42 too but holds
+0.5-1.0 frames/s: photometry costs ~0.86 ms per object (C3: 927 ms on
+m42's 1080 objects). star needs the point match (next patch).
+
+OST's bench (5_App/ost of the Cyclops repository): the pass stacker:detect
+stacks two frames of the bench's field among 60 diffuse blobs, larger than
+its stars and fainter, drawn anew in each frame: stack.size 1, 2 (trial run
+5053). Without this patch and L23.2, which needs it, the second frame
+« Could not align », 1, 1 (trial run 5057, job red-L23.1); without L23.2
+alone, 1, 2 (job without-L23.2). The passes stop, crop and raise, which
+align or cache their frames, stay as their expectations say.
+
+Rebased on 2579a243 without change.
+
+Lot: L23
+Depends on: L13.2 13-extract-without-solving/02-sep-star-extractor.patch (the target sep it links)
+Depends on: L13.5 13-extract-without-solving/05-stacker-sep-star-extractor.patch (the extraction it replaces)
+Depends on: L13.7 13-extract-without-solving/07-no-qt-widgets.patch (the stacker's link list, as it leaves it)
+---
+ CMakeLists.txt           |   2 +-
+ libs/sepframealigner.cpp | 144 ++++++++++++++++++++++++++-------------
+ libs/sepframealigner.h   |  15 ++--
+ 3 files changed, 106 insertions(+), 55 deletions(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 7dd61e70..d338993a 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -763,7 +763,7 @@ add_library(oststacker SHARED
+ target_include_directories(oststacker PRIVATE ${OpenCV_INCLUDE_DIRS})
+ target_link_libraries(oststacker PRIVATE
+     ostindimodule
+-    ostextractor
++    sep
+     Qt${QT_VERSION_MAJOR}::Core
+     Qt${QT_VERSION_MAJOR}::Concurrent
+     Threads::Threads
+diff --git a/libs/sepframealigner.cpp b/libs/sepframealigner.cpp
+index b05a1ddb..18366eff 100644
+--- a/libs/sepframealigner.cpp
++++ b/libs/sepframealigner.cpp
+@@ -1,4 +1,6 @@
+ #include "sepframealigner.h"
++#include "sep/extract.h"
++#include "sep/sep.h"
+ #include <fitsio.h>
+ #include <QEventLoop>
+ #include <QTimer>
+@@ -204,61 +206,111 @@ bool matchTriangles(const QList<FITSImage::Star> &frameStars, const QList<FITSIm
+ 
+ }
+ 
++/*
++    SepFrameAligner::detectStars() is a port of _find_sources of astroalign 2.6.2
++    (https://github.com/quatrope/astroalign, astroalign.py), under its licence:
++
++    The MIT License (MIT)
++
++    Copyright (c) 2016-2019 Martin Beroiz
++
++    Permission is hereby granted, free of charge, to any person obtaining a copy
++    of this software and associated documentation files (the "Software"), to deal
++    in the Software without restriction, including without limitation the rights
++    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++    copies of the Software, and to permit persons to whom the Software is
++    furnished to do so, subject to the following conditions:
++
++    The above copyright notice and this permission notice shall be included in all
++    copies or substantial portions of the Software.
++
++    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++    SOFTWARE.
++*/
+ QList<FITSImage::Star> SepFrameAligner::detectStars(const cv::Mat &image, int maxStars) const
+ {
+-    // ResetSolver() on the full-resolution buffer, no pre-scaling of
+-    // our own - same as focus/guider/inspector/sequencer, proven to
+-    // work on real camera frames already. The Parameters tuning below
+-    // (initialKeep) is the normal, sanctioned customization path -
+-    // same mechanism Focus::buildStarDetectionParameters() already
+-    // uses - not a second-guess of the call itself.
+-    FITSImage::Statistic stats;
+-    stats.width = uint16_t(image.cols);
+-    stats.height = uint16_t(image.rows);
+-    stats.channels = 1;
+-    stats.ndim = 2;
+-    stats.samples_per_channel = uint32_t(image.cols) * uint32_t(image.rows);
+-    stats.bytesPerPixel = sizeof(float);
+-    stats.dataType = TFLOAT;
+-
+-    StarExtractor solver;
+-    solver.ResetSolver(stats, image.data);
++    // astroalign's _find_sources (2.6.2), the detection ALS aligns with:
++    //   bkg = sep.Background(image)                     -> 64x64 tiles, 3x3 filter, fthresh 0
++    //   thresh = 5 * bkg.globalrms                       -> detection_sigma = 5
++    //   sep.extract(image - bkg.back(), thresh, minarea=5)
++    //       defaults: 3x3 kernel [[1,2,1],[2,4,2],[1,2,1]] (matched == conv without an
++    //       error array), deblend_nthresh 32, deblend_cont 0.005, clean, clean_param 1
++    //   sorted by flux, descending; the first max_control_points kept; no photometry.
++    // It replaces StellarSolver's extraction (FindStars()), which kept the 50 detections
++    // with the biggest ovals before any brightness sort (stellarsolver
++    // internalextractorsolver.cpp:626-636; one partition under Qt 6,
++    // stellarsolver.cpp:334-340) and ran HFR on them. SEP is the copy of
++    // libs/stellarsolver, its static target sep.
++    // Deliberate differences: the mono proxy of the frame (FrameAligner::toMono) is the
++    // image, as before; maxStars (10) stays the count kept, the triangle matching of
++    // this backend being sized for it.
++    using namespace SEP;
++    cv::Mat data;
++    image.convertTo(data, CV_32F);
++    if (!data.isContinuous())
++    {
++        data = data.clone();
++    }
+ 
+-    // Same ResetSolver()/FindStars(stellarSolverProfiles[0]) base as
+-    // focus/guider/inspector/sequencer, but with Parameters::initialKeep
+-    // capped - same customization mechanism Focus::
+-    // buildStarDetectionParameters() already uses for its own detection
+-    // tuning. initialKeep (default: effectively unlimited) is what
+-    // StellarSolver's own extraction loop uses to cap how many sources
+-    // get full per-star processing (HFR, deblending) - unlike keepNum,
+-    // which only truncates the list afterwards, once that work is
+-    // already done. We only ever keep maxStars of them anyway; a
+-    // generous 5x margin leaves room for the odd spurious detection
+-    // without asking SEP to fully characterize every one of the
+-    // (possibly hundreds of) fainter sources a real deep frame has.
+-    Parameters params = solver.stellarSolverProfiles[0];
+-    params.initialKeep = maxStars * 5;
++    sep_image im = {data.data, nullptr, nullptr, nullptr, SEP_TFLOAT, 0, 0, 0,
++                    data.cols, data.rows, data.cols, data.rows, 0.0, SEP_NOISE_NONE, 1.0, 0.0
++                   };
++    sep_bkg *bkg = nullptr;
++    QList<FITSImage::Star> stars;
++    if (sep_background(&im, 64, 64, 3, 3, 0.0, &bkg) != 0)
++    {
++        return stars;
++    }
++    const float thresh = 5.0f * bkg->globalrms;
++    const int status = sep_bkg_subarray(bkg, im.data, im.dtype);
++    sep_bkg_free(bkg);
++    if (status != 0)
++    {
++        return stars;
++    }
+ 
+-    // FindStars() is async; this nested loop just blocks the calling
+-    // (align+stack worker) thread until the signal fires, same idea as
+-    // any synchronous wrapper over a Qt async API. The timeout is a
+-    // safety net only - ssReadySEP() fires successSEP unconditionally,
+-    // even with zero stars found, so this shouldn't normally trigger.
+-    QEventLoop loop;
+-    QObject::connect(&solver, &StarExtractor::successSEP, &loop, &QEventLoop::quit);
+-    QTimer::singleShot(10000, &loop, &QEventLoop::quit);
+-    solver.FindStars(params);
+-    loop.exec();
++    float kernel[9] = {1, 2, 1, 2, 4, 2, 1, 2, 1};
++    sep_catalog *catalog = nullptr;
++    Extract extractor;
++    if (extractor.sep_extract(&im, thresh, SEP_THRESH_ABS, 5, kernel, 3, 3, SEP_FILTER_CONV,
++                              32, 0.005, 1, 1.0, &catalog) != 0 || catalog == nullptr)
++    {
++        if (catalog)
++        {
++            Extract::sep_catalog_free(catalog);
++        }
++        return stars;
++    }
+ 
+-    QList<FITSImage::Star> stars = solver.stars;
+-    std::sort(stars.begin(), stars.end(), [](const FITSImage::Star & a, const FITSImage::Star & b)
++    std::vector<int> order(catalog->nobj);
++    for (int i = 0; i < catalog->nobj; ++i)
++    {
++        order[i] = i;
++    }
++    std::sort(order.begin(), order.end(), [catalog](int a, int b)
+     {
+-        return a.flux > b.flux;
++        return catalog->flux[a] > catalog->flux[b];
+     });
+-    if (stars.size() > maxStars)
++    const int keep = std::min(int(order.size()), maxStars);
++    for (int k = 0; k < keep; ++k)
+     {
+-        stars = stars.mid(0, maxStars);
++        const int i = order[k];
++        FITSImage::Star star;
++        star.x = float(catalog->x[i]);
++        star.y = float(catalog->y[i]);
++        star.flux = catalog->flux[i];
++        star.peak = catalog->peak[i];
++        star.a = catalog->a[i];
++        star.b = catalog->b[i];
++        star.theta = catalog->theta[i];
++        stars.append(star);
+     }
++    Extract::sep_catalog_free(catalog);
+     return stars;
+ }
+ 
+diff --git a/libs/sepframealigner.h b/libs/sepframealigner.h
+index af0380ec..e531016a 100644
+--- a/libs/sepframealigner.h
++++ b/libs/sepframealigner.h
+@@ -2,10 +2,11 @@
+ #define SEPFRAMEALIGNER_h_
+ 
+ #include "framealigner.h"
+-#include <starextractor.h>
++#include <QList>
++#include <structuredefinitions.h>
+ 
+-// Finds correspondences via SEP star extraction (same StarExtractor class
+-// focus/guider/inspector/sequencer already use for centroids) plus
++// Finds correspondences via SEP star extraction (SEP called directly, as
++// astroalign's _find_sources does, see detectStars()) plus
+ // scale/rotation-invariant triangle matching between the brightest
+ // stars of each frame - the classic astroalign-style approach. See
+ // notes/NOTES-backend-stacker-module.md.
+@@ -19,11 +20,9 @@ class SepFrameAligner : public FrameAligner
+                                   FrameAlignerDiagnostics &diagnostics) const override;
+ 
+     private:
+-        // FindStars() is async (result via the successSEP signal) -
+-        // this blocks the calling thread with a local QEventLoop
+-        // instead of wiring up a persistent slot, since callers here
+-        // just want a star list back before continuing. Returns the
+-        // maxStars brightest stars (by flux), brightest first.
++        // SEP's background, then its extraction at 5 sigma, as
++        // astroalign's _find_sources. Returns the maxStars brightest
++        // stars (by flux), brightest first.
+         QList<FITSImage::Star> detectStars(const cv::Mat &image, int maxStars) const;
+ 
+         // Computed once per session by cacheReference() - extracting
+-- 
+2.53.0
+

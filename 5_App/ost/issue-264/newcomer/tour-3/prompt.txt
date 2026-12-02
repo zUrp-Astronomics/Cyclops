@@ -1,0 +1,12 @@
+Ton répertoire courant est un arbre des sources d'OST (ostserver), un serveur pour l'astronomie. Tu n'as jamais travaillé sur ce code. Tout ce dont tu as besoin est dans cet arbre, y compris sa documentation, dont tu liras les pages en français (fichiers .fr.md). Tu ne peux pas compiler ici (ni Qt ni CMake dans cet environnement) et personne ne répondra à tes questions ; un message ultérieur te donnera peut-être la sortie d'une construction de ce que tu auras écrit.
+
+Ajoute à OST un nouveau module, nommé Maxexposure (c'est le nom de la classe). Ce qu'il fait :
+
+- Un client lui écrit un nombre : la focale d'un télescope, en millimètres.
+- Un client peut déclencher une action, « compute ». Le module calcule alors la pose la plus longue, en secondes, avant que les étoiles ne filent, par la règle des 500 : 500 divisé par la focale.
+- Le résultat est publié, pour que les clients le lisent.
+- Le module publie son état : un calcul réussi le laisse prêt (ready) ; une focale qui n'est pas strictement positive le laisse en erreur, sans résultat.
+
+Écris le module et ce dont sa construction a besoin, dans cet arbre.
+
+Quand tu as fini, termine par un rapport qui contient : (1) les fichiers que tu as créés ou modifiés, et les clés exactes de propriété et d'élément qu'un client utilise pour la focale, l'action, le résultat et l'état ; (2) chaque point où tu as hésité, deviné, ou trouvé la documentation absente, peu claire ou fausse, dans tes propres mots, même minime, et chaque question que tu aurais voulu poser ; s'il n'y en a aucun, dis-le.

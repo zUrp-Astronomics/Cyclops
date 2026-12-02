@@ -1,0 +1,18 @@
+# SOURCE: cyclops — 4_Firmware/shc_cyclops_teenastro/fonts/fonts.txt
+# AUTHOR: engineer
+# DATE: 2026-10-16
+# STATUS: active
+#
+# The U8g2 fonts the hand controller and its libraries draw with, read in the code at efe66bd
+# (`grep -rhoE 'u8g2_font_[A-Za-z0-9_]+'` over TeenAstroSHC/ and the libraries it compiles; the
+# bare `u8g2_font_helvR12` of SHC_text.h:59 is a comment). extract.sh copies their definitions out
+# of upstream's u8g2_fonts.c (31 MB, not in the repository) into u8g2_fonts_shc.c;
+# 4_Firmware/ci/shc-upstream.sh extracts them again from upstream's blob and requires the same bytes.
+u8g2_font_6x13_tf
+u8g2_font_courB18_tn
+u8g2_font_helvR08_te
+u8g2_font_helvR10_te
+u8g2_font_helvR10_tf
+u8g2_font_helvR12_te
+u8g2_font_helvR12_tf
+u8g2_font_unifont_t_greek

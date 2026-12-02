@@ -1,0 +1,246 @@
+From 854ea479c9cf45c9ce1d16c84b735295eda847ea Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Fri, 6 Nov 2026 10:51:14 +0100
+Subject: [PATCH] front: load each module screen on demand
+
+Problem: every page asks for all twelve module screens, with the libraries
+they pull, whichever modules the server runs and whichever the user opens.
+On a Raspberry Pi over Wi-Fi the first page costs 1.8 MB of which the shell
+needs well under half.
+
+Root cause: templates/index.js imports all the screens statically, so they
+are in the static closure of js/app.js.
+
+Fix: the registry becomes a table of import(), with has(), loaded() and
+load(). renderContentNow() asks for the screen of the module to show, mounts
+nothing until it has arrived, since it reads DOCKED and PANEL_LAYOUT before
+mounting, and only the last render counts when it arrives: a module chosen
+meanwhile wins and no panel of the former stays. A screen that does not load
+falls to the generic renderer with a visible notice, a real exception never
+reaches the page, and opening the module again asks for it again; a reload
+button is there for what the browser's module map keeps as failed. A module
+without a screen, or with its screen switched off, goes to the generic
+renderer without asking for anything.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository),
+tests/front_proof.py in a headless Chromium against the package's nginx site
+and a real ostserver on the fifteen modules: each of the twelve screens is
+asked for once at its first opening and gives the panels, the quick navigation
+and the docked state it gave before the lot; the generic renderer asks for
+nothing; rapid switches mix nothing; a screen taken off the server, guider.js
+and the shared scaffold.js, shows the generic view and its notice, and comes
+back (trial run 4555). Without this patch the criterion 2 fails, each screen
+being there before its module is opened (trial run 4555). Proved on the base,
+stacked with the series, and alone on its dependencies.
+
+Rebased on 2579a243: a conflict in renderContentNow(), whose
+disposal the base extends with the logs panels of each module
+(7edbf9ac): the notice is removed there with them.
+
+Lot: L15
+Depends on: none
+---
+ front/css/panels.css        |  7 +++++
+ front/js/app.js             | 41 +++++++++++++++++++++++++-
+ front/js/i18n.js            |  2 ++
+ front/js/templates/index.js | 58 ++++++++++++++++++++-----------------
+ 4 files changed, 81 insertions(+), 27 deletions(-)
+
+diff --git a/front/css/panels.css b/front/css/panels.css
+index 00adc726..fc793298 100644
+--- a/front/css/panels.css
++++ b/front/css/panels.css
+@@ -503,6 +503,13 @@
+   padding: 14px 18px; opacity: 0.75; max-width: 340px;
+ }
+ 
++/* app.js's showScreenFailedNotice(): above the panels, below the top chrome. */
++#screen-failed-notice {
++  position: fixed; top: 60px; left: 50%; transform: translateX(-50%); z-index: 15;
++  max-width: min(640px, calc(100vw - 24px)); padding: 8px 12px; border-radius: var(--radius-lg);
++  display: flex; align-items: center; gap: 8px;
++}
++
+ /* ------------------------------------------------------------------ toast
+  * js/toast.js's own showToast() - transient notifications for log
+  * entries that deserve more visibility than the log panel alone (first
+diff --git a/front/js/app.js b/front/js/app.js
+index 3468b337..5356cd7c 100644
+--- a/front/js/app.js
++++ b/front/js/app.js
+@@ -262,6 +262,10 @@ let contentDispose = null; // disposes whatever subscriptions the current conten
+ // handler further down since it has no other way to reach "whichever
+ // template is on screen right now".
+ let activeReorganizeLayout = null;
++// renderContentNow()'s own: which render is the last one, and the screens that
++// could not load since a view was last opened.
++let contentToken = 0;
++const failedScreens = new Set();
+ // Declared up here, not just above renderModbarNow() itself: a backend's
+ // client.onStatus() (addBackend(), below) fires its callback synchronously
+ // on registration (like subscribe()), which calls renderModbarNow()
+@@ -750,6 +754,18 @@ function renderModbarNow() {
+   queueTopRightCollapseUpdate();
+ }
+ 
++// A screen that failed to load is shown by the generic renderer, and this says
++// so: not a panel, which could be hidden and stay hidden in the saved layout.
++// The way back is the browser's: a page can't always import() again what failed.
++function showScreenFailedNotice(name) {
++  const notice = el("div", { id: "screen-failed-notice", class: "glass", role: "alert" }, [
++    el("span", { text: t("chrome.screenLoadFailed", { name }) }),
++    el("button", { class: "btn btn-sm", type: "button", onclick: () => location.reload() }, t("chrome.reloadPage")),
++  ]);
++  document.getElementById("canvas").appendChild(notice);
++  return notice;
++}
++
+ // Two mutually-exclusive content modes: a module renders as a set of
+ // floating panels directly on #panel-layer (see render.js/panels.js — no
+ // single node comes back for those); Home (and the bare connection box
+@@ -757,6 +773,9 @@ function renderModbarNow() {
+ // full-width views appended to #docked-view. Only one of the two
+ // containers is shown at a time.
+ function renderContentNow() {
++  // A later render makes an earlier one's screen, still on its way, irrelevant:
++  // whatever arrives only ever re-renders the view chosen last (below).
++  const token = ++contentToken;
+   if (contentDispose) { contentDispose(); contentDispose = null; }
+   Panels.clear();
+   dockedViewEl.innerHTML = "";
+@@ -779,7 +798,23 @@ function renderContentNow() {
+   // inchangé" direction), never a mix.
+   const fc = isModule ? focusedClient() : null;
+   const mod = isModule && fc && fc.get(fc.topics.module(activeView));
+-  const bespoke = isModule && fc && !getDisableTemplates(fc.backendId, activeView) && mod && templates[mod.infos.template];
++  const wanted = isModule && fc && !getDisableTemplates(fc.backendId, activeView) && mod && templates.has(mod.infos.template) ? mod.infos.template : null;
++  // Nothing of a screen can be read before it has arrived - DOCKED and
++  // PANEL_LAYOUT below no more than mount() - so nothing is mounted until
++  // then. One that can't load falls to the generic renderer, with a notice
++  // that says so, until this view is opened again (selectView()).
++  const failed = wanted && failedScreens.has(wanted);
++  const bespoke = wanted && !failed && templates.loaded(wanted);
++  if (wanted && !failed && !bespoke) {
++    dockedViewEl.classList.add("hidden");
++    quicknavEl.classList.remove("hidden");
++    updateParamsToggle();
++    templates.load(wanted).catch((e) => {
++      console.error("[app] screen load", wanted, e);
++      failedScreens.add(wanted);
++    }).then(() => { if (token === contentToken) renderContentNow(); });
++    return;
++  }
+   // A bespoke template can opt out of the floating #panel-layer entirely
+   // (its own `DOCKED` export - indipanel.js is the one case so far, see
+   // its own header) in favor of #docked-view instead, same container
+@@ -832,6 +867,7 @@ function renderContentNow() {
+     // (globaldatastore.js, which has no Parameters box to put it in).
+     const result = bespoke ? bespoke.mount(fc, activeView, renderContentNow) : renderModuleView(fc, activeView);
+     if (docked) dockedViewEl.appendChild(result.node);
++    const notice = failed ? showScreenFailedNotice(wanted) : null;
+     // A cleared cache or a module opened for the very first time starts
+     // already organized instead of at each panel's own hardcoded default
+     // position - same reorganizePanels() the button itself calls.
+@@ -873,6 +909,7 @@ function renderContentNow() {
+       result.dispose(); unsubParamsWatch(); unsubLogsBadge();
+       if (unsubLogsPanel) unsubLogsPanel();
+       if (unsubLogsBody) unsubLogsBody();
++      if (notice) notice.remove();
+     };
+     updateHideAllToggle();
+     return;
+@@ -901,6 +938,8 @@ function renderContentNow() {
+ // any other non-module destination where the caller has nothing more
+ // specific to say.
+ function selectView(backendId, key) {
++  // Opening a view asks again for a screen that failed (renderContentNow()).
++  failedScreens.clear();
+   activeBackendId = backendId;
+   activeView = key;
+   saveLastView(key);
+diff --git a/front/js/i18n.js b/front/js/i18n.js
+index 6eb65e37..72b751f2 100644
+--- a/front/js/i18n.js
++++ b/front/js/i18n.js
+@@ -91,6 +91,8 @@ const STRINGS = {
+   "chrome.logs": { en: "Logs", fr: "Journaux", de: "Protokolle", it: "Log", es: "Registros" },
+   "chrome.connect": { en: "Connect", fr: "Connecter", de: "Verbinden", it: "Connetti", es: "Conectar" },
+   "chrome.resize": { en: "Resize", fr: "Redimensionner", de: "Größe ändern", it: "Ridimensiona", es: "Redimensionar" },
++  "chrome.screenLoadFailed": { en: "The {name} screen could not be loaded: this is the generic view. It is asked for again when this module is opened again; if it does not come back, reload the page once the server serves it.", fr: "L'écran {name} n'a pas pu être chargé : voici la vue générique. Il est redemandé à la prochaine ouverture de ce module ; s'il ne revient pas, rechargez la page quand le serveur le sert de nouveau.", de: "Die Ansicht {name} konnte nicht geladen werden: Dies ist die generische Ansicht. Sie wird beim nächsten Öffnen dieses Moduls erneut angefordert; kommt sie nicht zurück, laden Sie die Seite neu, sobald der Server sie wieder ausliefert.", it: "Non è stato possibile caricare la schermata {name}: questa è la vista generica. Viene richiesta di nuovo alla prossima apertura di questo modulo; se non torna, ricarica la pagina quando il server la serve di nuovo.", es: "No se pudo cargar la pantalla {name}: esta es la vista genérica. Se vuelve a pedir la próxima vez que se abra este módulo; si no vuelve, recarga la página cuando el servidor la sirva de nuevo." },
++  "chrome.reloadPage": { en: "Reload the page", fr: "Recharger la page", de: "Seite neu laden", it: "Ricarica la pagina", es: "Recargar la página" },
+   "chrome.hide": { en: "Hide", fr: "Masquer", de: "Ausblenden", it: "Nascondi", es: "Ocultar" },
+   "chrome.parametersPrefix": { en: "Parameters — ", fr: "Paramètres — ", de: "Parameter — ", it: "Parametri — ", es: "Parámetros — " },
+   "chrome.activeBackends": { en: "Active servers", fr: "Serveurs actifs", de: "Aktive Server", it: "Server attivi", es: "Servidores activos" },
+diff --git a/front/js/templates/index.js b/front/js/templates/index.js
+index b2fcb7fd..a413662f 100644
+--- a/front/js/templates/index.js
++++ b/front/js/templates/index.js
+@@ -9,33 +9,39 @@
+ // needs an exact string match for the templates it actually lists, so
+ // that unreliability only matters if a *listed* template's value drifts,
+ // which would just fall back to generic (safe failure, not a crash).
++//
++// Each screen is an import() of its own: a page asks for a screen when it
++// first shows it, never before, and app.js waits for it before reading its
++// exports (DOCKED, PANEL_LAYOUT, mount). An import that fails rejects load(),
++// is not remembered here and is simply asked again at the next load(): whether
++// the browser really fetches it again is the browser's (its module map may keep
++// the failure until the page is reloaded).
++
++const LOADERS = {
++  guider: () => import("./guider.js"),
++  focus: () => import("./focus.js"),
++  sequencer: () => import("./sequencer.js"),
++  navigator: () => import("./navigator.js"),
++  inspector: () => import("./inspector.js"),
++  polar: () => import("./polar.js"),
++  parkmanager: () => import("./parkmanager.js"),
++  monitor: () => import("./monitor.js"),
++  planner: () => import("./planner.js"),
++  allsky: () => import("./allsky.js"),
++  indipanel: () => import("./indipanel.js"),
++  stacker: () => import("./stacker.js"),
++  globaldatastore: () => import("./globaldatastore.js"),
++};
+ 
+-import * as guider from "./guider.js";
+-import * as focus from "./focus.js";
+-import * as sequencer from "./sequencer.js";
+-import * as navigator_ from "./navigator.js";
+-import * as inspector from "./inspector.js";
+-import * as polar from "./polar.js";
+-import * as parkmanager from "./parkmanager.js";
+-import * as monitor from "./monitor.js";
+-import * as planner from "./planner.js";
+-import * as allsky from "./allsky.js";
+-import * as indipanel from "./indipanel.js";
+-import * as stacker from "./stacker.js";
+-import * as globaldatastore from "./globaldatastore.js";
++const loaded = new Map();
+ 
+ export const templates = {
+-  guider,
+-  focus,
+-  sequencer,
+-  navigator: navigator_,
+-  inspector,
+-  polar,
+-  parkmanager,
+-  monitor,
+-  planner,
+-  allsky,
+-  indipanel,
+-  stacker,
+-  globaldatastore,
++  /** Whether a bespoke screen exists for this infos.template. */
++  has(name) { return Object.prototype.hasOwnProperty.call(LOADERS, name); },
++  /** The screen's module if it has already arrived, undefined otherwise. */
++  loaded(name) { return loaded.get(name); },
++  /** Asks for the screen; resolves with its module, rejects if it can't load. */
++  load(name) {
++    return LOADERS[name]().then((screen) => { loaded.set(name, screen); return screen; });
++  },
+ };
+-- 
+2.53.0
+

@@ -1,0 +1,17 @@
+# The sums the CI's Rust recipe checks each component of the toolchain against
+# (scripts/ci/recettes/rust.sh, steps `Outils — Rust` of .gitea/workflows/ci.yml): one line per
+# component of the toolchain of rust-toolchain.toml, which is also the MSRV of Cargo.toml's
+# `rust-version`, and per architecture of a runner, `rust <version> <triple> <component> <sha256>`.
+# The sum is the `xz_hash` of `[pkg.<component>.target.<triple>]` in
+# https://static.rust-lang.org/dist/channel-rust-1.99.0.toml (`clippy-preview`, `rustfmt-preview`),
+# read on 2026-11-28. A new toolchain is new lines, written in the same change as rust-toolchain.toml.
+rust 1.99.0 x86_64-unknown-linux-gnu rustc 77171ba2a0345fdf2abc4fedda55d6de078dae7a68527c28be8c77dcc9604bd5
+rust 1.99.0 x86_64-unknown-linux-gnu cargo d7674918d28093097614cd9728b6ca60db9ea3038f640f0bd1e9a4188c7568ce
+rust 1.99.0 x86_64-unknown-linux-gnu rust-std 3e58dff2d0b72196b5ea4e90536e174d400de88564a52694686b81e091169933
+rust 1.99.0 x86_64-unknown-linux-gnu clippy 982442e32ad8dd3f0bb3a30db74038da5f71fd9bf1a865cc71da8ea5d4ec71ec
+rust 1.99.0 x86_64-unknown-linux-gnu rustfmt b22c09ab9e258ec5571da170d88bd1624a4ea602e6d70d95720c5b47494cadce
+rust 1.99.0 aarch64-unknown-linux-gnu rustc 89c0f1a3a44df63c95e5d5f2ba093d0a12c5f5f57f8635f8a7a0ce50cf86600e
+rust 1.99.0 aarch64-unknown-linux-gnu cargo 113229fcc16cc1ba004923a4cc275fbf3281dafaaf8b97269f9c00189d497fd4
+rust 1.99.0 aarch64-unknown-linux-gnu rust-std 1cf7e2ef58ed1cfa6f1adea18e155cbf254c1951f39e5f5e3376879f55fd64a4
+rust 1.99.0 aarch64-unknown-linux-gnu clippy 42e49dc02d29949395c0c072585961f6c9b5408110236087828d4e2f94ca96ef
+rust 1.99.0 aarch64-unknown-linux-gnu rustfmt 4b9162fef99fd5246d2f83a2430c144e9bb9095aac6d1de0aaebde45ec01e09a

@@ -1,0 +1,382 @@
+From 2bca0b228ee14648bbe5d75c3b99880d5cc79de2 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Mon, 16 Nov 2026 23:44:33 +0100
+Subject: [PATCH] controller, worker: kill a frozen worker, its end a fall
+
+Problem: a module's worker whose event loop is held - a handler that never
+returns, a deadlock, a stopped process - is neither seen nor restarted. Only
+the end of its process counts as a fall (crashed()), so a frozen worker stays
+a process that answers nothing: no DU within 1 s, its orders waiting, its
+devices left as they were. Only the delay a master gives a slave sees it, and
+only for the sequencer and the planner; a night is lost on a module alive
+but blocked, although the controller knows how to restart a module that
+falls (L6.7).
+
+Root cause: nothing in the envelope says that a worker's loop still turns.
+The proxy reads what the worker says, never its silence.
+
+Fix: a heartbeat. A registered worker sends Beat ({"cmd": "beat"}) every
+BEAT_PERIOD_MS, from its event loop, the one its module's handlers run in,
+so that a handler holding that loop holds the beat too. The period and the
+deadline are defined once, in src/moduleenvelope.h: ostserver gives the
+period to the worker on its command line (--module-worker-beat, which
+ost-worker requires; the worker holds no value of its own) and logs both at
+its start ("Worker heartbeat"). The proxy watches from the worker's
+registration until its rest, its refusal or its end asked for: every period,
+what the worker wrote and ostserver has not read yet is read first (a loop
+of ostserver's own held is no freeze), then a worker silent for
+BEAT_DEADLINE_MS is logged at the critical level ("Module X frozen: no
+heartbeat from its worker for N s - killed, its end taken as a fall") and
+killed. Its end is a fall like any other: the other modules told (dm), a
+master using it ending in error (L6.5), the module restarted with L6.7's
+backoff and cap; a kill under a client's DU is a fall under a DU, which the
+DU survives (L17.1). A module at rest has no process and nothing is
+watched. The envelope's version goes to 4, a new message: a worker of
+another version is refused before it is watched.
+
+The values: 5 s and 30 s. 30 s is well above what a handler holds a
+worker's loop for on the bench's runner (a pose costs the inspector's
+worker under 0.1 s of CPU, M7), and well below the shortest delay a master
+gives its slave by default (the sequencer's star detection, 120 s): a frozen
+slave is restarted before its master gives up. Whether 30 s suits a Pi Zero
+2 W is measured on a real machine, not in CI.
+
+Verification: OST's bench, part heartbeat (heartbeat.*): a worker stopped
+(SIGSTOP) past the deadline is killed, its critical line logged, restarted by
+L6.7 ([1, 1], [2, 2], then set aside at its sixth fall in a row, frozen and
+killed in turn), the sequence that used it ending in error (SlaveLost) before
+its own delay; a worker stopped for half the deadline, then sent on, is not
+killed and takes its orders; a module at rest longer than the deadline is
+never counted frozen and wakes. Without this patch: no worker killed, no
+critical line, no restart, the sequence still waiting. It moves
+envelope.version: the version ostserver names when it refuses a worker, 4.
+
+Rebased on 2579a243 without change.
+
+Lot: L6
+Depends on: L5.3 05-core-module-boundary/03-one-versioned-envelope.patch (the envelope and its version)
+Depends on: L6.7 06-restart-without-repair/07-restart-fallen-worker.patch (a worker's end, a fall restarted)
+Depends on: L16.1 16-thin-worker-host/01-worker-host.patch (ost-worker, the host whose arguments it parses)
+Depends on: L17.8 17-workers-on-demand/08-rest-answer-read-at-the-end.patch (the rest's states, and what the socket still holds read)
+Depends on: L17.1 17-workers-on-demand/01-dump-survives-a-worker-falling.patch (a fall under a client's DU survived)
+Depends on: L5.4 05-core-module-boundary/04-probe-in-a-worker.patch (the host's arguments as the probe leaves them)
+Depends on: L5.7 05-core-module-boundary/07-keep-messages-before-connection.patch (the worker's connection, what it sends then)
+---
+ src/moduleenvelope.cpp     |  9 +++++++++
+ src/moduleenvelope.h       | 25 +++++++++++++++++++++---
+ src/moduleprocessproxy.cpp | 40 +++++++++++++++++++++++++++++++++++++-
+ src/moduleprocessproxy.h   |  6 ++++++
+ src/moduleworker.cpp       |  8 ++++++++
+ src/moduleworker.h         |  4 ++++
+ src/ost.cpp                |  3 +++
+ src/ostworker.cpp          | 10 ++++++++++
+ 8 files changed, 101 insertions(+), 4 deletions(-)
+
+diff --git a/src/moduleenvelope.cpp b/src/moduleenvelope.cpp
+index 7614925a..eba84298 100644
+--- a/src/moduleenvelope.cpp
++++ b/src/moduleenvelope.cpp
+@@ -21,6 +21,7 @@ const QString CMD_TERMINATE = QStringLiteral("terminate");
+ const QString CMD_REST = QStringLiteral("rest");
+ const QString CMD_REST_ANSWER = QStringLiteral("restAnswer");
+ const QString CMD_READY = QStringLiteral("ready");
++const QString CMD_BEAT = QStringLiteral("beat");
+ const QString CMD_OTHER_MODULE_EVENT = QStringLiteral("otherModuleEvent");
+ const QString CMD_INTER_MODULE_REQUEST = QStringLiteral("interModuleRequest");
+ const QString CMD_LOG = QStringLiteral("log");
+@@ -48,6 +49,7 @@ Kind kindOf(const QJsonObject &message)
+         if (cmd == CMD_GRID_QUERY) return Kind::GridQuery;
+         if (cmd == CMD_REST_ANSWER) return Kind::RestAnswer;
+         if (cmd == CMD_READY) return Kind::Ready;
++        if (cmd == CMD_BEAT) return Kind::Beat;
+         if (cmd == CMD_DESCRIPTION) return Kind::Description;
+         return Kind::Unknown;
+     }
+@@ -158,6 +160,13 @@ QJsonObject Ready::toJson() const
+     return o;
+ }
+ 
++QJsonObject Beat::toJson() const
++{
++    QJsonObject o;
++    o[CMD] = CMD_BEAT;
++    return o;
++}
++
+ QJsonObject Register::toJson() const
+ {
+     QJsonObject o;
+diff --git a/src/moduleenvelope.h b/src/moduleenvelope.h
+index e829c055..7eb986ab 100644
+--- a/src/moduleenvelope.h
++++ b/src/moduleenvelope.h
+@@ -34,8 +34,20 @@ namespace Envelope
+ // (ModuleProcessProxy): it is not registered, and nothing restarts it.
+ // Raised when a message, a field or its meaning changes: 2, the id of a
+ // RequestDump, which its DumpAnswer gives back; 3, the Description of a
+-// probe.
+-static const int VERSION = 3;
++// probe; 4, the Beat of a worker.
++static const int VERSION = 4;
++
++// The heartbeat, defined here only. A registered worker sends Beat every
++// BEAT_PERIOD_MS, from its event loop, the one its module's handlers run in:
++// ostserver gives it that period on its command line (--module-worker-beat),
++// the worker holds no value of its own. A registered worker from which no Beat
++// has come for BEAT_DEADLINE_MS is frozen: ostserver kills it, and its end is a
++// fall (ModuleProcessProxy). ostserver logs both at its start. The deadline is
++// well above what a module's handler holds its loop for, and well below the
++// shortest delay a master gives its slave by default (the sequencer's star
++// detection, 120 s): a frozen slave is restarted before its master gives up.
++static const int BEAT_PERIOD_MS = 5000;
++static const int BEAT_DEADLINE_MS = 30000;
+ 
+ // What a message is, from its own fields.
+ enum class Kind
+@@ -44,7 +56,7 @@ enum class Kind
+     // ostserver to the worker
+     Terminate, Rest, OtherModuleEvent, RequestDump, GridAnswer, Order,
+     // the worker to ostserver
+-    Register, ModuleEvent, Log, InterModuleRequest, DumpAnswer, GridQuery, RestAnswer, Ready,
++    Register, ModuleEvent, Log, InterModuleRequest, DumpAnswer, GridQuery, RestAnswer, Ready, Beat,
+     // a probe to ostserver
+     Description
+ };
+@@ -105,6 +117,13 @@ struct Ready
+     QJsonObject toJson() const;
+ };
+ 
++// The worker to ostserver, every BEAT_PERIOD_MS once registered: its event
++// loop turns (above, the heartbeat).
++struct Beat
++{
++    QJsonObject toJson() const;
++};
++
+ // The worker to ostserver, first, once connected: who it is, and what it
+ // speaks.
+ struct Register
+diff --git a/src/moduleprocessproxy.cpp b/src/moduleprocessproxy.cpp
+index 6723a451..67caed8c 100644
+--- a/src/moduleprocessproxy.cpp
++++ b/src/moduleprocessproxy.cpp
+@@ -66,6 +66,8 @@ ModuleProcessProxy::ModuleProcessProxy(const QString &executablePath, const QStr
+         flushPendingOrders();
+         armRest();
+     });
++    _beatWatch = new QTimer(this);
++    connect(_beatWatch, &QTimer::timeout, this, &ModuleProcessProxy::checkBeat);
+     _wakeGuard = new QTimer(this);
+     _wakeGuard->setSingleShot(true);
+     connect(_wakeGuard, &QTimer::timeout, this, [this]()
+@@ -125,7 +127,8 @@ void ModuleProcessProxy::startWorker(bool resume)
+          << ("--module-worker-socket=" + _socketName)
+          << ("--webroot=" + _webroot)
+          << ("--dbpath=" + _dbPath)
+-         << ("--minfree=" + QString::number(_minFreePercent));
++         << ("--minfree=" + QString::number(_minFreePercent))
++         << ("--module-worker-beat=" + QString::number(OST::Envelope::BEAT_PERIOD_MS));
+     if (resume)
+     {
+         args << "--module-worker-resume";
+@@ -168,6 +171,7 @@ void ModuleProcessProxy::enterResting()
+     _rest = RestState::Resting;
+     _restAccepted = false;
+     _registered = false;
++    _beatWatch->stop();
+     if (_socket)
+     {
+         _socket->abort();
+@@ -300,6 +304,31 @@ void ModuleProcessProxy::readWhatRemains()
+     while (_socket->waitForReadyRead(0));
+ }
+ 
++// The heartbeat's watch, every BEAT_PERIOD_MS from the worker's registration
++// until its rest, its refusal or its end asked for: a worker from which no Beat
++// has come for BEAT_DEADLINE_MS is frozen - its event loop, the one its module's
++// handlers run in, is held. It is killed, and its end is a fall like any other
++// (crashed(), onProcessFinished()): the controller restarts it, with the same
++// backoff and cap. A worker that accepted to rest is ending, and not watched.
++void ModuleProcessProxy::checkBeat()
++{
++    if (!_registered || _refused || _terminateRequested || _frozen || !isRunning()) return;
++    if (_rest == RestState::Stopping && _restAccepted) return;
++    // What the worker wrote and ostserver has not read yet is read first: it is
++    // ostserver's own loop that was held, then, not the worker's.
++    const QPointer<ModuleProcessProxy> alive(this);
++    readWhatRemains();
++    if (!alive || _frozen || !_registered || !isRunning()) return;
++    if (_rest == RestState::Stopping && _restAccepted) return;
++    const qint64 silentMs = _sinceBeat.elapsed();
++    if (silentMs < OST::Envelope::BEAT_DEADLINE_MS) return;
++    _frozen = true;
++    _beatWatch->stop();
++    emit logMessage(OST::LogLevel::Critical, "Module %1 frozen: no heartbeat from its worker for %2 s - killed, its end taken as a fall",
++                    {_name, silentMs / 1000}, _name);
++    _process->kill();
++}
++
+ void ModuleProcessProxy::handleMessage(const QJsonObject &obj)
+ {
+     // A worker refused for its version is ending: nothing it says is read.
+@@ -354,6 +383,10 @@ void ModuleProcessProxy::handleMessage(const QJsonObject &obj)
+             }
+             return;
+ 
++        case OST::Envelope::Kind::Beat:
++            _sinceBeat.start();
++            return;
++
+         case OST::Envelope::Kind::Register:
+         {
+             const OST::Envelope::Register reg = OST::Envelope::Register::fromJson(obj);
+@@ -371,6 +404,9 @@ void ModuleProcessProxy::handleMessage(const QJsonObject &obj)
+             _listensToOtherModules = reg.listens;
+             _reportsItsState = reg.reports;
+             _registered = true;
++            // Its heartbeat watched from now on: no Beat is due before.
++            _sinceBeat.start();
++            _beatWatch->start(OST::Envelope::BEAT_PERIOD_MS);
+             if (_rest == RestState::Waking && _wakeRegisteredMs < 0) _wakeRegisteredMs = _sinceWake.elapsed();
+             emit registered();
+             armRest();
+@@ -454,6 +490,7 @@ void ModuleProcessProxy::refuse(int version)
+     _restTimer->stop();
+     _restAnswerGuard->stop();
+     _wakeGuard->stop();
++    _beatWatch->stop();
+     _rest = RestState::Awake;
+     emit logMessage(OST::LogLevel::Error,
+                     "Module %1 refused: its worker speaks the envelope version %2, ostserver speaks version %3 - not registered, not restarted",
+@@ -545,6 +582,7 @@ void ModuleProcessProxy::sendOtherModuleEvent(OST::EvType evt, const QString &mo
+ void ModuleProcessProxy::requestTerminate()
+ {
+     _terminateRequested = true;
++    _beatWatch->stop();
+     // At rest there is no process to end, and no finished() to wait for.
+     if (!isRunning())
+     {
+diff --git a/src/moduleprocessproxy.h b/src/moduleprocessproxy.h
+index 08fc60cc..3496f443 100644
+--- a/src/moduleprocessproxy.h
++++ b/src/moduleprocessproxy.h
+@@ -173,6 +173,7 @@ class ModuleProcessProxy : public QObject
+     private:
+         void handleMessage(const QJsonObject &message);
+         void readWhatRemains();
++        void checkBeat();
+         void refuse(int version);
+         enum class RestState { Awake, Stopping, Resting, Waking };
+         void startWorker(bool resume);
+@@ -206,6 +207,11 @@ class ModuleProcessProxy : public QObject
+         QTimer *_restTimer = nullptr;
+         QTimer *_restAnswerGuard = nullptr;
+         QTimer *_wakeGuard = nullptr;
++        // The heartbeat's watch, from its registration: since its last Beat, and
++        // whether this proxy killed it as frozen (checkBeat()).
++        QTimer *_beatWatch = nullptr;
++        QElapsedTimer _sinceBeat;
++        bool _frozen = false;
+         QList<PendingOrder> _pending;
+         QElapsedTimer _sinceWake;
+         qint64 _wakeRegisteredMs = -1;
+diff --git a/src/moduleworker.cpp b/src/moduleworker.cpp
+index 1094a85b..bf68c0fb 100644
+--- a/src/moduleworker.cpp
++++ b/src/moduleworker.cpp
+@@ -161,6 +161,14 @@ void ModuleWorker::onConnected()
+     _unsent.clear();
+     for (const QJsonObject &obj : unsent) sendEnvelope(obj);
+     sendFullDump();
++    // The heartbeat, from this event loop, the one the module's handlers run
++    // in: a handler that holds it holds the beat too, and ostserver sees it.
++    QTimer *beat = new QTimer(this);
++    connect(beat, &QTimer::timeout, this, [this]()
++    {
++        sendEnvelope(OST::Envelope::Beat().toJson());
++    });
++    beat->start(_beatPeriodMs);
+ }
+ 
+ void ModuleWorker::onDisconnected()
+diff --git a/src/moduleworker.h b/src/moduleworker.h
+index fc9d65e7..07a7f444 100644
+--- a/src/moduleworker.h
++++ b/src/moduleworker.h
+@@ -109,6 +109,9 @@ class ModuleWorker : public QObject
+         void setResuming(bool resuming) { _resuming = resuming; }
+         // The file of the values it had when it went to rest, read then removed.
+         void setRestorePath(const QString &path) { _restorePath = path; }
++        // The period of its heartbeat, as ostserver gives it (--module-worker-beat,
++        // OST::Envelope::BEAT_PERIOD_MS): once registered, a Beat every periodMs.
++        void setBeatPeriod(int periodMs) { _beatPeriodMs = periodMs; }
+ 
+         // Issue #234 - called only by RemoteGlobalDatastore's own
+         // overrides. Sends the question to Controller over this
+@@ -166,6 +169,7 @@ class ModuleWorker : public QObject
+         QList<QJsonObject> _unsent;
+         bool _resuming = false;
+         QString _restorePath;
++        int _beatPeriodMs = 0;
+         // Since the last order received or the last change of its state: how
+         // long the module has done nothing ({"cmd":"rest"}).
+         QElapsedTimer _sinceActivity;
+diff --git a/src/ost.cpp b/src/ost.cpp
+index d73b61e5..1afe68ac 100644
+--- a/src/ost.cpp
++++ b/src/ost.cpp
+@@ -1,6 +1,7 @@
+ #include <QGuiApplication>
+ #include <QFile>
+ #include "controller.h"
++#include "moduleenvelope.h"
+ #include "version.cc"
+ #include "model/element/common.h"
+ 
+@@ -199,6 +200,8 @@ int main(int argc, char *argv[])
+     mLogger.info(QString("Banner                =%1").arg(banner));
+     mLogger.info(QString("System watch interval =%1s").arg(systemWatchInterval));
+     mLogger.info(QString("Min free disk space   =%1%").arg(minFreePercent));
++    mLogger.info(QString("Worker heartbeat      =every %1 ms, a worker silent for %2 ms killed")
++                 .arg(OST::Envelope::BEAT_PERIOD_MS).arg(OST::Envelope::BEAT_DEADLINE_MS));
+     if (setAdminPassword != "") mLogger.info("Set ADMIN password    = [hidden]");
+ 
+     mLogger.setLogLevel(static_cast<OST::LogLevel>(loglevel));
+diff --git a/src/ostworker.cpp b/src/ostworker.cpp
+index 6a8fd8c3..74b1de9d 100644
+--- a/src/ostworker.cpp
++++ b/src/ostworker.cpp
+@@ -44,6 +44,7 @@ static int hostModule(int &argc, char *argv[], const QCommandLineParser &args)
+     );
+     worker.setResuming(args.isSet("module-worker-resume"));
+     worker.setRestorePath(args.value("module-worker-restore"));
++    worker.setBeatPeriod(args.value("module-worker-beat").toInt());
+     if (!worker.start()) return 1;
+     return Application::exec();
+ }
+@@ -149,6 +150,7 @@ int main(int argc, char *argv[])
+         {"module-worker-resume", "The worker comes back from a rest"},
+         {"module-worker-restore", "File of the values to restore", "module-worker-restore"},
+         {"module-worker-probe", "Module library whose description to send, then exit", "module-worker-probe"},
++        {"module-worker-beat", "The period of the worker's heartbeat, in ms, as ostserver gives it", "module-worker-beat"},
+     });
+     if (!argParser.parse(cliArgs))
+     {
+@@ -173,6 +175,14 @@ int main(int argc, char *argv[])
+         return probeLibrary<QGuiApplication>(argc, argv, argParser);
+     }
+ 
++    // The heartbeat's period is ostserver's (OST::Envelope::BEAT_PERIOD_MS): a
++    // worker started without it would not beat, and ostserver would kill it.
++    if (argParser.value("module-worker-beat").toInt() <= 0)
++    {
++        fputs("ost-worker: started by ostserver for a module without --module-worker-beat, the period of its heartbeat\n",
++              stderr);
++        return 1;
++    }
+     if (needsNoGuiApplication(argParser.value("module-worker-lib")))
+         return hostModule<QCoreApplication>(argc, argv, argParser);
+     return hostModule<QGuiApplication>(argc, argv, argParser);
+-- 
+2.53.0
+

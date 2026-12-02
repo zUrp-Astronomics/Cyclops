@@ -1,0 +1,66 @@
+From 6aa48a2bf1125e4ce5b9561d38a192d6f4c2b6e7 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Tue, 3 Nov 2026 11:36:35 +0100
+Subject: [PATCH] cmake: link the inspector to the OpenCV components it calls
+
+Problem: as the Debian package links OST (--no-as-needed, debian/rules),
+the inspector's worker loads every OpenCV module and its closure - Qt 5,
+VTK, GDAL, HDF5, ffmpeg, Tesseract -, though the inspector calls OpenCV's
+core and imgproc only: its worker maps 418 libraries, 607.7 MB on disk,
+76.1 MB of PSS of which 25.7 MB anonymous (M6 inspector, trial run
+4109).
+
+Root cause: ostinspector links ${OpenCV_LIBS}, which find_package(OpenCV)
+without components sets to every OpenCV module.
+
+Fix: ostinspector links the components its code calls (inspector.cpp,
+inspector.h): core (cv::Mat, cv::solve(), convertTo()) and imgproc
+(adaptiveThreshold(), morphologyEx(), getStructuringElement(),
+findContours(), contourArea(), boundingRect(), threshold(),
+drawContours()); and geometry where OpenCV has it (5.x), where
+contourArea() and boundingRect() moved, as inspector.cpp's own version
+guard says. find_package(OpenCV) and the stacker's ${OpenCV_LIBS} are
+left as they are.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository). The
+inspector still links what it calls (-Wl,-z,defs and ldd -r, in both
+link modes, trial run 4109). As the package links, the inspector's
+worker maps 99 libraries (198.5 MB on disk) instead of 418: OpenCV's
+core and imgproc, and what they load; 19.5 MB of PSS instead of 76.1,
+6.1 MB anonymous instead of 25.7. No process maps a library it did not,
+and the stacker's worker maps the same 418 (M6 inspector, stacker, core
+and all, trial run 4109). As the bench builds (--as-needed), nothing
+moves: the linker already dropped what the inspector does not call.
+The expectation links.linked fails without this patch, and only it: the
+inspector's link line then names libopencv_video and libopencv_highgui
+(trial run 4116, built as the bench's job builds). Proved on the base,
+stacked with the series, and alone on its dependency.
+
+Rebased on 2579a243 without change.
+
+Lot: L11
+Depends on: L13.7 13-extract-without-solving/07-no-qt-widgets.patch (the inspector's link line)
+---
+ CMakeLists.txt | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 8d277bb2..7d8abd75 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -567,7 +567,11 @@ target_link_libraries(ostinspector PRIVATE
+     Qt${QT_VERSION_MAJOR}::Core
+     Qt${QT_VERSION_MAJOR}::Concurrent
+     Threads::Threads
+-    ${OpenCV_LIBS}
++    # The OpenCV components the inspector calls, not every one: on OpenCV 5,
++    # contourArea() and boundingRect() are in geometry (inspector.cpp).
++    opencv_core
++    opencv_imgproc
++    $<TARGET_NAME_IF_EXISTS:opencv_geometry>
+     z
+ )
+ target_compile_definitions(ostinspector PRIVATE INSPECTOR_MODULE)
+-- 
+2.53.0
+

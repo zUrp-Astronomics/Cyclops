@@ -1,0 +1,118 @@
+From e5c7dcb33822a553241001bb05f7f46fa2d1f71e Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Wed, 4 Nov 2026 18:21:19 +0100
+Subject: [PATCH] libs: a profile setting that turns a module's preview off
+
+Problem: a module decodes every frame of its camera with its preview -
+histogram, stretched QImage, JPEG - and nothing lets a configuration
+without a screen say it needs none.
+
+Root cause: IndiModule::loadImageFromBlob() always decodes the frame the
+full way, and imgparms, the settings of the preview, has no element that
+says whether there is one.
+
+Fix: IndiModule::giveMeAPreviewSwitch() gives a module the element
+imgparms.preview, a boolean on by default, saved and loaded with the
+profile like the other elements of imgparms. loadImageFromBlob() reads it
+at each frame and decodes the frame without its preview when it is off
+(fileio::setPreview()): switched while the module runs, it holds from the
+next frame on. onStretchModeChanged() redraws nothing of a frame decoded
+without its QImage. Only the modules that call giveMeAPreviewSwitch() get
+the element - those that write no JPEG of a frame without its preview -;
+every other keeps its preview whatever its profile says.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository), its part
+preview: the inspector's, focus's and the navigator's imgparms.preview
+switched off then on while they run, each holding from the next pose,
+and the inspector's saved in its profile, the configuration saved and
+OST started again on it, the switch read back off (trial run 4212).
+Without it and the modules' patches, which call it, the part fails: no
+module has the element, every pose writes its JPEGs (trial run 4206).
+Every other part as before, the preview on by default. Proved on the
+base, stacked with the series, and alone on its dependencies.
+
+Rebased on 2579a243: onStretchModeChanged() reads the frame
+through currentImage()'s snapshot (03256253), the same check.
+
+Lot: L12
+Depends on: L12.1 12-preview-on-demand/01-decode-without-preview.patch (the decoding without preview)
+---
+ libs/indimodule.cpp | 33 ++++++++++++++++++++++++++++++++-
+ libs/indimodule.h   |  3 +++
+ 2 files changed, 35 insertions(+), 1 deletion(-)
+
+diff --git a/libs/indimodule.cpp b/libs/indimodule.cpp
+index f04a0f50..96e6bafb 100644
+--- a/libs/indimodule.cpp
++++ b/libs/indimodule.cpp
+@@ -1821,7 +1821,9 @@ QSharedPointer<fileio> IndiModule::currentImage()
+ void IndiModule::onStretchModeChanged()
+ {
+     QSharedPointer<fileio> img = currentImage();
+-    if (!img)
++    // A frame decoded without its preview ("imgparms.preview" off) has no
++    // QImage to redraw, and its module publishes none.
++    if (!img || !img->hasPreview())
+         return;
+     img->setStretchMode(stretchModeFromInt(getInt("imgparms", "stretch")));
+     img->generateQImage();
+@@ -1842,6 +1844,11 @@ bool IndiModule::loadImageFromBlob(INDI::PropertyBlob pblob, int histoSize, cons
+     QMutexLocker locker(&mImageMutex);
+     _image = QSharedPointer<fileio>::create();
+     _image->setStretchMode(stretchModeFromInt(getInt("imgparms", "stretch")));
++    // "imgparms.preview", read at each frame (giveMeAPreviewSwitch()): off,
++    // the frame is decoded without its histogram nor its QImage. A module
++    // that has not given itself the switch keeps its preview.
++    OST::PropertyMulti *parms = getStore().contains("imgparms") ? getProperty("imgparms") : nullptr;
++    _image->setPreview(!parms || !parms->getElts()->contains("preview") || getBool("imgparms", "preview"));
+     bool ok = _image->loadBlob(pblob, histoSize);
+     // A malformed/truncated BLOB fails loadBlob() before CalcStats() ever
+     // runs - afterLoad() used to fire anyway, treating a half-loaded
+@@ -2327,6 +2334,30 @@ bool IndiModule::giveMeAnImage()
+ 
+     return true;
+ }
++bool IndiModule::giveMeAPreviewSwitch()
++{
++    // "imgparms.preview": whether the module prepares the preview of the
++    // frames it decodes - their histogram and stretched QImage
++    // (fileio::setPreview()), and the JPEGs it writes of them. Off, a frame
++    // is decoded all the same and the module publishes what it computes of
++    // it, without an image: a finder or a focus with no screen open spends
++    // nothing on a preview nobody sees. On by default, as every module was
++    // before it; a profile setting as the others of imgparms, read at each
++    // frame, so that switched while the module runs it holds from the next
++    // frame on. Given only by the modules that write no JPEG of a frame
++    // decoded without its preview: any other would publish a blank one.
++    giveMeAnImage();
++    OST::PropertyMulti * pmParms = getProperty("imgparms");
++    if (!pmParms->getElts()->contains("preview"))
++    {
++        OST::ElementBool* b = new  OST::ElementBool("preview", "Preview", "05", "");
++        b->setValue(true, false);
++        b->setDirectEdit(true);
++        b->setAutoUpdate(true);
++        pmParms->addElt(b);
++    }
++    return true;
++}
+ bool IndiModule::defineMeAsImager()
+ {
+     giveMeAParms();
+diff --git a/libs/indimodule.h b/libs/indimodule.h
+index e9c682e0..a1e86859 100644
+--- a/libs/indimodule.h
++++ b/libs/indimodule.h
+@@ -294,6 +294,9 @@ class IndiModule : public Basemodule, public INDI::BaseClient
+         bool giveMeADevice(QString name, QString label, INDI::BaseDevice::DRIVER_INTERFACE interface);
+         bool giveMeAnOptic();
+         bool giveMeAnImage();
++        // "imgparms.preview", for a module that decodes its frames without
++        // their preview when it is off (see the .cpp).
++        bool giveMeAPreviewSwitch();
+         bool giveMeAnEquipment();
+         bool giveMeALocation();
+         bool giveMeAnActions();
+-- 
+2.53.0
+

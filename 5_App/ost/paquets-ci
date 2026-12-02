@@ -1,0 +1,42 @@
+# The system packages of the job `ost-bench` (5_App/ost/bench.sh, « system packages », in every mode
+# but `source`), Ubuntu 26.04's names. The job's image, OST's own CI image, has nearly all of them:
+# in CI the apt recipe (scripts/ci/recettes/apt.sh, the step `Outils — apt` of
+# .gitea/workflows/ci.yml) poses what it lacks, resolved once per content of this file and identity
+# of the image, then read again from the cache; outside CI (a bare ubuntu:26.04) bench.sh installs
+# what is not there by apt-get, from the same lines.
+#
+# OST's build dependencies (its debian/control and CI/Dockerfile.build).
+paquet build-essential
+paquet cmake
+paquet ninja-build
+paquet pkg-config
+paquet file
+paquet qt6-base-dev
+paquet qt6-scxml-dev
+paquet qt6-websockets-dev
+paquet qt6-tools-dev-tools
+paquet qt6-l10n-tools
+paquet libgl-dev
+paquet libnova-dev
+paquet libgsl-dev
+paquet wcslib-dev
+paquet libcfitsio-dev
+paquet libavahi-client-dev
+paquet libavahi-common-dev
+paquet zlib1g-dev
+paquet libeigen3-dev
+paquet libraw-dev
+paquet libsecret-1-dev
+paquet libopencv-dev
+paquet extra-cmake-modules
+# What it needs at run time: Qt's SQLite driver and offscreen platform; pgrep, mkfifo, which it calls.
+paquet libqt6sql6-sqlite
+paquet qt6-qpa-plugins
+paquet procps
+paquet coreutils
+# strace for the measure M3, played on demand (ost_bench.py); libfaketime, for the part `park`,
+# which runs OST's processes on a faster clock (parkmanager steps once a minute).
+paquet strace
+paquet libfaketime
+# libfaketime lives in the set, not under /usr: ost_bench.py preloads it by this path.
+env OST_BENCH_LIBFAKETIME usr/lib/{multiarch}/faketime/libfaketime.so.1

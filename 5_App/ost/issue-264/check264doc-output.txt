@@ -1,0 +1,42 @@
+# patch 0001-Rewrite-the-dummy-module-as-a-working-feature-catalo.patch: sha256=3f18870ffd76bc0ebb94e6920f49aa0de1e5f3fdf06252174fa7549775f64d05
+# patch 0002-Document-how-to-build-a-module-with-dummy-as-the-reference.patch: sha256=d725b3a611a3260ad9f7839687de117eb58dab99767077797933053d67eccbe9
+[doc] ok application: 0001 then 0002 apply by git am on 05aa1ef0
+[doc] ok patch-paths: the 0002 only touches documentation/content/dev/dev-module/ (45 files): none other
+[doc] ok changelog: the 0002 has a Changelog: trailer
+[doc] ok notice: the notice is gone from the _index pages: yes
+[doc] ok languages: each of the 9 pages exists in fr, en, de, es, it: missing none
+[doc] ok front-matter: front matter title/weight/description, same weight across languages: yes
+[doc] ok structure: each page has the same headings at the same levels and the same code blocks at the same rank in every language: yes
+[doc] ok code-identical: the code blocks are identical in every language: yes
+[doc] ok translated: no version is a copy of the English one: yes
+[doc] ok extracts: each titled code block (190 across languages) is found as is, modulo the lines' indentation, in the file it names: all
+[doc] ok properties: every property or element cited in the pages exists in the patched tree (300 citations): all
+[doc] ok functions: every function cited in the pages exists in the patched tree (340 citations): all
+[doc] ok paths: every path cited in the pages exists in the patched tree (80 citations): all
+[doc] ok words: every other name cited in the pages exists in the patched tree (2350 citations): all
+[doc] ok concepts: each of the 23 concepts of CONCEPTS.md has its section with its keys and functions cited, in every language: all
+[doc] ok vocabulary: no vocabulary of our project, no file of issue-264, no workers: none
+[doc] ok mentions: the new-module and pitfalls pages name what they must: all
+[selftest] ok patch-paths: fails on its broken copy
+[selftest] ok changelog: fails on its broken copy
+[selftest] ok notice: fails on its broken copy
+[selftest] ok languages: fails on its broken copy
+[selftest] ok front-matter: fails on its broken copy
+[selftest] ok structure: fails on its broken copy
+[selftest] ok code-identical: fails on its broken copy
+[selftest] ok translated: fails on its broken copy
+[selftest] ok extracts: fails on its broken copy
+[selftest] ok properties: fails on its broken copy
+[selftest] ok functions#1: fails on its broken copy
+[selftest] ok functions#2: fails on its broken copy
+[selftest] ok paths: fails on its broken copy
+[selftest] ok words#1: fails on its broken copy
+[selftest] ok words#2: fails on its broken copy
+[selftest] ok concepts: fails on its broken copy
+[selftest] ok vocabulary#1: fails on its broken copy
+[selftest] ok vocabulary#2: fails on its broken copy
+[selftest] ok mentions: fails on its broken copy
+[selftest] ok application: git am refuses a broken copy of the 0002
+[doc] ok hugo-output: check264doc-hugo.txt names the 0002's fingerprint, a runner run, and 9 pages of dev-module per language
+[selftest] ok hugo-output: fails on another patch's fingerprint
+[doc] every check passed

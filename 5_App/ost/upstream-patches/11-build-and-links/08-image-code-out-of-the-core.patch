@@ -1,0 +1,622 @@
+From 8fc438733c495f5588cfb48bf1b789d64700c77e Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Wed, 18 Nov 2026 10:56:04 +0100
+Subject: [PATCH] cmake: move fileio and the tools it calls out of the core
+ libraries
+
+Problem: every process of OST loads the decoding of a frame and its
+preview, though most never take an image. libostbasemodule compiles
+stretch, the debayer and dms, which none of its own code calls, and
+libostindimodule compiles fileio, which every IndiModule carries: ostserver
+(its GlobalDatastore) and the workers of the monitor, meteo and the planner
+map all of it, and on a Raspberry Pi Zero 2 W each of them pays for it.
+
+Root cause: IndiModule's image members (loadImageFromBlob(),
+loadImageFromFits(), onStretchModeChanged()) call fileio directly, so the
+library that holds IndiModule must define fileio, and fileio the tools it
+calls; and the three tools were left in the base library when fileio moved
+out of it.
+
+Fix: fileio, stretch, the debayer, dms and nan.h move to libosttools, a
+shared library of their own, installed beside the core's two, their headers
+at the same paths. The core neither defines nor links them:
+- IndiModule's image members keep their declarations and what they do, and
+  call fileio through a table of libosttools (OST::Tools::ImageCode,
+  libs/toolslibrary.h), which the core loads, globally, at the first call
+  of one of them;
+- a module library whose own code calls fileio's methods on _image names
+  their symbols, and OST links it with -z now (CMakeCommon.cmake): its
+  host, refused it, loads libosttools, then the library again
+  (OST::Tools::loadModule(), for a module's worker and for a probe);
+- the modules that build a fileio of their own, the INDI panel, dummy and
+  the stacker, link libosttools;
+- Controller::checkModules() does not take libosttools for a module, as it
+  does not the core's libraries.
+A module that calls only the API, fileio's methods on _image included,
+links nothing more and builds as it did. Without libosttools beside the
+core, a module's first image ends its worker, the log naming the library.
+
+Verification: the bench's part tools reads, with nm, the tools each of
+OST's libraries that is no module defines: libostbasemodule and
+libostindimodule none, libosttools every one; then the libraries ostserver
+and the workers of meteo, the monitor and the planner map, read from
+ostserver's launch to the end of the wait, and those of ostserver with no
+module installed: none defines a tool. The parts links and nominal read
+libosttools among the watched libraries: mapped by the workers whose
+module takes images or calls a tool, by no other, linked by the stacker
+alone among the modules the job builds. Without this patch, the part tools
+fails on defined, processes and bare; every other part stays as it was.
+
+Rebased on 2579a243: the base makes _image a QSharedPointer<fileio>
+(03256253), created by QSharedPointer<fileio>::create(), and reads the
+frame's pixels in findStars() and solveField() (getImageBuffer(), out of
+line). The image members create it by the table's create(), its destroy()
+the pointer's deleter, so that the core names no constructor nor
+destructor of fileio; onStretchModeChanged() reads currentImage()'s
+snapshot; findStars() and solveField() read the pixels through a new
+entry of the table, imageBuffer(). solverhostprotocol.h stays among
+ostindimodule's public headers. The module the base added, dofassistant
+(71099784), calls fileio's methods on its images: its host loads
+libosttools before it, as for every such module, and it links nothing
+more.
+
+Lot: L11
+Depends on: L12.2 12-preview-on-demand/02-preview-profile-setting.patch (loadImageFromBlob()'s preview switch)
+Depends on: L16.1 16-thin-worker-host/01-worker-host.patch (the host that loads a module's library)
+Depends on: L5.4 05-core-module-boundary/04-probe-in-a-worker.patch (the probe that loads it too)
+Depends on: L13.8 13-extract-without-solving/08-core-without-stellarsolver.patch (the link lists and ostindimodule's sources, as the lot L13 leaves them)
+---
+ CMakeLists.txt        | 59 +++++++++++++++++++++--------
+ libs/imagecode.cpp    | 63 +++++++++++++++++++++++++++++++
+ libs/indimodule.cpp   | 42 +++++++++++++--------
+ libs/toolslibrary.cpp | 87 +++++++++++++++++++++++++++++++++++++++++++
+ libs/toolslibrary.h   | 77 ++++++++++++++++++++++++++++++++++++++
+ src/controller.cpp    |  4 +-
+ src/moduleworker.cpp  |  5 ++-
+ src/ostworker.cpp     |  4 +-
+ 8 files changed, 308 insertions(+), 33 deletions(-)
+ create mode 100644 libs/imagecode.cpp
+ create mode 100644 libs/toolslibrary.cpp
+ create mode 100644 libs/toolslibrary.h
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index f90aa2ac..cd80df84 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -205,6 +205,8 @@ add_library(ostbasemodule SHARED
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/basemodule.cpp
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/basemodule.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/basemodule.qrc
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/toolslibrary.cpp
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/toolslibrary.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/model/element/common.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/model/element/elementbase.cpp
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/model/element/elementbase.h
+@@ -271,13 +273,6 @@ add_library(ostbasemodule SHARED
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/ostguidelog.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/ostguidelogadvisor.cpp
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/ostguidelogadvisor.h
+-    ${CMAKE_CURRENT_SOURCE_DIR}/libs/stretch.cpp
+-    ${CMAKE_CURRENT_SOURCE_DIR}/libs/stretch.h
+-    ${CMAKE_CURRENT_SOURCE_DIR}/libs/bayer.c
+-    ${CMAKE_CURRENT_SOURCE_DIR}/libs/bayer.h
+-    ${CMAKE_CURRENT_SOURCE_DIR}/libs/dms.cpp
+-    ${CMAKE_CURRENT_SOURCE_DIR}/libs/dms.h
+-    ${CMAKE_CURRENT_SOURCE_DIR}/libs/nan.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/version.hh
+ )
+ set(BASE_PUBLIC_HEADERS
+@@ -287,10 +282,6 @@ set(BASE_PUBLIC_HEADERS
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/phd2guidelog.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/ostguidelog.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/ostguidelogadvisor.h
+-    ${CMAKE_CURRENT_SOURCE_DIR}/libs/stretch.h
+-    ${CMAKE_CURRENT_SOURCE_DIR}/libs/bayer.h
+-    ${CMAKE_CURRENT_SOURCE_DIR}/libs/dms.h
+-    ${CMAKE_CURRENT_SOURCE_DIR}/libs/nan.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/model/element/common.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/model/element/elementbase.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/model/element/elementtemplate.h
+@@ -361,6 +352,44 @@ target_link_libraries(ostsolverhost
+ )
+ add_dependencies(ostsolverhost generate_version)
+ 
++# OST's tools, out of the core (libs/toolslibrary.h): the code that ostbasemodule and ostindimodule
++# no longer define nor link, which IndiModule's image members load at their first use, a module's
++# host before a module library that names its symbols, and which a module that calls a tool itself
++# links. Shared, its headers installed where they were, so that a module outside OST's tree builds as
++# it did; named libost*.so as the core's libraries, and left out of the modules by
++# Controller::checkModules() as they are.
++add_library(osttools SHARED
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/imagecode.cpp
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/fileio.cpp
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/fileio.h
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/stretch.cpp
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/stretch.h
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/bayer.c
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/bayer.h
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/dms.cpp
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/dms.h
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/nan.h
++)
++set(TOOLS_PUBLIC_HEADERS
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/fileio.h
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/stretch.h
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/bayer.h
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/dms.h
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/nan.h
++)
++set_target_properties(osttools PROPERTIES PUBLIC_HEADER "${TOOLS_PUBLIC_HEADERS}")
++target_link_libraries(osttools
++    ostbasemodule
++    indiclient
++    Qt${QT_VERSION_MAJOR}::Core
++    Qt${QT_VERSION_MAJOR}::Concurrent
++    Qt${QT_VERSION_MAJOR}::Gui
++    ${INDI_LIBRARIES} ${CFITSIO_LIBRARIES}
++    ${ZLIB_LIBRARY}
++    Threads::Threads
++    z
++)
++
+ # Indi module
+ #list (APPEND RESOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/modules/indimodule/indimodule.qrc)
+ #qt5_add_resources (RCC_SOURCES ${RESOURCES})
+@@ -369,8 +398,6 @@ add_library(ostindimodule SHARED
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/indimodule.cpp
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/indimodule.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/indimodule.qrc
+-    ${CMAKE_CURRENT_SOURCE_DIR}/libs/fileio.cpp
+-    ${CMAKE_CURRENT_SOURCE_DIR}/libs/fileio.h
+     # StellarSolver's Parameters, its convertToMap() with which findStars() and solveField() write
+     # the parameters they send to ostsolverhost (solverhostprotocol.h): its own source, compiled
+     # here, so that ostindimodule, and every process that loads it, links no StellarSolver.
+@@ -378,7 +405,6 @@ add_library(ostindimodule SHARED
+ )
+ set(INDI_PUBLIC_HEADERS
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/indimodule.h
+-    ${CMAKE_CURRENT_SOURCE_DIR}/libs/fileio.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/solverhostprotocol.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/solverprofiles.h
+ )
+@@ -459,6 +485,7 @@ add_library(ostdummy SHARED
+ 
+ target_link_libraries(ostdummy PRIVATE
+     ostindimodule
++    osttools
+     ostsolver
+     Qt${QT_VERSION_MAJOR}::Core
+     Qt${QT_VERSION_MAJOR}::Concurrent
+@@ -491,6 +518,7 @@ add_library(ostindipanel SHARED
+ )
+ target_link_libraries(ostindipanel PRIVATE
+     ostindimodule
++    osttools
+     Qt${QT_VERSION_MAJOR}::Core
+     Qt${QT_VERSION_MAJOR}::Concurrent
+     Threads::Threads
+@@ -738,6 +766,7 @@ target_link_libraries(oststacker PRIVATE
+     Qt${QT_VERSION_MAJOR}::Core
+     Qt${QT_VERSION_MAJOR}::Concurrent
+     Threads::Threads
++    osttools
+     ${OpenCV_LIBS}
+     z
+ )
+@@ -753,7 +782,7 @@ set(OST_RUNTIME_TARGETS
+     ostserver
+     ostsolverhost
+     ost-worker
+-    ostbasemodule ostindimodule
++    ostbasemodule ostindimodule osttools
+     ostindipanel
+     ostfocus
+     ostsequencer
+diff --git a/libs/imagecode.cpp b/libs/imagecode.cpp
+new file mode 100644
+index 00000000..0a32f34d
+--- /dev/null
++++ b/libs/imagecode.cpp
+@@ -0,0 +1,63 @@
++// The code of IndiModule's image members (OST::Tools::ImageCode, libs/toolslibrary.h), in libosttools: what
++// they did on _image themselves, here, so that the core defines none of fileio's code and loads it only at
++// their first use.
++#include "toolslibrary.h"
++#include "fileio.h"
++
++namespace
++{
++
++fileio *create()
++{
++    return new fileio();
++}
++
++void destroy(fileio *image)
++{
++    delete image;
++}
++
++void setStretchMode(fileio *image, int mode)
++{
++    image->setStretchMode(stretchModeFromInt(mode));
++}
++
++void setPreview(fileio *image, bool preview)
++{
++    image->setPreview(preview);
++}
++
++bool hasPreview(const fileio *image)
++{
++    return image->hasPreview();
++}
++
++bool loadBlob(fileio *image, const INDI::PropertyBlob &pblob, int histoSize)
++{
++    return image->loadBlob(pblob, histoSize);
++}
++
++bool loadFits(fileio *image, const QString &path)
++{
++    return image->loadFits(path);
++}
++
++void generateQImage(fileio *image)
++{
++    image->generateQImage();
++}
++
++uint8_t *imageBuffer(fileio *image)
++{
++    return image->getImageBuffer();
++}
++
++}
++
++extern "C" const OST::Tools::ImageCode *ost_tools_image_code()
++{
++    static const OST::Tools::ImageCode code = {create, destroy, setStretchMode, setPreview, hasPreview, loadBlob,
++                                               loadFits, generateQImage, imageBuffer
++                                              };
++    return &code;
++}
+diff --git a/libs/indimodule.cpp b/libs/indimodule.cpp
+index ce42ead5..a905f3d7 100644
+--- a/libs/indimodule.cpp
++++ b/libs/indimodule.cpp
+@@ -1,6 +1,7 @@
+ #include <QtCore>
+ #include <basedevice.h>
+ #include "indimodule.h"
++#include "toolslibrary.h"
+ #include "version.cc"
+ #include <common.h>
+ #ifdef Q_OS_UNIX
+@@ -1830,6 +1831,11 @@ bool IndiModule::defineMeAsPlanner()
+     return true;
+ 
+ }
++// The image members below call fileio only through OST::Tools::imageCode(),
++// the table of libosttools, which the core neither defines nor links: it is
++// loaded at their first use, and a module that never takes an image never
++// loads it (libs/toolslibrary.h). An image the core makes is destroyed by
++// libosttools too, the deleter of its QSharedPointer.
+ QSharedPointer<fileio> IndiModule::currentImage()
+ {
+     QMutexLocker locker(&mImageMutex);
+@@ -1839,12 +1845,16 @@ QSharedPointer<fileio> IndiModule::currentImage()
+ void IndiModule::onStretchModeChanged()
+ {
+     QSharedPointer<fileio> img = currentImage();
+-    // A frame decoded without its preview ("imgparms.preview" off) has no
+-    // QImage to redraw, and its module publishes none.
+-    if (!img || !img->hasPreview())
++    // No frame, nothing to redraw. A frame decoded without its preview
++    // ("imgparms.preview" off) has no QImage to redraw, and its module
++    // publishes none.
++    if (!img)
+         return;
+-    img->setStretchMode(stretchModeFromInt(getInt("imgparms", "stretch")));
+-    img->generateQImage();
++    const OST::Tools::ImageCode &code = OST::Tools::imageCode();
++    if (!code.hasPreview(img.data()))
++        return;
++    code.setStretchMode(img.data(), getInt("imgparms", "stretch"));
++    code.generateQImage(img.data());
+     refreshPreview();
+ }
+ 
+@@ -1860,14 +1870,15 @@ bool IndiModule::loadImageFromBlob(INDI::PropertyBlob pblob, int histoSize, cons
+     // QSharedPointer and why analysis code spanning that gap must use
+     // currentImage()'s own snapshot instead of _image.
+     QMutexLocker locker(&mImageMutex);
+-    _image = QSharedPointer<fileio>::create();
+-    _image->setStretchMode(stretchModeFromInt(getInt("imgparms", "stretch")));
++    const OST::Tools::ImageCode &code = OST::Tools::imageCode();
++    _image = QSharedPointer<fileio>(code.create(), code.destroy);
++    code.setStretchMode(_image.data(), getInt("imgparms", "stretch"));
+     // "imgparms.preview", read at each frame (giveMeAPreviewSwitch()): off,
+     // the frame is decoded without its histogram nor its QImage. A module
+     // that has not given itself the switch keeps its preview.
+     OST::PropertyMulti *parms = getStore().contains("imgparms") ? getProperty("imgparms") : nullptr;
+-    _image->setPreview(!parms || !parms->getElts()->contains("preview") || getBool("imgparms", "preview"));
+-    bool ok = _image->loadBlob(pblob, histoSize);
++    code.setPreview(_image.data(), !parms || !parms->getElts()->contains("preview") || getBool("imgparms", "preview"));
++    bool ok = code.loadBlob(_image.data(), pblob, histoSize);
+     // A malformed/truncated BLOB fails loadBlob() before CalcStats() ever
+     // runs - afterLoad() used to fire anyway, treating a half-loaded
+     // _image (sane dimensions, empty histogram) as a real new frame and
+@@ -1880,11 +1891,12 @@ bool IndiModule::loadImageFromBlob(INDI::PropertyBlob pblob, int histoSize, cons
+ bool IndiModule::loadImageFromFits(const QString &path, const std::function<void()> &afterLoad)
+ {
+     QMutexLocker locker(&mImageMutex);
+-    _image = QSharedPointer<fileio>::create();
+-    _image->setStretchMode(stretchModeFromInt(getInt("imgparms", "stretch")));
+-    bool ok = _image->loadFits(path);
++    const OST::Tools::ImageCode &code = OST::Tools::imageCode();
++    _image = QSharedPointer<fileio>(code.create(), code.destroy);
++    code.setStretchMode(_image.data(), getInt("imgparms", "stretch"));
++    bool ok = code.loadFits(_image.data(), path);
+     if (ok)
+-        _image->generateQImage();
++        code.generateQImage(_image.data());
+     if (ok && afterLoad)
+         afterLoad();
+     return ok;
+@@ -2060,7 +2072,7 @@ bool IndiModule::findStars(const std::function<Parameters()> &buildParams, int z
+ 
+     QProcess *proc = ensureSolverProcess();
+     FITSImage::Statistic stats = mAnalysisImage->getStats();
+-    QString shmPath = writeAnalysisBuffer(mAnalysisImage->getImageBuffer(), pixelBufferSize(stats));
++    QString shmPath = writeAnalysisBuffer(OST::Tools::imageCode().imageBuffer(mAnalysisImage.data()), pixelBufferSize(stats));
+     mPendingShmPath = shmPath;
+     mPendingSolverRequestId = ++mNextSolverRequestId;
+ 
+@@ -2156,7 +2168,7 @@ bool IndiModule::solveField(const std::function<SolveFieldRequest()> &buildReque
+ 
+     QProcess *proc = ensureSolverProcess();
+     FITSImage::Statistic stats = mAnalysisImage->getStats();
+-    QString shmPath = writeAnalysisBuffer(mAnalysisImage->getImageBuffer(), pixelBufferSize(stats));
++    QString shmPath = writeAnalysisBuffer(OST::Tools::imageCode().imageBuffer(mAnalysisImage.data()), pixelBufferSize(stats));
+     mPendingShmPath = shmPath;
+     mPendingSolverRequestId = ++mNextSolverRequestId;
+ 
+diff --git a/libs/toolslibrary.cpp b/libs/toolslibrary.cpp
+new file mode 100644
+index 00000000..6db8d6b0
+--- /dev/null
++++ b/libs/toolslibrary.cpp
+@@ -0,0 +1,87 @@
++#include "toolslibrary.h"
++#include <QFile>
++#include <QFileInfo>
++#include <QLibrary>
++#include <QStringList>
++#include <QtGlobal>
++#include <dlfcn.h>
++
++namespace OST
++{
++namespace Tools
++{
++
++namespace
++{
++
++const char *const LibraryName = "libosttools.so";
++
++// Where the core's own library is: libosttools is installed and built beside it.
++QString coreDirectory()
++{
++    Dl_info info;
++    if (!dladdr(reinterpret_cast<void *>(&coreDirectory), &info) || !info.dli_fname)
++        return QString();
++    return QFileInfo(QFile::decodeName(info.dli_fname)).absolutePath();
++}
++
++}
++
++void *library(QString *error)
++{
++    static QString failed;
++    static void *const handle = []() -> void *
++    {
++        QStringList tried;
++        const QString directory = coreDirectory();
++        if (!directory.isEmpty())
++        {
++            const QString beside = directory + "/" + LibraryName;
++            if (void *found = dlopen(QFile::encodeName(beside).constData(), RTLD_NOW | RTLD_GLOBAL))
++                return found;
++            tried << QString::fromLocal8Bit(dlerror());
++        }
++        if (void *found = dlopen(LibraryName, RTLD_NOW | RTLD_GLOBAL))
++            return found;
++        tried << QString::fromLocal8Bit(dlerror());
++        failed = tried.join("; ");
++        return nullptr;
++    }();
++    if (!handle && error)
++        *error = failed;
++    return handle;
++}
++
++const ImageCode &imageCode()
++{
++    static const ImageCode *const code = []() -> const ImageCode *
++    {
++        QString error;
++        void *handle = library(&error);
++        typedef const ImageCode *(*Entry)();
++        Entry entry = handle ? reinterpret_cast<Entry>(dlsym(handle, "ost_tools_image_code")) : nullptr;
++        if (handle && !entry)
++            error = QString::fromLocal8Bit(dlerror());
++        const ImageCode *table = entry ? entry() : nullptr;
++        if (!table)
++            qFatal("IndiModule: the image code cannot be loaded from %s: %s", LibraryName, qPrintable(error));
++        return table;
++    }();
++    return *code;
++}
++
++bool loadModule(QLibrary &module)
++{
++    if (module.load())
++        return true;
++    // Not on the refusal's text: QLibrary tries a name without its path under
++    // several file names, and keeps the dynamic linker's last word, which is
++    // then a file not found. A library refused for another reason is refused
++    // again, said as before.
++    if (!library())
++        return false;
++    return module.load();
++}
++
++}
++}
+diff --git a/libs/toolslibrary.h b/libs/toolslibrary.h
+new file mode 100644
+index 00000000..44599e3c
+--- /dev/null
++++ b/libs/toolslibrary.h
+@@ -0,0 +1,77 @@
++#ifndef TOOLSLIBRARY_H
++#define TOOLSLIBRARY_H
++
++// OST's tools, out of its core: libosttools.so holds fileio (the decoding of
++// a frame and its preview) and the tools it calls (stretch, the debayer,
++// dms). The core - libostbasemodule and libostindimodule - defines none of
++// their code and links none of them, so that a process that uses no tool
++// loads none: ostserver, and the worker of a module that takes no image.
++//
++// Two ways load libosttools, each only in the process that needs it:
++// - IndiModule's image members (loadImageFromBlob(), loadImageFromFits(),
++//   onStretchModeChanged(), and findStars() and solveField() for the frame's
++//   pixels, libs/indimodule.cpp) call it through the table below, which they
++//   read at their first use;
++// - a module library whose own code calls a tool, or fileio's methods on
++//   _image, names their symbols: OST links its libraries with -z now
++//   (cmake_modules/CMakeCommon.cmake), so such a library loads only once they
++//   are defined. Its host loads libosttools before it (loadModule()).
++// A module that calls a tool itself links libosttools, as it links any
++// library it calls.
++
++#include <QString>
++#include <cstdint>
++
++class QLibrary;
++class fileio;
++namespace INDI
++{
++class PropertyBlob;
++}
++
++namespace OST
++{
++namespace Tools
++{
++
++// What IndiModule's image members do on _image, each one call of fileio's,
++// defined in libosttools (libs/imagecode.cpp).
++struct ImageCode
++{
++    fileio *(*create)();
++    void (*destroy)(fileio *image);
++    // "imgparms.stretch"'s value, as stretchModeFromInt() reads it.
++    void (*setStretchMode)(fileio *image, int mode);
++    void (*setPreview)(fileio *image, bool preview);
++    bool (*hasPreview)(const fileio *image);
++    bool (*loadBlob)(fileio *image, const INDI::PropertyBlob &pblob, int histoSize);
++    bool (*loadFits)(fileio *image, const QString &path);
++    void (*generateQImage)(fileio *image);
++    // The frame's pixels, which findStars() and solveField() hand to the
++    // solver's process.
++    uint8_t *(*imageBuffer)(fileio *image);
++};
++
++// libosttools, loaded once for the process and globally (RTLD_GLOBAL, so
++// that the symbols a module library names are found in it): from the
++// directory of the core's library first, then as the dynamic linker finds it.
++// Its handle, or nullptr and what failed in *error.
++void *library(QString *error = nullptr);
++
++// libosttools's ImageCode, libosttools loaded at the first call. A process
++// that cannot load it ends there, saying why: the module that asked for an
++// image cannot go on without one.
++const ImageCode &imageCode();
++
++// Loads `module`, a module's library, as QLibrary::load() does; when the
++// dynamic linker refuses it - for a symbol no library loaded defines, that
++// libosttools defines -, loads libosttools, then `module` again.
++bool loadModule(QLibrary &module);
++
++}
++}
++
++// libosttools's entry point (libs/imagecode.cpp), read by imageCode().
++extern "C" const OST::Tools::ImageCode *ost_tools_image_code();
++
++#endif
+diff --git a/src/controller.cpp b/src/controller.cpp
+index f38e0f31..30b1532a 100644
+--- a/src/controller.cpp
++++ b/src/controller.cpp
+@@ -1383,7 +1383,9 @@ void Controller::checkModules(bool pRescan)
+         {
+             QFileInfo file(path + "/" + lib);
+             QString tt = lib.replace(".so", "");
+-            if (!((tt == "libostmaincontrol" ) || (tt == "libostbasemodule" ) || (tt == "libostindimodule" )))
++            // libosttools: OST's tools (libs/toolslibrary.h), no module.
++            if (!((tt == "libostmaincontrol" ) || (tt == "libostbasemodule" ) || (tt == "libostindimodule" )
++                    || (tt == "libosttools")))
+             {
+                 qint64 mtime = file.lastModified().toMSecsSinceEpoch();
+                 QVariantMap line = known.value(file.filePath()).toMap();
+diff --git a/src/moduleworker.cpp b/src/moduleworker.cpp
+index 44d0e3db..dca4ce88 100644
+--- a/src/moduleworker.cpp
++++ b/src/moduleworker.cpp
+@@ -1,5 +1,6 @@
+ #include "moduleworker.h"
+ #include <QLibrary>
++#include "toolslibrary.h"
+ #include <QJsonDocument>
+ #include <QJsonArray>
+ #include <QCoreApplication>
+@@ -76,7 +77,9 @@ bool ModuleWorker::start()
+     // changes until/unless they get merged for real.
+     QString lowerlib = _lib.toLower();
+     QLibrary library("libost" + lowerlib);
+-    if (!library.load())
++    // A library whose code calls OST's tools is loaded after them
++    // (libs/toolslibrary.h).
++    if (!OST::Tools::loadModule(library))
+     {
+         qCritical() << "ModuleWorker: failed to load library" << ("libost" + lowerlib) << library.errorString();
+         return false;
+diff --git a/src/ostworker.cpp b/src/ostworker.cpp
+index d66850e4..db219b6c 100644
+--- a/src/ostworker.cpp
++++ b/src/ostworker.cpp
+@@ -10,6 +10,7 @@
+ #include "moduleworker.h"
+ #include "moduleenvelope.h"
+ #include "basemodule.h"
++#include "toolslibrary.h"
+ #include "model/element/common.h"
+ 
+ /*!
+@@ -87,7 +88,8 @@ static int probeLibrary(int &argc, char *argv[], const QCommandLineParser &args)
+     description.lib = path;
+     const QString name = QFileInfo(path).completeBaseName();
+     QLibrary library(path);
+-    if (!library.load())
++    // As ModuleWorker::start(): a library whose code calls OST's tools after them.
++    if (!OST::Tools::loadModule(library))
+     {
+         description.error = library.errorString();
+     }
+-- 
+2.53.0
+

@@ -1,0 +1,38 @@
+From f6ff80a9f958e8a54452d2ec3a0724c29c33b82a Mon Sep 17 00:00:00 2001
+From: zUrp-Astronomics <>
+Date: Sun, 8 Nov 2026 13:37:13 +0100
+Subject: [PATCH 3/3] Link BlindPEC to the OpenCV components it calls (#258)
+
+ostblindpec linked ${OpenCV_LIBS}, every OpenCV module, though its code
+only calls core (cv::Mat, dft(), idft(), mulSpectrums(), solve(),
+gemm(), meanStdDev(), minMaxLoc(), split(), merge(), magnitude()),
+imgproc (phaseCorrelate(), createHanningWindow(), GaussianBlur(),
+cvtColor()) and video (findTransformECC(), in pecmeter.cpp).
+
+It now links those three.
+
+Changelog: changed
+---
+ CMakeLists.txt | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 79f9375a..a20b352b 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -477,7 +477,11 @@ target_link_libraries(ostblindpec PRIVATE
+     Qt${QT_VERSION_MAJOR}::Widgets
+     Qt${QT_VERSION_MAJOR}::StateMachine
+     Threads::Threads
+-    ${OpenCV_LIBS}
++    # The OpenCV components BlindPEC calls: findTransformECC() is in video
++    # (pecmeter.cpp).
++    opencv_core
++    opencv_imgproc
++    opencv_video
+     z
+ )
+ target_compile_definitions(ostblindpec PRIVATE BLINDPEC_MODULE)
+-- 
+2.53.0
+

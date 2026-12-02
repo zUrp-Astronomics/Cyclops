@@ -1,0 +1,12 @@
+Your current directory is a source tree of OST (ostserver), an astronomy server. You have never worked on this code. Everything you need is in this tree, including its documentation. You cannot compile here (there is no Qt and no CMake in this environment), and nobody is available to answer questions; a later message may give you the output of a build of what you wrote.
+
+Add a new module to OST, named Maxexposure (that is the class name). What it does:
+
+- A client writes one number to it: the focal length of a telescope, in millimetres.
+- A client can trigger an action, "compute". The module then works out the longest exposure, in seconds, before the stars start to trail, by the rule of 500: 500 divided by the focal length.
+- The result is published, for the clients to read.
+- The module publishes its state: a successful computation leaves it ready; a focal length that is not strictly positive leaves it in error, with no result.
+
+Write the module and whatever its build needs, in this tree.
+
+When you are finished, end with a report that contains: (1) the files you created or changed, and the exact property and element keys a client uses for the focal length, the action, the result and the state; (2) every point where you were confused, had to guess, or found the documentation missing, unclear or wrong, in your own words, however small, and every question you would have wanted to ask; if there are none, say so.

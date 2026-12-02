@@ -1,0 +1,114 @@
+From ba61756ecc9fead779a4ee2d3172e908f3616149 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Wed, 18 Nov 2026 10:54:50 +0100
+Subject: [PATCH] cmake: move the guider's logs out of the base library
+
+Problem: libostbasemodule, which every process of OST maps, compiles the
+guider's three logs (PHD2GuideLog, OSTGuideLog and OSTGuideLogAdvisor),
+which only the guider calls: ostserver and every module's worker load them.
+
+Root cause: the logs were added to the base library's sources when they
+were written, as a place every module links, not because the core calls
+them.
+
+Fix: the three logs move to libosttools, beside fileio and its tools,
+their headers installed at the same paths; the guider, which calls them
+itself, links libosttools. No code changes.
+
+Verification: the bench's part tools reads the guide logs among the tools
+libosttools defines, and libostbasemodule no longer defines them; neither
+ostserver nor the workers of meteo, the monitor and the planner map a
+library that does. The part links reads libosttools in the guider's link
+line. The guide logs' own test (phd2guidelog_test) links libosttools and
+passes as it did. Without this patch, the part tools fails on defined,
+processes and bare.
+
+Rebased on 2579a243 without change.
+
+Lot: L11
+Depends on: L11.8 11-build-and-links/08-image-code-out-of-the-core.patch (libosttools)
+---
+ CMakeLists.txt      | 19 ++++++++++---------
+ libs/toolslibrary.h |  9 +++++----
+ 2 files changed, 15 insertions(+), 13 deletions(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index cd80df84..d0937d19 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -267,21 +267,12 @@ add_library(ostbasemodule SHARED
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/utils/propertyupdate.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/utils/elementupdate.cpp
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/utils/elementupdate.h
+-    ${CMAKE_CURRENT_SOURCE_DIR}/libs/phd2guidelog.cpp
+-    ${CMAKE_CURRENT_SOURCE_DIR}/libs/phd2guidelog.h
+-    ${CMAKE_CURRENT_SOURCE_DIR}/libs/ostguidelog.cpp
+-    ${CMAKE_CURRENT_SOURCE_DIR}/libs/ostguidelog.h
+-    ${CMAKE_CURRENT_SOURCE_DIR}/libs/ostguidelogadvisor.cpp
+-    ${CMAKE_CURRENT_SOURCE_DIR}/libs/ostguidelogadvisor.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/version.hh
+ )
+ set(BASE_PUBLIC_HEADERS
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/datastore.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/dbmanager.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/basemodule.h
+-    ${CMAKE_CURRENT_SOURCE_DIR}/libs/phd2guidelog.h
+-    ${CMAKE_CURRENT_SOURCE_DIR}/libs/ostguidelog.h
+-    ${CMAKE_CURRENT_SOURCE_DIR}/libs/ostguidelogadvisor.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/model/element/common.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/model/element/elementbase.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/model/element/elementtemplate.h
+@@ -362,6 +353,12 @@ add_library(osttools SHARED
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/imagecode.cpp
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/fileio.cpp
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/fileio.h
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/phd2guidelog.cpp
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/phd2guidelog.h
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/ostguidelog.cpp
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/ostguidelog.h
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/ostguidelogadvisor.cpp
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/ostguidelogadvisor.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/stretch.cpp
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/stretch.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/bayer.c
+@@ -372,6 +369,9 @@ add_library(osttools SHARED
+ )
+ set(TOOLS_PUBLIC_HEADERS
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/fileio.h
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/phd2guidelog.h
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/ostguidelog.h
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/ostguidelogadvisor.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/stretch.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/bayer.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/dms.h
+@@ -594,6 +594,7 @@ target_link_libraries(ostguider PRIVATE
+     Qt${QT_VERSION_MAJOR}::Concurrent
+     Qt${QT_VERSION_MAJOR}::StateMachine
+     Threads::Threads
++    osttools
+     z
+ )
+ target_compile_definitions(ostguider PRIVATE GUIDER_MODULE)
+diff --git a/libs/toolslibrary.h b/libs/toolslibrary.h
+index 44599e3c..75b19ad9 100644
+--- a/libs/toolslibrary.h
++++ b/libs/toolslibrary.h
+@@ -2,10 +2,11 @@
+ #define TOOLSLIBRARY_H
+ 
+ // OST's tools, out of its core: libosttools.so holds fileio (the decoding of
+-// a frame and its preview) and the tools it calls (stretch, the debayer,
+-// dms). The core - libostbasemodule and libostindimodule - defines none of
+-// their code and links none of them, so that a process that uses no tool
+-// loads none: ostserver, and the worker of a module that takes no image.
++// a frame and its preview), the tools it calls (stretch, the debayer, dms),
++// and the guider's logs (PHD2's, OST's, and their advisor). The core -
++// libostbasemodule and libostindimodule - defines none of their code and
++// links none of them, so that a process that uses no tool loads none:
++// ostserver, and the worker of a module that takes no image.
+ //
+ // Two ways load libosttools, each only in the process that needs it:
+ // - IndiModule's image members (loadImageFromBlob(), loadImageFromFits(),
+-- 
+2.53.0
+

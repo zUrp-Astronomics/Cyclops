@@ -1,0 +1,41 @@
+From dd55eea30c7784b131af57242f83e1b4d9f9ffcb Mon Sep 17 00:00:00 2001
+From: zUrp-Astronomics <>
+Date: Sun, 8 Nov 2026 13:37:13 +0100
+Subject: [PATCH 2/3] Link the inspector to the OpenCV components it calls
+ (#258)
+
+ostinspector linked ${OpenCV_LIBS}, every OpenCV module, though its code
+only calls core (cv::Mat, solve(), convertTo()) and imgproc
+(adaptiveThreshold(), morphologyEx(), getStructuringElement(),
+findContours(), contourArea(), boundingRect(), threshold(),
+drawContours()).
+
+It now links those two, and opencv_geometry where OpenCV has it: on
+OpenCV 5 contourArea() and boundingRect() moved there, as the version
+guard at the top of inspector.cpp says. Not built against OpenCV 5.
+
+Changelog: changed
+---
+ CMakeLists.txt | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 079badfc..79f9375a 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -496,7 +496,11 @@ target_link_libraries(ostinspector PRIVATE
+     Qt${QT_VERSION_MAJOR}::Concurrent
+     Qt${QT_VERSION_MAJOR}::Widgets
+     Threads::Threads
+-    ${OpenCV_LIBS}
++    # The OpenCV components the inspector calls: on OpenCV 5, contourArea()
++    # and boundingRect() are in geometry (inspector.cpp).
++    opencv_core
++    opencv_imgproc
++    $<TARGET_NAME_IF_EXISTS:opencv_geometry>
+     z
+ )
+ target_compile_definitions(ostinspector PRIVATE INSPECTOR_MODULE)
+-- 
+2.53.0
+

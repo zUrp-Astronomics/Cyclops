@@ -1,0 +1,54 @@
+# THE OST-LITE MEASUREMENT IMAGE — packaging, not CI. It builds the OST-lite measurement image for the
+# Raspberry Pi Zero 2 W (4_Firmware/image/, script `4_Firmware/ci/build-image.sh ostlite`, #499): OST
+# with the series, reduced to the modules navigator and focus, and the camera's stack, which the card
+# measures at its boot and serves over http. It publishes the image as an artifact,
+# `cyclops-ostlite-zero2w`, compressed, with its BUILD-INFO.txt.
+#
+# ⚠ THE NAME IS A GUARD. It is not `CI`: the jobs of the `CI` workflow (`CI / *`) are statuses
+# required on `main`, and a build of one to three hours must neither block nor gate a PR. For the
+# same reason it is started by hand only (`workflow_dispatch`), never on a push or a PR.
+#
+# It runs on the `images` runner, dedicated to long builds (`BR2_DL_DIR` and the ccache kept
+# between jobs), so that the single runner of the code CI stays free. `ubuntu:24.04` has no node,
+# which `actions/checkout` and `actions/upload-artifact` need: the first step installs it.
+#
+# The wifi credentials come from the repository's secrets WIFI_SSID and WIFI_PSK, written into the
+# image (on purpose: it joins the network by itself), never into the repository or the log.
+# SSH_AUTHORIZED_KEYS, a secret too, is optional.
+#
+# The job's token is what `ci/ost-tree.sh` (through `5_App/ost/source.sh`) reads OST's git copy
+# from, on the branch `workshop` of this repository: actions/checkout keeps it in the checkout's
+# git configuration, as for the job `ost-bench` of the CI.
+#
+# 180 minutes, the runner's bound.
+
+name: image-ostlite
+
+on:
+  workflow_dispatch:
+
+jobs:
+  zero2w-ostlite:
+    runs-on: images
+    container: ubuntu:24.04
+    timeout-minutes: 180
+    steps:
+      - name: node and git for actions/checkout
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            nodejs git ca-certificates >/dev/null
+      - uses: actions/checkout@v4
+      - name: Buildroot OST-lite measurement image, checked, its states played under qemu
+        env:
+          WIFI_SSID: ${{ secrets.WIFI_SSID }}
+          WIFI_PSK: ${{ secrets.WIFI_PSK }}
+          SSH_AUTHORIZED_KEYS: ${{ secrets.SSH_AUTHORIZED_KEYS }}
+        run: bash 4_Firmware/ci/build-image.sh ostlite
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cyclops-ostlite-zero2w
+          path: 4_Firmware/target/image-ostlite/artifact/
+          if-no-files-found: error
+          # The image is already xz-compressed.
+          compression-level: 0

@@ -1,0 +1,29 @@
+# SOURCE: cyclops — 4_Firmware/image/br2-external/package/cyclops-phd2-bench/Config.in
+# AUTHOR: engineer
+# DATE: 2026-10-18 (#195)
+# STATUS: active
+
+config BR2_PACKAGE_CYCLOPS_PHD2_BENCH
+	bool "cyclops-phd2-bench"
+	depends on BR2_aarch64
+	depends on BR2_TOOLCHAIN_USES_GLIBC
+	depends on BR2_PACKAGE_PHD2
+	depends on BR2_PACKAGE_XSERVER_XORG_SERVER_XVFB
+	help
+	  The PHD2 measurement image's program (4_Firmware/bench/,
+	  binary cyclops-phd2-bench): the scenarios played through
+	  PHD2's JSON-RPC API, each from a cold start, the sampler of
+	  every process and of the board, the results kept on the card
+	  and served on port 80; and cyclops-solve, with the IMX296's
+	  synthetic frames and its database (imx296-16mm), for the
+	  scenario where the solver runs beside PHD2.
+
+	  Everything is built by the Rust compiler pinned by the
+	  workspace (4_Firmware/rust-toolchain.toml), not by
+	  Buildroot's rust package. 4_Firmware/ci/image-phd2.sh
+	  prepares what the build needs before make: Rust, the frames
+	  and the database.
+
+comment "cyclops-phd2-bench needs an aarch64 glibc toolchain, phd2 and Xvfb"
+	depends on !BR2_aarch64 || !BR2_TOOLCHAIN_USES_GLIBC || !BR2_PACKAGE_PHD2 || \
+		!BR2_PACKAGE_XSERVER_XORG_SERVER_XVFB

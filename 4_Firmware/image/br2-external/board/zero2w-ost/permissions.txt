@@ -1,0 +1,10 @@
+# The product image's permission table (BR2_ROOTFS_DEVICE_TABLE, after Buildroot's
+# system/device_table.txt; makedevs syntax: name type mode uid gid major minor start inc count),
+# applied when the root filesystem is made, after the users of board/zero2w-ost/users.txt are.
+# The homes of the users that write: the hand controller's EEPROM, its own alone; the camera's
+# frames, readable by the solver; the collector's records, its own, readable by its group (no
+# member yet: the characterisation's pass will be one), on the card's root filesystem — durable,
+# never under /run nor in a tmpfs (7_Docs/contrat-enregistrement.md, D1).
+/var/lib/cyclops-shc		d	700	cyclops-shc	cyclops-shc	-	-	-	-	-
+/var/lib/cyclops-capture	d	755	cyclops-capture	cyclops-capture	-	-	-	-	-
+/var/lib/cyclops-collector	d	750	cyclops-collector	cyclops-collector	-	-	-	-	-

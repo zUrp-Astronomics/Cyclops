@@ -1,0 +1,153 @@
+From 7388bf7aac4a7878eb84107e9e7ce225eb7888aa Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Wed, 4 Nov 2026 18:24:27 +0100
+Subject: [PATCH] focus: write no image of a frame decoded without its preview
+
+Problem: the focus module writes the JPEG of every frame of its
+autofocus and of its loop, and its four tilt maps at the end of an
+autofocus, though a focus without a screen open needs only its values:
+the HFR or the sharpness of each frame, the V curve, the best position,
+the zones.
+
+Root cause: the focus module has no way to know that nobody looks at
+its images.
+
+Fix: the focus module gives itself imgparms.preview
+(giveMeAPreviewSwitch()). A frame decoded without its preview
+(fileio::hasPreview()) publishes its values without a URL and writes no
+JPEG; the autofocus and the loop complete them with their HFR as
+before, neither reading the QImage nor the histogram. At the end of an
+autofocus whose last frame was decoded without its preview, the tilt is
+fitted and logged as before, its maps not written. With the preview on,
+nothing changes.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository), its
+part preview: the same frame played by the CCD simulator, the focus
+module's loop publishes the same HFR and image values with the preview
+on and off, and writes no JPEG in the webroot with it off (trial run
+4212). Without this patch the part fails, the focus module having no
+imgparms.preview (trial run 4206). Proved on the base, stacked with the
+series, and alone on its dependencies.
+
+Rebased on 2579a243: refreshPreview() reads the frame through its
+snapshot (03256253), and SMComputeResult() through currentImage(), in
+place of _image; the same checks.
+
+Lot: L12
+Depends on: L12.2 12-preview-on-demand/02-preview-profile-setting.patch (imgparms.preview)
+---
+ src/modules/focus/focus.cpp | 56 +++++++++++++++++++++++++++----------
+ 1 file changed, 42 insertions(+), 14 deletions(-)
+
+diff --git a/src/modules/focus/focus.cpp b/src/modules/focus/focus.cpp
+index 43f2cf34..b2bddd8d 100644
+--- a/src/modules/focus/focus.cpp
++++ b/src/modules/focus/focus.cpp
+@@ -42,6 +42,7 @@ Focus::Focus(QString name, QString label, QString profile, QVariantMap available
+     _backlash =          getEltInt("parameters", "backlash")->value();
+ 
+     defineMeAsFocuser();
++    giveMeAPreviewSwitch();
+     giveMeADevice("camera", "Camera", INDI::BaseDevice::CCD_INTERFACE);
+     giveMeAFocuser();
+     giveMeADevice("filter", "Filter wheel", INDI::BaseDevice::FILTER_INTERFACE);
+@@ -171,6 +172,16 @@ void Focus::refreshPreview()
+     QSharedPointer<fileio> img = currentImage();
+     if (!img)
+         return;
++    if (!img->hasPreview())
++    {
++        // The frame decoded without its preview ("imgparms.preview" off):
++        // its values, which the autofocus and the loop complete with their
++        // HFR, no JPEG.
++        OST::ImgData dta = img->ImgStats();
++        dta.mUrlFits = getModuleName() + getString("devices", "camera") + ".FITS";
++        getEltImg("image", "image")->setValue(dta, false);
++        return;
++    }
+ 
+     QString camera = getString("devices", "camera");
+     int quality = getInt("imgparms", "jpegquality");
+@@ -875,6 +886,11 @@ void Focus::SMComputeResult()
+     // Tilt heatmap image
+     if (mZoning >= 2)
+     {
++        // The last frame decoded without its preview ("imgparms.preview"
++        // off): the tilt is fitted and logged as with it, its maps are not
++        // written.
++        QSharedPointer<fileio> last = currentImage();
++        bool const preview = !last || last->hasPreview();
+         double minPos =  std::numeric_limits<double>::max();
+         double maxPos = -std::numeric_limits<double>::max();
+         for (int i = 0; i < mZoning * mZoning; i++)
+@@ -940,11 +956,14 @@ void Focus::SMComputeResult()
+         painter.end();
+ 
+         QString file = getModuleName() + getString("devices", "camera") + "rawTilt.jpeg";
+-        atomicSaveJpeg(tiltImage, getWebroot() + "/" + file, 40);
+-        logInfo("Tilt heatmap saved (range: %1 - %2 steps)", {(int)minPos, (int)maxPos});
+-        dta.mAlternates.clear();
+-        dta.mAlternates.append(file);
+-        getEltImg("image", "image")->setValue(dta, false);
++        if (preview)
++        {
++            atomicSaveJpeg(tiltImage, getWebroot() + "/" + file, 40);
++            logInfo("Tilt heatmap saved (range: %1 - %2 steps)", {(int)minPos, (int)maxPos});
++            dta.mAlternates.clear();
++            dta.mAlternates.append(file);
++            getEltImg("image", "image")->setValue(dta, false);
++        }
+ 
+         // Bilinear interpolation image
+         // Zone (col, row) is treated as a control point at pixel center (col*cellW + cellW/2, row*cellH + cellH/2)
+@@ -1004,9 +1023,12 @@ void Focus::SMComputeResult()
+         painterInterp.end();
+ 
+         file = getModuleName() + getString("devices", "camera") + "localTiltLinear.jpeg";
+-        atomicSaveJpeg(tiltInterp, getWebroot() + "/" + file, 40);
+-        dta.mAlternates.append(file);
+-        getEltImg("image", "image")->setValue(dta, false);
++        if (preview)
++        {
++            atomicSaveJpeg(tiltInterp, getWebroot() + "/" + file, 40);
++            dta.mAlternates.append(file);
++            getEltImg("image", "image")->setValue(dta, false);
++        }
+ 
+         // Global plane fit: z = c[0] + c[1]*col + c[2]*row  (least squares over all valid zones)
+         QList<int> validIdx;
+@@ -1089,9 +1111,12 @@ void Focus::SMComputeResult()
+             }
+             painterGT.end();
+             QString file = getModuleName() + getString("devices", "camera") + "globalTiltLinear.jpeg";
+-            atomicSaveJpeg(globalTilt, getWebroot() + "/" + file, 40);
+-            dta.mAlternates.append(file);
+-            getEltImg("image", "image")->setValue(dta, false);
++            if (preview)
++            {
++                atomicSaveJpeg(globalTilt, getWebroot() + "/" + file, 40);
++                dta.mAlternates.append(file);
++                getEltImg("image", "image")->setValue(dta, false);
++            }
+ 
+             gsl_multifit_linear_free(ws);
+             gsl_matrix_free(X);
+@@ -1187,9 +1212,12 @@ void Focus::SMComputeResult()
+             painterQ.end();
+ 
+             file = getModuleName() + getString("devices", "camera") + "globalTiltQuadratic.jpeg";
+-            atomicSaveJpeg(quadTilt, getWebroot() + "/" + file, 40);
+-            dta.mAlternates.append(file);
+-            getEltImg("image", "image")->setValue(dta, true);
++            if (preview)
++            {
++                atomicSaveJpeg(quadTilt, getWebroot() + "/" + file, 40);
++                dta.mAlternates.append(file);
++                getEltImg("image", "image")->setValue(dta, true);
++            }
+ 
+             gsl_multifit_linear_free(ws);
+             gsl_matrix_free(X);
+-- 
+2.53.0
+

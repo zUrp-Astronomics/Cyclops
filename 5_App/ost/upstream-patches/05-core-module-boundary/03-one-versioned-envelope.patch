@@ -1,0 +1,1740 @@
+From c6a39a061aea2f38d0a49621f001c84c4226902d Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Tue, 10 Nov 2026 16:24:51 +0100
+Subject: [PATCH] worker: one versioned envelope between ostserver and its
+ workers
+
+Problem: what ostserver and a module's worker say to each other over the
+worker's socket exists only in the code, written field by field on each side
+- ModuleWorker, ModuleProcessProxy, and the controller's lambda that reads a
+module event - and copied again by each change of it (the profile, listens,
+reports, rest, ready). Nothing says which version of it a worker speaks: a
+worker built from other sources than its ostserver would be read as if it
+spoke the same, its differences silent. The design note the code points to
+is not in the tree.
+
+Fix: src/moduleenvelope.h and .cpp, the envelope defined once. Each message
+(terminate, rest, restAnswer, ready, register, log, interModuleRequest,
+requestDump, dumpAnswer, globalDatastoreGridQuery and its answer,
+otherModuleEvent, the module event, the order) is a type with its fields,
+built and read by its own toJson()/fromJson(); the framing (frame(),
+takeMessage()) and the kind of a message (kindOf()) are written there too.
+The worker, the proxy and the controller go through it and no longer write
+or read a field by hand: the proxy hands the controller a typed module event
+(moduleEventReceived()). The bytes on the socket do not change, but for one
+field: register carries the version of the envelope the worker speaks,
+"envelope", 1.
+
+A worker of another version is refused (ModuleProcessProxy::refuse()): the
+log says so at the error level, with both versions; the module is not
+registered (no list of loaded modules, no DU names it); the worker is told to
+terminate and its end is no fall, so neither the restart of a fall nor the
+wake of a module on demand starts it again; an order to it is logged and not
+delivered; the proxy stays, so a CS keeps the module in the configuration,
+MK removes it, and the next ML or CL starts a worker again.
+OST_TEST_ENVELOPE_VERSION, a test hook of the bench, never set otherwise,
+makes a worker announce another version.
+
+Verification: OST's bench, part envelope (envelope.version): an inspector on
+demand whose worker announces the version 999 (the hook) is refused, logged
+as an error with 999 and ostserver's version, absent from the DU, started
+once, neither after the restart delay nor after an order addressed to it,
+saved by a CS with its profile and its mark, ostserver answering. Without
+this patch the worker is accepted (envelope.version: in the DU, no line).
+The client protocol is unchanged (envelope.client_flow); every other part of
+the bench stays green.
+
+Rebased on 2579a243 without change.
+
+Lot: L5
+Depends on: L5.2 05-core-module-boundary/02-one-other-module-event-payload.patch (the payload of another module's event)
+Depends on: L10.2 10-module-event-relay/02-no-list-change-to-workers.patch (the relay to a worker)
+Depends on: L17.1 17-workers-on-demand/01-dump-survives-a-worker-falling.patch (the wait of a DU)
+Depends on: L17.4 17-workers-on-demand/04-rest-and-wake.patch (rest, restAnswer, ready, reports)
+Depends on: L17.5 17-workers-on-demand/05-keep-posed-values.patch (the values a rest keeps)
+---
+ CMakeLists.txt             |   4 +
+ src/controller.cpp         |  25 +--
+ src/moduleenvelope.cpp     | 426 +++++++++++++++++++++++++++++++++++++
+ src/moduleenvelope.h       | 226 ++++++++++++++++++++
+ src/moduleprocessproxy.cpp | 339 ++++++++++++++---------------
+ src/moduleprocessproxy.h   |  12 +-
+ src/moduleworker.cpp       | 344 ++++++++++++------------------
+ src/moduleworker.h         |   5 +-
+ 8 files changed, 989 insertions(+), 392 deletions(-)
+ create mode 100644 src/moduleenvelope.cpp
+ create mode 100644 src/moduleenvelope.h
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index f603b816..94e24191 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -144,6 +144,8 @@ add_executable(ostserver
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/indibusclient.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/moduleprocessproxy.cpp
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/moduleprocessproxy.h
++    ${CMAKE_CURRENT_SOURCE_DIR}/src/moduleenvelope.cpp
++    ${CMAKE_CURRENT_SOURCE_DIR}/src/moduleenvelope.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/globaldatastore.cpp
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/globaldatastore.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/globaldatastore.qrc
+@@ -470,6 +472,8 @@ add_executable(ost-worker
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/ostworker.cpp
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/moduleworker.cpp
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/moduleworker.h
++    ${CMAKE_CURRENT_SOURCE_DIR}/src/moduleenvelope.cpp
++    ${CMAKE_CURRENT_SOURCE_DIR}/src/moduleenvelope.h
+ )
+ target_link_libraries(ost-worker PRIVATE
+     ostbasemodule
+diff --git a/src/controller.cpp b/src/controller.cpp
+index 6f61463e..62effd16 100644
+--- a/src/controller.cpp
++++ b/src/controller.cpp
+@@ -417,12 +417,12 @@ bool Controller::loadModule(QString lib, QString label, QString profile, bool on
+                 proxy->sendOtherModuleEvent(evt, m, p, e, data, line);
+         });
+ 
+-        connect(proxy, &ModuleProcessProxy::moduleEventEnvelope, this, [this](QJsonObject envelope)
++        connect(proxy, &ModuleProcessProxy::moduleEventReceived, this, [this](OST::Envelope::ModuleEvent event)
+         {
+-            wshandler->sendJsonMessage(envelope["clientJson"].toObject());
++            wshandler->sendJsonMessage(event.clientJson);
+             // Same profiles-LOV refresh Controller::onModuleEvent() does
+             // for an in-process "fs" event.
+-            if (envelope["evt"].toString() == OST::EvToString(OST::EvType::fs))
++            if (event.evt == OST::EvType::fs)
+             {
+                 QVariantMap r;
+                 dbmanager->getDbProfiles(r);
+@@ -439,14 +439,15 @@ bool Controller::loadModule(QString lib, QString label, QString profile, bool on
+             // saw "FocusDone" without this - the payload itself was
+             // computed worker-side (ModuleWorker::onModuleEvent), not
+             // reconstructed here, same reasoning as clientJson above.
+-            emit otherModuleEvent(
+-                static_cast<OST::EvType>(envelope["evtInt"].toInt()),
+-                envelope["otherEvtModule"].toString(),
+-                envelope["otherEvtProp"].toString(),
+-                envelope["otherEvtElt"].toString(),
+-                envelope["otherEvtPayload"].toVariant(),
+-                envelope["otherEvtLine"].toInt()
+-            );
++            emit otherModuleEvent(event.evt, event.other.module, event.other.prop, event.other.elt,
++                                  event.other.payload.toVariant(), event.other.line);
++        });
++
++        // A worker refused for its version: what waited for it is answered, as
++        // for a module that does not come back; the proxy stays (refuse()).
++        connect(proxy, &ModuleProcessProxy::refused, this, [this, proxy](QString refusedName)
++        {
++            answerPendingOrders(refusedName, proxy);
+         });
+ 
+         connect(proxy, &ModuleProcessProxy::crashed, this, [this](QString crashedName, int exitCode)
+@@ -1003,7 +1004,7 @@ void Controller::onExternalEvent(OST::ExtEvent event)
+                 // Issue #234 step 1 - same LOV cleanup as the in-process
+                 // path below, just reading the proxy's own cached
+                 // className()/families() (see this class's
+-                // moduleEventEnvelope/registered handling in
++                // moduleEventReceived/registered handling in
+                 // loadModule()) instead of a live pointer.
+                 ModuleProcessProxy *p = mIsolatedModules.take(n);
+                 QString lovname = "loadedModules-" + p->className().toLower();
+diff --git a/src/moduleenvelope.cpp b/src/moduleenvelope.cpp
+new file mode 100644
+index 00000000..d3caab4a
+--- /dev/null
++++ b/src/moduleenvelope.cpp
+@@ -0,0 +1,426 @@
++#include "moduleenvelope.h"
++#include <QJsonArray>
++#include <QJsonDocument>
++#include "basemodule.h"
++
++namespace OST
++{
++namespace Envelope
++{
++
++// The names of the fields, each written once.
++namespace
++{
++const QString CMD = QStringLiteral("cmd");
++const QString EVT = QStringLiteral("evt");
++const QString EV = QStringLiteral("ev");
++
++const QString CMD_TERMINATE = QStringLiteral("terminate");
++const QString CMD_REST = QStringLiteral("rest");
++const QString CMD_REST_ANSWER = QStringLiteral("restAnswer");
++const QString CMD_READY = QStringLiteral("ready");
++const QString CMD_OTHER_MODULE_EVENT = QStringLiteral("otherModuleEvent");
++const QString CMD_INTER_MODULE_REQUEST = QStringLiteral("interModuleRequest");
++const QString CMD_LOG = QStringLiteral("log");
++const QString CMD_REQUEST_DUMP = QStringLiteral("requestDump");
++const QString CMD_DUMP_ANSWER = QStringLiteral("dumpAnswer");
++const QString CMD_GRID_QUERY = QStringLiteral("globalDatastoreGridQuery");
++const QString CMD_GRID_ANSWER = QStringLiteral("globalDatastoreGridAnswer");
++const QString EVT_REGISTER = QStringLiteral("register");
++}
++
++Kind kindOf(const QJsonObject &message)
++{
++    const QString cmd = message.value(CMD).toString();
++    if (!cmd.isEmpty())
++    {
++        if (cmd == CMD_TERMINATE) return Kind::Terminate;
++        if (cmd == CMD_REST) return Kind::Rest;
++        if (cmd == CMD_OTHER_MODULE_EVENT) return Kind::OtherModuleEvent;
++        if (cmd == CMD_REQUEST_DUMP) return Kind::RequestDump;
++        if (cmd == CMD_GRID_ANSWER) return Kind::GridAnswer;
++        if (cmd == CMD_LOG) return Kind::Log;
++        if (cmd == CMD_INTER_MODULE_REQUEST) return Kind::InterModuleRequest;
++        if (cmd == CMD_DUMP_ANSWER) return Kind::DumpAnswer;
++        if (cmd == CMD_GRID_QUERY) return Kind::GridQuery;
++        if (cmd == CMD_REST_ANSWER) return Kind::RestAnswer;
++        if (cmd == CMD_READY) return Kind::Ready;
++        return Kind::Unknown;
++    }
++    if (message.value(EVT).toString() == EVT_REGISTER) return Kind::Register;
++    if (message.value(EVT).isString()) return Kind::ModuleEvent;
++    if (message.value(EV).isString()) return Kind::Order;
++    return Kind::Unknown;
++}
++
++QByteArray frame(const QJsonObject &message)
++{
++    QByteArray bytes = QJsonDocument(message).toJson(QJsonDocument::Compact);
++    bytes += '\n';
++    return bytes;
++}
++
++bool takeMessage(QByteArray &buffer, QJsonObject &message, QString &error)
++{
++    message = QJsonObject();
++    error.clear();
++    int idx;
++    while ((idx = buffer.indexOf('\n')) >= 0)
++    {
++        const QByteArray line = buffer.left(idx);
++        buffer.remove(0, idx + 1);
++        if (line.isEmpty()) continue;
++        QJsonParseError err;
++        const QJsonDocument doc = QJsonDocument::fromJson(line, &err);
++        if (err.error != QJsonParseError::NoError) error = err.errorString();
++        else if (!doc.isObject()) error = QStringLiteral("not a JSON object");
++        else message = doc.object();
++        return true;
++    }
++    return false;
++}
++
++QJsonObject Terminate::toJson() const
++{
++    QJsonObject o;
++    o[CMD] = CMD_TERMINATE;
++    return o;
++}
++
++QJsonObject Rest::toJson() const
++{
++    QJsonObject o;
++    o[CMD] = CMD_REST;
++    o["afterMs"] = afterMs;
++    return o;
++}
++
++Rest Rest::fromJson(const QJsonObject &message)
++{
++    Rest r;
++    r.afterMs = message["afterMs"].toInt();
++    return r;
++}
++
++QJsonObject RestValues::toJson() const
++{
++    QJsonObject o;
++    o["profile"] = profile;
++    o["changed"] = changed;
++    o["extra"] = extra;
++    return o;
++}
++
++RestValues RestValues::fromJson(const QJsonObject &object)
++{
++    RestValues v;
++    v.profile = object["profile"];
++    v.changed = object["changed"].toBool();
++    v.extra = object["extra"].toObject();
++    return v;
++}
++
++QJsonObject RestAnswer::toJson() const
++{
++    QJsonObject o;
++    o[CMD] = CMD_REST_ANSWER;
++    o["accepted"] = accepted;
++    if (accepted)
++    {
++        o["dump"] = dump;
++        o["restore"] = values.toJson();
++    }
++    else
++    {
++        o["retryMs"] = retryMs;
++    }
++    return o;
++}
++
++RestAnswer RestAnswer::fromJson(const QJsonObject &message)
++{
++    RestAnswer a;
++    a.accepted = message["accepted"].toBool();
++    a.retryMs = message["retryMs"].toInt();
++    a.dump = message["dump"];
++    a.values = RestValues::fromJson(message["restore"].toObject());
++    return a;
++}
++
++QJsonObject Ready::toJson() const
++{
++    QJsonObject o;
++    o[CMD] = CMD_READY;
++    return o;
++}
++
++QJsonObject Register::toJson() const
++{
++    QJsonObject o;
++    o[EVT] = EVT_REGISTER;
++    o["envelope"] = version;
++    o["module"] = module;
++    o["className"] = className;
++    o["lib"] = lib;
++    o["profile"] = profile;
++    o["families"] = QJsonArray::fromStringList(families);
++    o["listens"] = listens;
++    o["reports"] = reports;
++    return o;
++}
++
++Register Register::fromJson(const QJsonObject &message)
++{
++    Register r;
++    // A worker older than the version itself announces none: 0.
++    r.version = message["envelope"].toInt(0);
++    r.module = message["module"].toString();
++    r.className = message["className"].toString();
++    r.lib = message["lib"].toString();
++    r.profile = message["profile"].toString();
++    for (const QJsonValue &v : message["families"].toArray()) r.families << v.toString();
++    r.listens = message["listens"].toBool();
++    r.reports = message["reports"].toBool();
++    return r;
++}
++
++ModuleEvent ModuleEvent::fromModule(OST::EvType evt, const QVariant &data, OST::ElementBase *elt, OST::PropertyBase *prp,
++                                    OST::LovBase *lov, Basemodule *mod)
++{
++    ModuleEvent e;
++    e.evt = evt;
++    e.module = mod ? mod->getModuleName() : QString();
++    e.prop = prp ? prp->key() : QString();
++    e.elt = elt ? elt->key() : QString();
++    e.line = (evt == OST::EvType::gu) ? data.toInt() : 0;
++    // A profile loaded or saved changes the module's current profile: the
++    // controller keeps it (ModuleProcessProxy::profile()).
++    if (mod && (evt == OST::EvType::fl || evt == OST::EvType::fs)) e.profile = mod->getCurrentProfile();
++    // Exactly what WShandler::onModuleEvent (wshandler.cpp) sends every
++    // client for a module in ostserver's process.
++    const QJsonValue clientDump = OST::ModuleJsonDumper(evt, data, elt, prp, lov, mod);
++    // The bare dump of an "aa": what Controller::getModulesDump() reads of a
++    // module in its process.
++    if (evt == OST::EvType::aa) e.dump = clientDump;
++    QJsonObject inner;
++    if (evt != OST::EvType::dm) inner[mod ? mod->getModuleName() : QString()] = clientDump;
++    else inner[data.toString()] = clientDump;
++    e.clientJson[OST::EvToString(evt)] = inner;
++    e.other = OST::OtherModuleEventDumper(evt, data, elt, prp, lov, mod);
++    return e;
++}
++
++QJsonObject ModuleEvent::toJson() const
++{
++    QJsonObject o;
++    o[EVT] = OST::EvToString(evt);
++    // The number too: common.h has no parser of EvToString()'s strings.
++    o["evtInt"] = static_cast<int>(evt);
++    o["module"] = module;
++    o["prop"] = prop;
++    o["elt"] = elt;
++    o["line"] = line;
++    if (evt == OST::EvType::fl || evt == OST::EvType::fs) o["profile"] = profile;
++    if (evt == OST::EvType::aa) o["dump"] = dump;
++    o["clientJson"] = clientJson;
++    o["otherEvtModule"] = other.module;
++    o["otherEvtProp"] = other.prop;
++    o["otherEvtElt"] = other.elt;
++    o["otherEvtLine"] = other.line;
++    o["otherEvtPayload"] = other.payload;
++    return o;
++}
++
++ModuleEvent ModuleEvent::fromJson(const QJsonObject &message)
++{
++    ModuleEvent e;
++    e.evt = static_cast<OST::EvType>(message["evtInt"].toInt());
++    e.module = message["module"].toString();
++    e.prop = message["prop"].toString();
++    e.elt = message["elt"].toString();
++    e.line = message["line"].toInt();
++    e.profile = message["profile"].toString();
++    e.dump = message["dump"];
++    e.clientJson = message["clientJson"].toObject();
++    e.other.module = message["otherEvtModule"].toString();
++    e.other.prop = message["otherEvtProp"].toString();
++    e.other.elt = message["otherEvtElt"].toString();
++    e.other.line = message["otherEvtLine"].toInt();
++    e.other.payload = message["otherEvtPayload"];
++    return e;
++}
++
++QJsonObject OtherModuleEventMessage::toJson() const
++{
++    QJsonObject o;
++    o[CMD] = CMD_OTHER_MODULE_EVENT;
++    o[EVT] = static_cast<int>(evt);
++    o["mod"] = mod;
++    o["prp"] = prp;
++    o["elt"] = elt;
++    o["data"] = data;
++    o["line"] = line;
++    return o;
++}
++
++OtherModuleEventMessage OtherModuleEventMessage::fromJson(const QJsonObject &message)
++{
++    OtherModuleEventMessage m;
++    m.evt = static_cast<OST::EvType>(message[EVT].toInt());
++    m.mod = message["mod"].toString();
++    m.prp = message["prp"].toString();
++    m.elt = message["elt"].toString();
++    m.data = message["data"];
++    m.line = message["line"].toInt();
++    return m;
++}
++
++namespace
++{
++void putExtEvent(QJsonObject &o, const OST::ExtEvent &event)
++{
++    o[EV] = OST::ExtEvToString(event.ev);
++    o["mod"] = event.mod;
++    o["prpkey"] = event.prpkey;
++    o["eltkey"] = event.eltkey;
++    o["lovkey"] = event.lovkey;
++    o["line"] = event.line;
++    o["data"] = event.data;
++}
++
++OST::ExtEvent takeExtEvent(const QJsonObject &o)
++{
++    OST::ExtEvent event;
++    event.ev = OST::StrToExtEvent(o[EV].toString());
++    event.mod = o["mod"].toString();
++    event.prpkey = o["prpkey"].toString();
++    event.eltkey = o["eltkey"].toString();
++    event.lovkey = o["lovkey"].toString();
++    event.line = o["line"].toInt();
++    event.data = o["data"].toObject();
++    return event;
++}
++}
++
++QJsonObject orderToJson(const OST::ExtEvent &event)
++{
++    QJsonObject o;
++    putExtEvent(o, event);
++    return o;
++}
++
++OST::ExtEvent orderFromJson(const QJsonObject &message)
++{
++    return takeExtEvent(message);
++}
++
++QJsonObject interModuleRequestToJson(const OST::ExtEvent &event)
++{
++    QJsonObject o;
++    o[CMD] = CMD_INTER_MODULE_REQUEST;
++    putExtEvent(o, event);
++    return o;
++}
++
++OST::ExtEvent interModuleRequestFromJson(const QJsonObject &message)
++{
++    return takeExtEvent(message);
++}
++
++QJsonObject Log::toJson() const
++{
++    QJsonObject o;
++    o[CMD] = CMD_LOG;
++    o["level"] = static_cast<int>(level);
++    o["message"] = message;
++    o["args"] = QJsonArray::fromVariantList(args);
++    o["context"] = context;
++    return o;
++}
++
++Log Log::fromJson(const QJsonObject &message)
++{
++    Log l;
++    l.level = static_cast<OST::LogLevel>(message["level"].toInt());
++    l.message = message["message"].toString();
++    for (const QJsonValue &v : message["args"].toArray()) l.args << v.toVariant();
++    l.context = message["context"].toString();
++    return l;
++}
++
++QJsonObject RequestDump::toJson() const
++{
++    QJsonObject o;
++    o[CMD] = CMD_REQUEST_DUMP;
++    return o;
++}
++
++RequestDump RequestDump::fromJson(const QJsonObject &message)
++{
++    Q_UNUSED(message);
++    return RequestDump();
++}
++
++DumpAnswer DumpAnswer::answering(const RequestDump &request, const QJsonValue &dump)
++{
++    Q_UNUSED(request);
++    DumpAnswer a;
++    a.dump = dump;
++    return a;
++}
++
++QJsonObject DumpAnswer::toJson() const
++{
++    QJsonObject o;
++    o[CMD] = CMD_DUMP_ANSWER;
++    o["dump"] = dump;
++    return o;
++}
++
++DumpAnswer DumpAnswer::fromJson(const QJsonObject &message)
++{
++    DumpAnswer a;
++    a.dump = message["dump"];
++    return a;
++}
++
++QJsonObject GridQuery::toJson() const
++{
++    QJsonObject o;
++    o[CMD] = CMD_GRID_QUERY;
++    o["fn"] = fn;
++    o["prop"] = prop;
++    o["col"] = col;
++    o["keyCol"] = keyCol;
++    o["keyValue"] = keyValue;
++    return o;
++}
++
++GridQuery GridQuery::fromJson(const QJsonObject &message)
++{
++    GridQuery q;
++    q.fn = message["fn"].toString();
++    q.prop = message["prop"].toString();
++    q.col = message["col"].toString();
++    q.keyCol = message["keyCol"].toString();
++    q.keyValue = message["keyValue"].toString();
++    return q;
++}
++
++QJsonObject GridAnswer::toJson() const
++{
++    QJsonObject o;
++    o[CMD] = CMD_GRID_ANSWER;
++    o["value"] = value;
++    return o;
++}
++
++GridAnswer GridAnswer::fromJson(const QJsonObject &message)
++{
++    GridAnswer a;
++    a.value = message["value"];
++    return a;
++}
++
++}
++}
+diff --git a/src/moduleenvelope.h b/src/moduleenvelope.h
+new file mode 100644
+index 00000000..2bba018f
+--- /dev/null
++++ b/src/moduleenvelope.h
+@@ -0,0 +1,226 @@
++#ifndef MODULEENVELOPE_h_
++#define MODULEENVELOPE_h_
++#include <QByteArray>
++#include <QJsonObject>
++#include <QJsonValue>
++#include <QString>
++#include <QStringList>
++#include <QVariant>
++#include <QVariantList>
++#include "model/element/common.h"
++#include "modulejsondumper.h"
++
++/*!
++ * The envelope: what ostserver and a module's worker (ost-worker) say to
++ * each other over the worker's local socket. Each message is defined here
++ * once, its fields named once: the worker (ModuleWorker), the controller's
++ * proxy of the worker (ModuleProcessProxy) and the controller itself build
++ * and read every message through these definitions, never field by field.
++ * The protocol, for anyone writing a worker, in Qt or not, is documented in
++ * OST's developer documentation (documentation/content/dev/dev-worker/).
++ *
++ * Framing: one JSON object per line, UTF-8, in both directions -
++ * QJsonDocument::toJson(Compact) never writes a raw '\n', so a line is a
++ * message.
++ */
++namespace OST
++{
++namespace Envelope
++{
++
++// The version of the envelope this build speaks. A worker announces its own
++// at its registration; ostserver refuses a worker of another version
++// (ModuleProcessProxy): it is not registered, and nothing restarts it.
++// Raised when a message, a field or its meaning changes.
++static const int VERSION = 1;
++
++// What a message is, from its own fields.
++enum class Kind
++{
++    Unknown,
++    // ostserver to the worker
++    Terminate, Rest, OtherModuleEvent, RequestDump, GridAnswer, Order,
++    // the worker to ostserver
++    Register, ModuleEvent, Log, InterModuleRequest, DumpAnswer, GridQuery, RestAnswer, Ready
++};
++Kind kindOf(const QJsonObject &message);
++
++// A message as it goes on the socket: compact JSON and its '\n'.
++QByteArray frame(const QJsonObject &message);
++// The first complete line of `buffer`, taken out of it: false when the buffer
++// holds no complete line yet. Empty lines are skipped. A line that is not a
++// JSON object leaves `message` empty and says why in `error`.
++bool takeMessage(QByteArray &buffer, QJsonObject &message, QString &error);
++
++// ostserver to the worker: end now (an unload, ostserver stopping, a refusal).
++struct Terminate
++{
++    QJsonObject toJson() const;
++};
++
++// ostserver to the worker of a module on demand: rest, if the module has done
++// nothing for afterMs (the rest delay). Answered by RestAnswer.
++struct Rest
++{
++    int afterMs = 0;
++    QJsonObject toJson() const;
++    static Rest fromJson(const QJsonObject &message);
++};
++
++// The values a module had when it went to rest, given back to the worker that
++// comes back (--module-worker-restore): its profile's values (saveProfile()'s
++// shape), whether its profile was changed since loaded or saved, and the
++// values of the properties the pages write that no profile keeps.
++struct RestValues
++{
++    QJsonValue profile;
++    bool changed = false;
++    QJsonObject extra;
++    QJsonObject toJson() const;
++    static RestValues fromJson(const QJsonObject &object);
++};
++
++// The worker to ostserver: its answer to Rest. Accepted, it carries the
++// module's last dump and its values, and the worker exits; refused, it says
++// when to ask again.
++struct RestAnswer
++{
++    bool accepted = false;
++    int retryMs = 0;
++    QJsonValue dump;
++    RestValues values;
++    QJsonObject toJson() const;
++    static RestAnswer fromJson(const QJsonObject &message);
++};
++
++// The worker to ostserver, once, from a worker started with
++// --module-worker-resume: its module can take its orders.
++struct Ready
++{
++    QJsonObject toJson() const;
++};
++
++// The worker to ostserver, first, once connected: who it is, and what it
++// speaks.
++struct Register
++{
++    int version = VERSION;
++    QString module;
++    QString className;
++    QString lib;
++    QString profile;
++    QStringList families;
++    // Whether the module reads the other modules' events (OtherModuleEventMessage is
++    // sent to its worker only then), and whether it says when it works (it can
++    // rest only then).
++    bool listens = false;
++    bool reports = false;
++    QJsonObject toJson() const;
++    static Register fromJson(const QJsonObject &message);
++};
++
++// The worker to ostserver: one event of its module (Basemodule::moduleEvent),
++// with what the clients receive of it and what the other modules receive of
++// it, both built in the worker, where the module's pointers are valid.
++struct ModuleEvent
++{
++    OST::EvType evt = OST::EvType::zz;
++    QString module;
++    QString prop;
++    QString elt;
++    int line = 0;
++    // fl and fs only: the module's current profile.
++    QString profile;
++    // aa only: the module's dump, as a DU gives it.
++    QJsonValue dump;
++    // What WShandler sends every client for a module in ostserver's process:
++    // {"<evt>": {"<module>": <ModuleJsonDumper()>}}.
++    QJsonObject clientJson;
++    // What the other modules receive (OtherModuleEventDumper()).
++    OST::OtherModuleEvent other;
++
++    static ModuleEvent fromModule(OST::EvType evt, const QVariant &data, OST::ElementBase *elt, OST::PropertyBase *prp,
++                                  OST::LovBase *lov, Basemodule *mod);
++    QJsonObject toJson() const;
++    static ModuleEvent fromJson(const QJsonObject &message);
++};
++
++// ostserver to a worker whose module listens: another module's event, as
++// Basemodule::onOtherModuleEvent() takes it (nt too: a request of this
++// module's that found no target).
++struct OtherModuleEventMessage
++{
++    OST::EvType evt = OST::EvType::zz;
++    QString mod;
++    QString prp;
++    QString elt;
++    QJsonValue data;
++    int line = 0;
++    QJsonObject toJson() const;
++    static OtherModuleEventMessage fromJson(const QJsonObject &message);
++};
++
++// ostserver to the worker: an order for its module (a client's, or another
++// module's request), an OST::ExtEvent.
++QJsonObject orderToJson(const OST::ExtEvent &event);
++OST::ExtEvent orderFromJson(const QJsonObject &message);
++
++// The worker to ostserver: its module asks another module (otherModule*()),
++// the same OST::ExtEvent, for the controller to route.
++QJsonObject interModuleRequestToJson(const OST::ExtEvent &event);
++OST::ExtEvent interModuleRequestFromJson(const QJsonObject &message);
++
++// The worker to ostserver: a log line of its module.
++struct Log
++{
++    OST::LogLevel level = OST::LogLevel::Info;
++    QString message;
++    QVariantList args;
++    QString context;
++    QJsonObject toJson() const;
++    static Log fromJson(const QJsonObject &message);
++};
++
++// ostserver to the worker: the module's dump now, for a client's DU.
++// Answered by DumpAnswer.
++struct RequestDump
++{
++    QJsonObject toJson() const;
++    static RequestDump fromJson(const QJsonObject &message);
++};
++
++// The worker to ostserver: the module's dump, answering RequestDump.
++struct DumpAnswer
++{
++    QJsonValue dump;
++    // The answer to `request`, carrying `dump`.
++    static DumpAnswer answering(const RequestDump &request, const QJsonValue &dump);
++    QJsonObject toJson() const;
++    static DumpAnswer fromJson(const QJsonObject &message);
++};
++
++// The worker to ostserver: one of the GlobalDatastore's grids read
++// (RemoteGlobalDatastore), fn "string", "float" or "int". Answered by
++// GridAnswer.
++struct GridQuery
++{
++    QString fn;
++    QString prop;
++    QString col;
++    QString keyCol;
++    QString keyValue;
++    QJsonObject toJson() const;
++    static GridQuery fromJson(const QJsonObject &message);
++};
++
++// ostserver to the worker: the value read, answering GridQuery.
++struct GridAnswer
++{
++    QJsonValue value;
++    QJsonObject toJson() const;
++    static GridAnswer fromJson(const QJsonObject &message);
++};
++
++}
++}
++#endif
+diff --git a/src/moduleprocessproxy.cpp b/src/moduleprocessproxy.cpp
+index 7b79ee6d..3c178387 100644
+--- a/src/moduleprocessproxy.cpp
++++ b/src/moduleprocessproxy.cpp
+@@ -1,4 +1,5 @@
+ #include "moduleprocessproxy.h"
++#include "moduleenvelope.h"
+ #include "basemodule.h"
+ #include <QPointer>
+ #include <QJsonDocument>
+@@ -147,12 +148,9 @@ void ModuleProcessProxy::askToRest()
+     _rest = RestState::Stopping;
+     _restAccepted = false;
+     _lastDump = QJsonValue(QJsonValue::Undefined); // not a Null: a DU now would publish it
+-    QJsonObject obj;
+-    obj["cmd"] = "rest";
+-    obj["afterMs"] = _restDelayMs;
+-    QByteArray bytes = QJsonDocument(obj).toJson(QJsonDocument::Compact);
+-    bytes += '\n';
+-    _socket->write(bytes);
++    OST::Envelope::Rest rest;
++    rest.afterMs = _restDelayMs;
++    _socket->write(OST::Envelope::frame(rest.toJson()));
+     _restAnswerGuard->start(REST_ANSWER_BOUND_MS);
+ }
+ 
+@@ -265,160 +263,184 @@ void ModuleProcessProxy::onNewConnection()
+ void ModuleProcessProxy::onSocketReadyRead()
+ {
+     _recvBuffer += _socket->readAll();
+-    int idx;
+-    while ((idx = _recvBuffer.indexOf('\n')) >= 0)
++    QJsonObject message;
++    QString error;
++    while (OST::Envelope::takeMessage(_recvBuffer, message, error))
+     {
+-        QByteArray line = _recvBuffer.left(idx);
+-        _recvBuffer.remove(0, idx + 1);
+-        if (!line.isEmpty()) handleIncomingLine(line);
++        if (!error.isEmpty())
++        {
++            qWarning() << "ModuleProcessProxy: malformed message from worker" << _name << error;
++            continue;
++        }
++        handleMessage(message);
+     }
+ }
+ 
+-void ModuleProcessProxy::handleIncomingLine(const QByteArray &line)
++void ModuleProcessProxy::handleMessage(const QJsonObject &obj)
+ {
+-    QJsonParseError err;
+-    QJsonDocument doc = QJsonDocument::fromJson(line, &err);
+-    if (err.error != QJsonParseError::NoError || !doc.isObject())
+-    {
+-        qWarning() << "ModuleProcessProxy: malformed message from worker" << _name << err.errorString();
+-        return;
+-    }
+-    QJsonObject obj = doc.object();
+-
++    // A worker refused for its version is ending: nothing it says is read.
++    if (_refused) return;
+     // A worker that accepted to rest is ending: its last words, the dm of its
+     // destructor among them, are not for anyone.
+     if (_rest == RestState::Stopping && _restAccepted) return;
+ 
+-    if (obj["cmd"].toString() == "restAnswer")
++    switch (OST::Envelope::kindOf(obj))
+     {
+-        _restAnswerGuard->stop();
+-        if (_rest != RestState::Stopping) return;
+-        if (obj["accepted"].toBool())
++        case OST::Envelope::Kind::RestAnswer:
+         {
+-            _lastDump = obj["dump"];
+-            _restoreData = obj["restore"].toObject();
+-            _restAccepted = true;
+-            if (_pendingDumpLoop) _pendingDumpLoop->quit();
+-            // The worker ends by itself; a stuck one is ended, the same two
+-            // steps as requestTerminate().
+-            QTimer::singleShot(2000, this, [this]()
++            _restAnswerGuard->stop();
++            if (_rest != RestState::Stopping) return;
++            const OST::Envelope::RestAnswer answer = OST::Envelope::RestAnswer::fromJson(obj);
++            if (answer.accepted)
+             {
+-                if (_rest == RestState::Stopping && isRunning()) _process->terminate();
+-            });
+-            QTimer::singleShot(4000, this, [this]()
++                _lastDump = answer.dump;
++                _restoreData = answer.values.toJson();
++                _restAccepted = true;
++                if (_pendingDumpLoop) _pendingDumpLoop->quit();
++                // The worker ends by itself; a stuck one is ended, the same two
++                // steps as requestTerminate().
++                QTimer::singleShot(2000, this, [this]()
++                {
++                    if (_rest == RestState::Stopping && isRunning()) _process->terminate();
++                });
++                QTimer::singleShot(4000, this, [this]()
++                {
++                    if (_rest == RestState::Stopping && isRunning()) _process->kill();
++                });
++            }
++            else
+             {
+-                if (_rest == RestState::Stopping && isRunning()) _process->kill();
+-            });
+-        }
+-        else
+-        {
+-            _rest = RestState::Awake;
+-            flushPendingOrders();
+-            armRest(obj["retryMs"].toInt());
++                _rest = RestState::Awake;
++                flushPendingOrders();
++                armRest(answer.retryMs);
++            }
++            return;
+         }
+-        return;
+-    }
+ 
+-    if (obj["cmd"].toString() == "ready")
+-    {
+-        if (_rest == RestState::Waking)
++        case OST::Envelope::Kind::Ready:
++            if (_rest == RestState::Waking)
++            {
++                _wakeGuard->stop();
++                _rest = RestState::Awake;
++                removeRestoreFile();
++                emit logMessage(OST::LogLevel::Info, "Module %1 is back: %2 ms to its registration, %3 ms to take its orders",
++                                {_name, _wakeRegisteredMs, _sinceWake.elapsed()}, _name);
++                flushPendingOrders();
++                armRest();
++            }
++            return;
++
++        case OST::Envelope::Kind::Register:
+         {
+-            _wakeGuard->stop();
+-            _rest = RestState::Awake;
+-            removeRestoreFile();
+-            emit logMessage(OST::LogLevel::Info, "Module %1 is back: %2 ms to its registration, %3 ms to take its orders",
+-                            {_name, _wakeRegisteredMs, _sinceWake.elapsed()}, _name);
+-            flushPendingOrders();
++            const OST::Envelope::Register reg = OST::Envelope::Register::fromJson(obj);
++            if (reg.version != OST::Envelope::VERSION)
++            {
++                refuse(reg.version);
++                return;
++            }
++            // The module's current profile, as the worker loaded it; then each
++            // profile loaded or saved (fl, fs) below.
++            _profile = reg.profile;
++            _sinceRegistration.start();
++            _className = reg.className;
++            _families = reg.families;
++            _listensToOtherModules = reg.listens;
++            _reportsItsState = reg.reports;
++            _registered = true;
++            if (_rest == RestState::Waking && _wakeRegisteredMs < 0) _wakeRegisteredMs = _sinceWake.elapsed();
++            emit registered();
+             armRest();
++            return;
+         }
+-        return;
+-    }
+ 
+-    // The module's current profile, reported by the worker at its
+-    // registration and with each profile loaded or saved (fl, fs).
+-    if (obj.contains("profile")) _profile = obj["profile"].toString();
++        case OST::Envelope::Kind::Log:
++        {
++            const OST::Envelope::Log log = OST::Envelope::Log::fromJson(obj);
++            emit logMessage(log.level, log.message, log.args, log.context);
++            return;
++        }
+ 
+-    if (obj["evt"].toString() == "register")
+-    {
+-        _sinceRegistration.start();
+-        _className = obj["className"].toString();
+-        _families.clear();
+-        for (const QJsonValue &v : obj["families"].toArray()) _families << v.toString();
+-        _listensToOtherModules = obj["listens"].toBool();
+-        _reportsItsState = obj["reports"].toBool();
+-        _registered = true;
+-        if (_rest == RestState::Waking && _wakeRegisteredMs < 0) _wakeRegisteredMs = _sinceWake.elapsed();
+-        emit registered();
+-        armRest();
+-        return;
+-    }
++        case OST::Envelope::Kind::InterModuleRequest:
++            // The worker's module called one of its own otherModule*()
++            // helpers: Controller routes it exactly like an in-process
++            // module's interModuleRequest signal would.
++            emit interModuleRequest(OST::Envelope::interModuleRequestFromJson(obj));
++            return;
++
++        case OST::Envelope::Kind::DumpAnswer:
++            // Issue #234 - answer to this proxy's own requestFreshDump(),
++            // never broadcast (unlike the worker's spontaneous "aa" announce
++            // on connection, a module event below - that one really is
++            // new-module news for every client).
++            _pendingDumpResult = OST::Envelope::DumpAnswer::fromJson(obj).dump;
++            if (_pendingDumpLoop) _pendingDumpLoop->quit();
++            return;
+ 
+-    if (obj["cmd"].toString() == "log")
+-    {
+-        QVariantList args;
+-        for (const QJsonValue &v : obj["args"].toArray()) args << v.toVariant();
+-        emit logMessage(static_cast<OST::LogLevel>(obj["level"].toInt()), obj["message"].toString(),
+-                        args, obj["context"].toString());
+-        return;
+-    }
++        case OST::Envelope::Kind::GridQuery:
++        {
++            // Issue #234 - RemoteGlobalDatastore (moduleworker.h), on the
++            // worker's own module, relaying one of its 3 virtual grid-read
++            // calls. Answered directly from the real GlobalDatastore
++            // instance Controller already owns - both live in this same
++            // process, no further hop needed. No caching anywhere: a fresh
++            // question every time, exactly what the design note settled on
++            // instead of a local copy.
++            const OST::Envelope::GridQuery query = OST::Envelope::GridQuery::fromJson(obj);
++            OST::Envelope::GridAnswer answer;
++            if (query.fn == "float") answer.value = _globalDatastore->getGridFloat(query.prop, query.col, query.keyCol, query.keyValue);
++            else if (query.fn == "int") answer.value = static_cast<double>(_globalDatastore->getGridInt(query.prop, query.col, query.keyCol,
++                        query.keyValue));
++            else answer.value = _globalDatastore->getGridString(query.prop, query.col, query.keyCol, query.keyValue);
++            if (_socket && _socket->state() == QLocalSocket::ConnectedState) _socket->write(OST::Envelope::frame(answer.toJson()));
++            return;
++        }
+ 
+-    if (obj["cmd"].toString() == "interModuleRequest")
+-    {
+-        // Same field shape as sendExternalEvent()'s own outgoing
+-        // message below - the worker's module called one of its own
+-        // otherModule*() helpers, Controller routes it exactly like an
+-        // in-process module's interModuleRequest signal would.
+-        OST::ExtEvent event;
+-        event.ev = OST::StrToExtEvent(obj["ev"].toString());
+-        event.mod = obj["mod"].toString();
+-        event.prpkey = obj["prpkey"].toString();
+-        event.eltkey = obj["eltkey"].toString();
+-        event.lovkey = obj["lovkey"].toString();
+-        event.line = obj["line"].toInt();
+-        event.data = obj["data"].toObject();
+-        emit interModuleRequest(event);
+-        return;
+-    }
++        case OST::Envelope::Kind::ModuleEvent:
++        {
++            const OST::Envelope::ModuleEvent event = OST::Envelope::ModuleEvent::fromJson(obj);
++            // A profile loaded or saved: the module's current profile.
++            if (event.evt == OST::EvType::fl || event.evt == OST::EvType::fs) _profile = event.profile;
++            emit moduleEventReceived(event);
++            return;
++        }
+ 
+-    if (obj["cmd"].toString() == "dumpAnswer")
+-    {
+-        // Issue #234 - answer to this proxy's own requestFreshDump(),
+-        // never broadcast (unlike the worker's spontaneous "aa" announce
+-        // on connection, handled by the plain moduleEventEnvelope() path
+-        // below - that one really is new-module news for every client).
+-        _pendingDumpResult = obj["dump"];
+-        if (_pendingDumpLoop) _pendingDumpLoop->quit();
+-        return;
++        default:
++            qWarning() << "ModuleProcessProxy: message of no known kind from worker" << _name << "ignored";
++            return;
+     }
++}
+ 
+-    if (obj["cmd"].toString() == "globalDatastoreGridQuery")
++// A worker that speaks another version of the envelope than this build: what it
++// says cannot be trusted to mean what this build reads, so nothing of it is.
++// The module is not registered (no list names it, a DU leaves it out), its
++// worker is asked to end and its end is no fall (onProcessFinished()): nothing
++// restarts it, neither the restart of a fall nor the wake of a module on demand.
++// The proxy stays, with what saveConf() needs: a CS keeps the module in its
++// configuration, and the next load of the module (ML, CL) starts a worker again.
++void ModuleProcessProxy::refuse(int version)
++{
++    _refused = true;
++    _registered = false;
++    _restTimer->stop();
++    _restAnswerGuard->stop();
++    _wakeGuard->stop();
++    _rest = RestState::Awake;
++    emit logMessage(OST::LogLevel::Error,
++                    "Module %1 refused: its worker speaks the envelope version %2, ostserver speaks version %3 - not registered, not restarted",
++                    {_name, version, OST::Envelope::VERSION}, _name);
++    if (_socket && _socket->state() == QLocalSocket::ConnectedState)
++        _socket->write(OST::Envelope::frame(OST::Envelope::Terminate().toJson()));
++    QTimer::singleShot(2000, this, [this]()
+     {
+-        // Issue #234 - RemoteGlobalDatastore (moduleworker.h), on the
+-        // worker's own module, relaying one of its 3 virtual grid-read
+-        // calls. Answered directly from the real GlobalDatastore
+-        // instance Controller already owns - both live in this same
+-        // process, no further hop needed. No caching anywhere: a fresh
+-        // question every time, exactly what the design note settled on
+-        // instead of a local copy.
+-        QString fn = obj["fn"].toString();
+-        QString prop = obj["prop"].toString(), col = obj["col"].toString();
+-        QString keyCol = obj["keyCol"].toString(), keyValue = obj["keyValue"].toString();
+-        QJsonObject answer;
+-        answer["cmd"] = "globalDatastoreGridAnswer";
+-        if (fn == "float") answer["value"] = _globalDatastore->getGridFloat(prop, col, keyCol, keyValue);
+-        else if (fn == "int") answer["value"] = static_cast<double>(_globalDatastore->getGridInt(prop, col, keyCol, keyValue));
+-        else answer["value"] = _globalDatastore->getGridString(prop, col, keyCol, keyValue);
+-        QByteArray bytes = QJsonDocument(answer).toJson(QJsonDocument::Compact);
+-        bytes += '\n';
+-        if (_socket && _socket->state() == QLocalSocket::ConnectedState) _socket->write(bytes);
+-        return;
+-    }
+-
+-    emit moduleEventEnvelope(obj);
++        if (isRunning()) _process->terminate();
++    });
++    emit refused(_name);
+ }
+ 
+ QJsonValue ModuleProcessProxy::requestFreshDump()
+ {
++    // Refused: out of the dump, as a module whose worker never registered.
++    if (_refused) return QJsonValue(QJsonValue::Undefined);
+     // A worker asked to rest: its answer carries its last dump, and a DU does
+     // not leave without it (bounded: it may also refuse, and goes on awake).
+     if (_rest == RestState::Stopping && _lastDump.isUndefined())
+@@ -434,11 +456,7 @@ QJsonValue ModuleProcessProxy::requestFreshDump()
+     // No worker to ask: its last dump, unchanged by nothing while no process runs.
+     if (_rest != RestState::Awake) return _lastDump;
+     if (!_socket || _socket->state() != QLocalSocket::ConnectedState) return QJsonValue();
+-    QJsonObject obj;
+-    obj["cmd"] = "requestDump";
+-    QByteArray bytes = QJsonDocument(obj).toJson(QJsonDocument::Compact);
+-    bytes += '\n';
+-    _socket->write(bytes);
++    _socket->write(OST::Envelope::frame(OST::Envelope::RequestDump().toJson()));
+ 
+     // Inside the nested loop below, this proxy's worker may fall: the controller
+     // deletes it (deleteLater() does run in that loop, not after).
+@@ -460,19 +478,15 @@ QJsonValue ModuleProcessProxy::requestFreshDump()
+ 
+ void ModuleProcessProxy::sendExternalEvent(const OST::ExtEvent &event)
+ {
++    if (_refused)
++    {
++        emit logMessage(OST::LogLevel::Error, "Module %1 was refused for its envelope version: %2 %3.%4 not delivered",
++                        {_name, OST::ExtEvToString(event.ev), event.prpkey, event.eltkey}, _name);
++        return;
++    }
+     if (!_socket || _socket->state() != QLocalSocket::ConnectedState) return;
+     armRest();
+-    QJsonObject obj;
+-    obj["ev"] = OST::ExtEvToString(event.ev);
+-    obj["mod"] = event.mod;
+-    obj["prpkey"] = event.prpkey;
+-    obj["eltkey"] = event.eltkey;
+-    obj["lovkey"] = event.lovkey;
+-    obj["line"] = event.line;
+-    obj["data"] = event.data;
+-    QByteArray bytes = QJsonDocument(obj).toJson(QJsonDocument::Compact);
+-    bytes += '\n';
+-    _socket->write(bytes);
++    _socket->write(OST::Envelope::frame(OST::Envelope::orderToJson(event)));
+ }
+ 
+ void ModuleProcessProxy::sendOtherModuleEvent(OST::EvType evt, const QString &mod, const QString &prp,
+@@ -481,20 +495,17 @@ void ModuleProcessProxy::sendOtherModuleEvent(OST::EvType evt, const QString &mo
+     // A module's list changed (lc) is not relayed to the workers: no module reads the lists of
+     // another, and each lc carries the whole list. With fifteen modules, they were nine tenths of
+     // what the controller relayed at the start, written to the workers' sockets faster than the
+-    // workers read them. The clients still receive them (Controller's moduleEventEnvelope).
++    // workers read them. The clients still receive them (Controller's moduleEventReceived).
+     if (evt == OST::EvType::lc) return;
+-    if (!_socket || _socket->state() != QLocalSocket::ConnectedState) return;
+-    QJsonObject obj;
+-    obj["cmd"] = "otherModuleEvent";
+-    obj["evt"] = static_cast<int>(evt);
+-    obj["mod"] = mod;
+-    obj["prp"] = prp;
+-    obj["elt"] = elt;
+-    obj["data"] = QJsonValue::fromVariant(data);
+-    obj["line"] = line;
+-    QByteArray bytes = QJsonDocument(obj).toJson(QJsonDocument::Compact);
+-    bytes += '\n';
+-    _socket->write(bytes);
++    if (_refused || !_socket || _socket->state() != QLocalSocket::ConnectedState) return;
++    OST::Envelope::OtherModuleEventMessage message;
++    message.evt = evt;
++    message.mod = mod;
++    message.prp = prp;
++    message.elt = elt;
++    message.data = QJsonValue::fromVariant(data);
++    message.line = line;
++    _socket->write(OST::Envelope::frame(message.toJson()));
+ }
+ 
+ void ModuleProcessProxy::requestTerminate()
+@@ -507,13 +518,7 @@ void ModuleProcessProxy::requestTerminate()
+         return;
+     }
+     if (_socket && _socket->state() == QLocalSocket::ConnectedState)
+-    {
+-        QJsonObject obj;
+-        obj["cmd"] = "terminate";
+-        QByteArray bytes = QJsonDocument(obj).toJson(QJsonDocument::Compact);
+-        bytes += '\n';
+-        _socket->write(bytes);
+-    }
++        _socket->write(OST::Envelope::frame(OST::Envelope::Terminate().toJson()));
+     // Grace period for the worker to exit on its own request above;
+     // QProcess::terminate() (SIGTERM) as a fallback if it's still
+     // running after that - same two-step pattern already used for the
+@@ -539,6 +544,8 @@ void ModuleProcessProxy::onProcessFinished(int exitCode, QProcess::ExitStatus ex
+         deleteLater();
+         return;
+     }
++    // Refused for its version: the end it was asked for, no fall.
++    if (_refused) return;
+     // Asked to rest and accepted: not a fall, whatever its exit said.
+     if (_rest == RestState::Stopping && _restAccepted)
+     {
+diff --git a/src/moduleprocessproxy.h b/src/moduleprocessproxy.h
+index 9dd06e67..6c953ce4 100644
+--- a/src/moduleprocessproxy.h
++++ b/src/moduleprocessproxy.h
+@@ -11,6 +11,7 @@
+ #include <QPointer>
+ #include <QList>
+ #include "model/element/common.h"
++#include "moduleenvelope.h"
+ 
+ class QEventLoop;
+ class QTimer;
+@@ -40,7 +41,7 @@ class ModuleProcessProxy : public QObject
+         // globalDatastore: Controller's own real GlobalDatastore
+         // instance (not owned by this class) - answers this worker's
+         // getGridString()/getGridFloat()/getGridInt() relay directly,
+-        // see handleIncomingLine()'s "globalDatastoreGridQuery" case and
++        // see handleMessage()'s GridQuery case and
+         // RemoteGlobalDatastore (moduleworker.h) on the worker side. No
+         // signal round-trip through Controller needed: both objects live
+         // in this same process.
+@@ -129,7 +130,7 @@ class ModuleProcessProxy : public QObject
+         // module (see that function's own comment for what's NOT
+         // replicated yet in this first pass: the otherModuleEvent
+         // rebroadcast to sibling modules).
+-        void moduleEventEnvelope(QJsonObject envelope);
++        void moduleEventReceived(OST::Envelope::ModuleEvent event);
+         // The worker's own "register" message arrived - className()/
+         // families() are valid from this point on. Controller does the
+         // same loadedModules-*/loadedFamilies-* LOV bookkeeping
+@@ -143,6 +144,9 @@ class ModuleProcessProxy : public QObject
+         // The module has gone to rest: not a fall, restartFallenModule() does not
+         // count it, and a worker that reached it had nothing wrong.
+         void restReached(QString moduleName);
++        // Its worker speaks another version of the envelope: refused, logged,
++        // asked to end; not a fall (crashed() is not emitted for its end).
++        void refused(QString moduleName);
+         // Issue #234/#235 - the worker's own module called one of
+         // Basemodule's otherModule*() helpers (otherModuleSetValue() and
+         // friends): its interModuleRequest signal fired locally inside
+@@ -166,7 +170,8 @@ class ModuleProcessProxy : public QObject
+         void onProcessError(QProcess::ProcessError error);
+ 
+     private:
+-        void handleIncomingLine(const QByteArray &line);
++        void handleMessage(const QJsonObject &message);
++        void refuse(int version);
+         enum class RestState { Awake, Stopping, Resting, Waking };
+         void startWorker(bool resume);
+         void armRest(int ms = -1);
+@@ -191,6 +196,7 @@ class ModuleProcessProxy : public QObject
+         QStringList _families;
+         bool _registered = false;
+         bool _terminateRequested = false;
++        bool _refused = false;
+         bool _onDemand = false;
+         int _restDelayMs = 0;
+         RestState _rest = RestState::Awake;
+diff --git a/src/moduleworker.cpp b/src/moduleworker.cpp
+index 4933e8a4..435d2a3e 100644
+--- a/src/moduleworker.cpp
++++ b/src/moduleworker.cpp
+@@ -8,6 +8,7 @@
+ #include <QDebug>
+ #include <QFile>
+ #include "modulejsondumper.h"
++#include "moduleenvelope.h"
+ 
+ RemoteGlobalDatastore::RemoteGlobalDatastore(ModuleWorker *worker)
+     : Basemodule("GlobalDatastore", "Global data", "default", QVariantMap()), _worker(worker)
+@@ -126,9 +127,7 @@ bool ModuleWorker::start()
+             static const qint64 READY_BOUND_MS = 10000;
+             if (!_socket || _socket->state() != QLocalSocket::ConnectedState) return;
+             if (!_mod->readyForOrders() && since->elapsed() < READY_BOUND_MS) return;
+-            QJsonObject ready;
+-            ready["cmd"] = "ready";
+-            sendEnvelope(ready);
++            sendEnvelope(OST::Envelope::Ready().toJson());
+             poll->stop();
+             poll->deleteLater();
+             delete since;
+@@ -157,135 +156,111 @@ void ModuleWorker::onDisconnected()
+ void ModuleWorker::onReadyRead()
+ {
+     _recvBuffer += _socket->readAll();
+-    int idx;
+-    while ((idx = _recvBuffer.indexOf('\n')) >= 0)
++    QJsonObject message;
++    QString error;
++    while (OST::Envelope::takeMessage(_recvBuffer, message, error))
+     {
+-        QByteArray line = _recvBuffer.left(idx);
+-        _recvBuffer.remove(0, idx + 1);
+-        if (!line.isEmpty()) handleIncomingLine(line);
++        if (!error.isEmpty())
++        {
++            qWarning() << "ModuleWorker: malformed message from Controller, ignored:" << error;
++            continue;
++        }
++        handleMessage(message);
+     }
+ }
+ 
+-void ModuleWorker::handleIncomingLine(const QByteArray &line)
++void ModuleWorker::handleMessage(const QJsonObject &obj)
+ {
+-    QJsonParseError err;
+-    QJsonDocument doc = QJsonDocument::fromJson(line, &err);
+-    if (err.error != QJsonParseError::NoError || !doc.isObject())
++    switch (OST::Envelope::kindOf(obj))
+     {
+-        qWarning() << "ModuleWorker: malformed message from Controller, ignored:" << err.errorString();
+-        return;
+-    }
+-    QJsonObject obj = doc.object();
++        case OST::Envelope::Kind::Terminate:
++            // See onDisconnected()'s own comment: a plain process exit is
++            // enough, no need to go through killMe() (and its known leak,
++            // issue #233 - moot here, the whole process is about to go away).
++            QCoreApplication::quit();
++            return;
+ 
+-    if (obj["cmd"].toString() == "terminate")
+-    {
+-        // See onDisconnected()'s own comment: a plain process exit is
+-        // enough, no need to go through killMe() (and its known leak,
+-        // issue #233 - moot here, the whole process is about to go away).
+-        QCoreApplication::quit();
+-        return;
+-    }
++        case OST::Envelope::Kind::Rest:
++        {
++            // The controller's rest of an on-demand module: accepted only if the
++            // module has been doing nothing for afterMs, which closes the window of
++            // an order or a state change the controller has not heard of yet. Refused
++            // otherwise: retryMs says when to ask again. The dump answers a page's DU
++            // while no process runs.
++            const qint64 afterMs = OST::Envelope::Rest::fromJson(obj).afterMs;
++            OST::Envelope::RestAnswer answer;
++            if (_mod->isBusy() || _sinceActivity.elapsed() < afterMs)
++            {
++                answer.accepted = false;
++                answer.retryMs = static_cast<int>(_mod->isBusy() ? afterMs : qMax<qint64>(afterMs - _sinceActivity.elapsed(), 500));
++                sendEnvelope(answer.toJson());
++                return;
++            }
++            answer.accepted = true;
++            answer.dump = OST::ModuleJsonDumper(OST::EvType::aa, QVariant(), nullptr, nullptr, nullptr, _mod);
++            // Its current values: a profile's, in saveProfile()'s shape, and those of
++            // the properties the pages write and no profile keeps (no grid among
++            // them: searches and lists of results, not values worth keeping).
++            answer.values.profile = OST::ModuleJsonDumper(OST::EvType::pr, QVariant(), nullptr, nullptr, nullptr, _mod);
++            answer.values.changed = _mod->getCurrentProfileChanged();
++            const QJsonObject properties = answer.dump.toObject()["p"].toObject();
++            for (auto prop = properties.constBegin(); prop != properties.constEnd(); ++prop)
++            {
++                auto *base = _mod->getStore().value(prop.key(), nullptr);
++                if (!base || base->hasProfile() || base->permission() == OST::Permission::ReadOnly || base->hasGrid()) continue;
++                QJsonObject values;
++                const QJsonObject elements = prop.value().toObject()["e"].toObject();
++                for (auto elt = elements.constBegin(); elt != elements.constEnd(); ++elt)
++                    values[elt.key()] = elt.value().toObject()["value"];
++                answer.values.extra[prop.key()] = values;
++            }
++            sendEnvelope(answer.toJson());
++            _socket->flush();
++            _socket->waitForBytesWritten(1000);
++            QCoreApplication::quit();
++            return;
++        }
+ 
+-    if (obj["cmd"].toString() == "rest")
+-    {
+-        // The controller's rest of an on-demand module: accepted only if the
+-        // module has been doing nothing for afterMs, which closes the window of
+-        // an order or a state change the controller has not heard of yet. Refused
+-        // otherwise: retryMs says when to ask again. The dump answers a page's DU
+-        // while no process runs.
+-        const qint64 afterMs = obj["afterMs"].toInt();
+-        QJsonObject answer;
+-        answer["cmd"] = "restAnswer";
+-        if (_mod->isBusy() || _sinceActivity.elapsed() < afterMs)
++        case OST::Envelope::Kind::OtherModuleEvent:
+         {
+-            answer["accepted"] = false;
+-            answer["retryMs"] = static_cast<int>(_mod->isBusy() ? afterMs : qMax<qint64>(afterMs - _sinceActivity.elapsed(), 500));
+-            sendEnvelope(answer);
++            // Issue #235 - a Controller::otherModuleEvent broadcast (any
++            // module's event, see ModuleProcessProxy::sendOtherModuleEvent())
++            // - called directly, same effect as an in-process module's own
++            // direct signal/slot connection to this method.
++            const OST::Envelope::OtherModuleEventMessage event = OST::Envelope::OtherModuleEventMessage::fromJson(obj);
++            _mod->onOtherModuleEvent(event.evt, event.mod, event.prp, event.elt, event.data.toVariant(), event.line);
+             return;
+         }
+-        answer["accepted"] = true;
+-        const QJsonValue dump = OST::ModuleJsonDumper(OST::EvType::aa, QVariant(), nullptr, nullptr, nullptr, _mod);
+-        answer["dump"] = dump;
+-        // Its current values: a profile's, in saveProfile()'s shape, and those of
+-        // the properties the pages write and no profile keeps (no grid among
+-        // them: searches and lists of results, not values worth keeping).
+-        QJsonObject restore;
+-        restore["profile"] = OST::ModuleJsonDumper(OST::EvType::pr, QVariant(), nullptr, nullptr, nullptr, _mod);
+-        restore["changed"] = _mod->getCurrentProfileChanged();
+-        QJsonObject extra;
+-        const QJsonObject properties = dump.toObject()["p"].toObject();
+-        for (auto prop = properties.constBegin(); prop != properties.constEnd(); ++prop)
++
++        case OST::Envelope::Kind::RequestDump:
+         {
+-            auto *base = _mod->getStore().value(prop.key(), nullptr);
+-            if (!base || base->hasProfile() || base->permission() == OST::Permission::ReadOnly || base->hasGrid()) continue;
+-            QJsonObject values;
+-            const QJsonObject elements = prop.value().toObject()["e"].toObject();
+-            for (auto elt = elements.constBegin(); elt != elements.constEnd(); ++elt)
+-                values[elt.key()] = elt.value().toObject()["value"];
+-            extra[prop.key()] = values;
++            // Issue #234 - Controller needs this module's current state
++            // right now, to answer one specific client's DU - distinct
++            // from sendFullDump()'s own unprompted "aa" announce
++            // (onConnected(), meant to reach every already-connected
++            // client): this one must go back only to whoever asked, never
++            // broadcast. Straight from the live _mod pointer, nothing
++            // cached.
++            sendEnvelope(dumpAnswer(OST::Envelope::RequestDump::fromJson(obj)));
++            return;
+         }
+-        restore["extra"] = extra;
+-        answer["restore"] = restore;
+-        sendEnvelope(answer);
+-        _socket->flush();
+-        _socket->waitForBytesWritten(1000);
+-        QCoreApplication::quit();
+-        return;
+-    }
+ 
+-    if (obj["cmd"].toString() == "otherModuleEvent")
+-    {
+-        // Issue #235 - a Controller::otherModuleEvent broadcast (any
+-        // module's event, see ModuleProcessProxy::sendOtherModuleEvent())
+-        // - called directly, same effect as an in-process module's own
+-        // direct signal/slot connection to this method.
+-        _mod->onOtherModuleEvent(
+-            static_cast<OST::EvType>(obj["evt"].toInt()),
+-            obj["mod"].toString(),
+-            obj["prp"].toString(),
+-            obj["elt"].toString(),
+-            obj["data"].toVariant(),
+-            obj["line"].toInt()
+-        );
+-        return;
+-    }
++        case OST::Envelope::Kind::GridAnswer:
++            // Issue #234 - answer to this worker's own
++            // queryGlobalDatastoreGrid(), see RemoteGlobalDatastore.
++            _pendingGridQueryResult = OST::Envelope::GridAnswer::fromJson(obj).value.toVariant();
++            if (_pendingGridQueryLoop) _pendingGridQueryLoop->quit();
++            return;
+ 
+-    if (obj["cmd"].toString() == "requestDump")
+-    {
+-        // Issue #234 - Controller needs this module's current state
+-        // right now, to answer one specific client's DU - distinct
+-        // from sendFullDump()'s own unprompted "aa" announce
+-        // (onConnected(), meant to reach every already-connected
+-        // client): this one must go back only to whoever asked, never
+-        // broadcast. Straight from the live _mod pointer, nothing
+-        // cached.
+-        QJsonObject answer;
+-        answer["cmd"] = "dumpAnswer";
+-        answer["dump"] = OST::ModuleJsonDumper(OST::EvType::aa, QVariant(), nullptr, nullptr, nullptr, _mod);
+-        sendEnvelope(answer);
+-        return;
+-    }
++        case OST::Envelope::Kind::Order:
++            _sinceActivity.start();
++            _mod->onExternalEventRoot(OST::Envelope::orderFromJson(obj));
++            return;
+ 
+-    if (obj["cmd"].toString() == "globalDatastoreGridAnswer")
+-    {
+-        // Issue #234 - answer to this worker's own
+-        // queryGlobalDatastoreGrid(), see RemoteGlobalDatastore.
+-        _pendingGridQueryResult = obj["value"].toVariant();
+-        if (_pendingGridQueryLoop) _pendingGridQueryLoop->quit();
+-        return;
++        default:
++            // Not for a worker: ignored rather than crash on it.
++            return;
+     }
+-
+-    if (!obj.contains("ev")) return; // not an ExtEvent - ignore unknown messages rather than crash on one
+-    OST::ExtEvent event;
+-    event.ev = OST::StrToExtEvent(obj["ev"].toString());
+-    event.mod = obj["mod"].toString();
+-    event.prpkey = obj["prpkey"].toString();
+-    event.eltkey = obj["eltkey"].toString();
+-    event.lovkey = obj["lovkey"].toString();
+-    event.line = obj["line"].toInt();
+-    event.data = obj["data"].toObject();
+-    _sinceActivity.start();
+-    _mod->onExternalEventRoot(event);
+ }
+ 
+ void ModuleWorker::onModuleEvent(OST::EvType evt, QVariant data, OST::ElementBase *elt,
+@@ -293,105 +268,57 @@ void ModuleWorker::onModuleEvent(OST::EvType evt, QVariant data, OST::ElementBas
+ {
+     if (prp && prp->key() == "signals") _sinceActivity.start();
+ 
+-    QJsonObject envelope;
+-    envelope["evt"] = OST::EvToString(evt);
+-    // Raw enum value too - no string->EvType parser exists in common.h
+-    // (unlike StrToExtEvent for the client-facing ExtEvType), simplest to
+-    // just carry the int across rather than add one only for this.
+-    envelope["evtInt"] = static_cast<int>(evt);
+-    envelope["module"] = _name;
+-    envelope["prop"] = prp ? prp->key() : QString();
+-    envelope["elt"] = elt ? elt->key() : QString();
+-    envelope["line"] = (evt == OST::EvType::gu) ? data.toInt() : 0;
+-    // A profile loaded or saved changes the module's current profile:
+-    // the controller keeps it (ModuleProcessProxy::profile()).
+-    if (evt == OST::EvType::fl || evt == OST::EvType::fs) envelope["profile"] = mod->getCurrentProfile();
+-    // Exactly what WShandler::onModuleEvent (wshandler.cpp) would have
+-    // sent to every connected client for an in-process module - built
+-    // here, in this process, because this is the one place the live
+-    // elt/prp/lov/mod pointers this call needs are actually valid.
+-    // Controller only relays it, never reconstructs it.
+-    QJsonValue clientDump = OST::ModuleJsonDumper(evt, data, elt, prp, lov, mod);
+-    // Bare dumper result, unwrapped - Controller::getModulesDump() (an
+-    // "aa" envelope only) caches exactly this, same shape it would read
+-    // from a live Basemodule* for an in-process module. clientJson below
+-    // is the wrapped, ready-to-broadcast version for everything else.
+-    if (evt == OST::EvType::aa) envelope["dump"] = clientDump;
+-    QJsonObject wire;
+-    QJsonObject inner;
+-    if (evt != OST::EvType::dm) inner[mod->getModuleName()] = clientDump;
+-    else inner[data.toString()] = clientDump;
+-    wire[OST::EvToString(evt)] = inner;
+-    envelope["clientJson"] = wire;
+-
+-    // Issue #235 - what the other modules receive of this event, built here
+-    // because this is the one place the live elt/prp/lov/mod pointers it
+-    // needs are valid, by the same OtherModuleEventDumper() the controller
+-    // calls for a module in its own process: Controller relays it via its
+-    // otherModuleEvent signal (wired to every module, isolated or not), it
+-    // never reconstructs it. Different from clientJson above for several
+-    // event types: a module's onOtherModuleEvent() reads the bare property
+-    // (Sequencer::onOtherModuleEvent()'s `data.toJsonValue().toObject()["e"]`
+-    // for an "ea"), not ModuleJsonDumper's {"p":{...}}-wrapped one.
+-    const OST::OtherModuleEvent other = OST::OtherModuleEventDumper(evt, data, elt, prp, lov, mod);
+-    envelope["otherEvtModule"] = other.module;
+-    envelope["otherEvtProp"] = other.prop;
+-    envelope["otherEvtElt"] = other.elt;
+-    envelope["otherEvtLine"] = other.line;
+-    envelope["otherEvtPayload"] = other.payload;
+-
+-    sendEnvelope(envelope);
++    // Built here, in this process, because this is the one place the live
++    // elt/prp/lov/mod pointers it needs are valid: what the clients receive
++    // (exactly what WShandler::onModuleEvent sends for a module in
++    // ostserver's process) and what the other modules receive (the same
++    // OtherModuleEventDumper() the controller calls for a module in its own
++    // process). Controller only relays both, never reconstructs them.
++    sendEnvelope(OST::Envelope::ModuleEvent::fromModule(evt, data, elt, prp, lov, mod).toJson());
+ }
+ 
+ void ModuleWorker::onInterModuleRequest(OST::ExtEvent event)
+ {
+-    // Same field shape sendEnvelope()'s ExtEvent messages already use in
+-    // the other direction (Controller -> worker) - ModuleProcessProxy's
+-    // own handleIncomingLine() rebuilds the exact same OST::ExtEvent from
+-    // this on Controller's side.
+-    QJsonObject obj;
+-    obj["cmd"] = "interModuleRequest";
+-    obj["ev"] = OST::ExtEvToString(event.ev);
+-    obj["mod"] = event.mod;
+-    obj["prpkey"] = event.prpkey;
+-    obj["eltkey"] = event.eltkey;
+-    obj["lovkey"] = event.lovkey;
+-    obj["line"] = event.line;
+-    obj["data"] = event.data;
+-    sendEnvelope(obj);
++    // The same OST::ExtEvent an order carries the other way, which
++    // ModuleProcessProxy reads back for the controller to route.
++    sendEnvelope(OST::Envelope::interModuleRequestToJson(event));
+ }
+ 
+ void ModuleWorker::onLogSignal(OST::LogLevel level, const QString &message,
+                                const QVariantList &args, const QString &context)
+ {
+-    QJsonObject obj;
+-    obj["cmd"] = "log";
+-    obj["level"] = static_cast<int>(level);
+-    obj["message"] = message;
+-    obj["args"] = QJsonArray::fromVariantList(args);
+-    obj["context"] = context;
+-    sendEnvelope(obj);
++    OST::Envelope::Log log;
++    log.level = level;
++    log.message = message;
++    log.args = args;
++    log.context = context;
++    sendEnvelope(log.toJson());
+ }
+ 
+ void ModuleWorker::sendRegistration()
+ {
+-    QJsonObject obj;
+-    obj["evt"] = "register";
+-    obj["module"] = _name;
+-    obj["className"] = _mod->getClassName();
+-    obj["lib"] = _lib;
++    OST::Envelope::Register reg;
++    // A test hook, for OST's bench: the version announced instead of this
++    // build's, to see a worker of another version refused. Never set
++    // otherwise.
++    const QByteArray forcedVersion = qgetenv("OST_TEST_ENVELOPE_VERSION");
++    if (!forcedVersion.isEmpty()) reg.version = forcedVersion.toInt();
++    reg.module = _name;
++    reg.className = _mod->getClassName();
++    reg.lib = _lib;
+     // The profile the module runs on, as it loaded it: the controller
+     // keeps it, saveConf() saves it (ModuleProcessProxy::profile()).
+-    obj["profile"] = _mod->getCurrentProfile();
+-    QJsonArray families;
+-    for (const QString &f : _mod->getFamilies()) families.append(f);
+-    obj["families"] = families;
+-    // Whether the module reads the other modules' events: the controller
+-    // relays them to this worker only then.
+-    obj["listens"] = _mod->listensToOtherModules();
+-    // Whether it says when it works: the controller stops it only then.
+-    obj["reports"] = _mod->reportsItsState();
+-    sendEnvelope(obj);
++    reg.profile = _mod->getCurrentProfile();
++    reg.families = _mod->getFamilies();
++    reg.listens = _mod->listensToOtherModules();
++    reg.reports = _mod->reportsItsState();
++    sendEnvelope(reg.toJson());
++}
++
++QJsonObject ModuleWorker::dumpAnswer(const OST::Envelope::RequestDump &request) const
++{
++    return OST::Envelope::DumpAnswer::answering(request, OST::ModuleJsonDumper(OST::EvType::aa, QVariant(), nullptr, nullptr,
++            nullptr, _mod)).toJson();
+ }
+ 
+ void ModuleWorker::sendFullDump()
+@@ -402,22 +329,19 @@ void ModuleWorker::sendFullDump()
+ void ModuleWorker::sendEnvelope(const QJsonObject &obj)
+ {
+     if (!_socket || _socket->state() != QLocalSocket::ConnectedState) return;
+-    QByteArray bytes = QJsonDocument(obj).toJson(QJsonDocument::Compact);
+-    bytes += '\n';
+-    _socket->write(bytes);
++    _socket->write(OST::Envelope::frame(obj));
+ }
+ 
+ QVariant ModuleWorker::queryGlobalDatastoreGrid(const QString &fn, const QString &propName, const QString &colName,
+         const QString &keyCol, const QString &keyValue)
+ {
+-    QJsonObject obj;
+-    obj["cmd"] = "globalDatastoreGridQuery";
+-    obj["fn"] = fn;
+-    obj["prop"] = propName;
+-    obj["col"] = colName;
+-    obj["keyCol"] = keyCol;
+-    obj["keyValue"] = keyValue;
+-    sendEnvelope(obj);
++    OST::Envelope::GridQuery query;
++    query.fn = fn;
++    query.prop = propName;
++    query.col = colName;
++    query.keyCol = keyCol;
++    query.keyValue = keyValue;
++    sendEnvelope(query.toJson());
+ 
+     QEventLoop loop;
+     _pendingGridQueryLoop = &loop;
+diff --git a/src/moduleworker.h b/src/moduleworker.h
+index 95daa972..8d4b9eb6 100644
+--- a/src/moduleworker.h
++++ b/src/moduleworker.h
+@@ -7,6 +7,7 @@
+ #include <QJsonObject>
+ #include <QElapsedTimer>
+ #include "basemodule.h"
++#include "moduleenvelope.h"
+ 
+ class QEventLoop;
+ class ModuleWorker;
+@@ -142,7 +143,9 @@ class ModuleWorker : public QObject
+         void sendEnvelope(const QJsonObject &obj);
+         void sendRegistration();
+         void sendFullDump();
+-        void handleIncomingLine(const QByteArray &line);
++        // The answer to a DU's request: the module's dump, now.
++        QJsonObject dumpAnswer(const OST::Envelope::RequestDump &request) const;
++        void handleMessage(const QJsonObject &message);
+ 
+         QString _lib, _name, _label, _profile, _webroot, _dbPath;
+         int _minFreePercent;
+-- 
+2.53.0
+

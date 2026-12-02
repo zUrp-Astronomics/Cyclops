@@ -1,0 +1,138 @@
+From 98558f32c628323fdee28b9677feb6de4f3116bd Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Thu, 29 Oct 2026 14:52:17 +0100
+Subject: [PATCH] Protect the elements' values with a mutex against
+ cross-thread access
+
+Problem: an element's value is written from INDI callbacks, on the INDI
+client's own socket thread, and read on the Qt main thread for every
+JSON dump - the module's events, a client's DU. Nothing orders the two:
+a value read while it is written is a data race, and for the values
+that are objects - an ElementImg's ImgData and its QString URLs,
+refreshed at each captured frame, an ElementString's QString - a read
+during a write can copy a string being freed.
+
+Root cause: the same as the two crashes of !273, on the third container
+that MR names: ElementTemplate<T> stores its value in a plain member,
+mValue, written by setValue() from IndiModule's callbacks
+(INDI::BaseClient's, on libindi's thread) and returned by value() on the
+main thread, unsynchronized.
+
+Fix: as !273 did for LovSingle::mLov and Datastore::mStore, a QMutex in
+ElementTemplate<T> guards every access to mValue: value(), the setValue()
+of ElementTemplateNumeric and ElementTemplateNotNumeric, and
+ElementString's own setValue(); the lock is released before any emit.
+Every element type is covered, ElementImg first among them (an
+ElementTemplateNotNumeric<ImgData>). No module's code changes. The
+lifetime of a property read then deleted, the residual risk !273 leaves
+aside, is not addressed here either.
+
+Verification: a test of OST's bench (5_App/ost of the Cyclops
+repository, element_race_test.cpp, built against libostbasemodule): an
+ElementImg and an ElementString written on one thread and read on
+another for 5 s, every field of a value stamped with one counter. With
+this change, about 1.7 million reads, none torn. Without it, the test
+dies within the first second on a corrupted heap ("corrupted
+double-linked list", "double free or corruption"), six runs out of six:
+the crash !273 hunted, on the element's value. Proved on the base alone
+and stacked with the series.
+
+Rebased on 2579a243 without change.
+
+Lot: L2
+Depends on: none
+---
+ libs/model/element/elementstring.cpp |  7 +++++--
+ libs/model/element/elementtemplate.h | 30 ++++++++++++++++++++++------
+ 2 files changed, 29 insertions(+), 8 deletions(-)
+
+diff --git a/libs/model/element/elementstring.cpp b/libs/model/element/elementstring.cpp
+index a094feda..99c768cf 100644
+--- a/libs/model/element/elementstring.cpp
++++ b/libs/model/element/elementstring.cpp
+@@ -39,8 +39,11 @@ bool ElementString::lovClear()
+ }
+ bool ElementString::setValue(const QString &value, const bool &emitEvent)
+ {
+-    ElementTemplate<QString>::mValue = value;
+-    setNull(value.isEmpty());
++    {
++        QMutexLocker locker(&this->mValueMutex);
++        ElementTemplate<QString>::mValue = value;
++        setNull(value.isEmpty());
++    }
+     if (emitEvent) emit ElementBase::eltEvent(OST::EvType::ee, QVariant(), this);
+     return true;
+ }
+diff --git a/libs/model/element/elementtemplate.h b/libs/model/element/elementtemplate.h
+index 9a848fce..bdd8a75a 100644
+--- a/libs/model/element/elementtemplate.h
++++ b/libs/model/element/elementtemplate.h
+@@ -17,6 +17,8 @@
+ 
+ #include <elementbase.h>
+ #include <lovsingle.h>
++#include <QMutex>
++#include <QMutexLocker>
+ #include <type_traits>
+ 
+ namespace  OST
+@@ -120,6 +122,7 @@ class ElementTemplate: public ElementBase
+          */
+         T value()
+         {
++            QMutexLocker locker(&mValueMutex);
+             return mValue;
+         }
+ 
+@@ -159,6 +162,13 @@ class ElementTemplate: public ElementBase
+         // an indeterminate starting value there would risk comparing
+         // against garbage instead of a real "nothing set yet" baseline.
+         T mValue = T();  /*!< Stored value of type T */
++        // mValue is written from an INDI client callback, on that
++        // connection's own socket thread (IndiModule inherits
++        // INDI::BaseClient directly), and read on the Qt main thread for
++        // every JSON dump - the hazard LovSingle::mLov and Datastore::mStore
++        // are guarded against: every access to mValue holds mValueMutex,
++        // released before any emit.
++        QMutex mValueMutex;
+ };
+ /**
+  * @class ElementTemplateNumeric
+@@ -246,9 +256,13 @@ class ElementTemplateNumeric : public ElementTemplate<T>
+                     return false;
+                 }
+             }
+-            const bool changed = valueActuallyChanged(ElementBase::isNull(), ElementTemplate<T>::mValue, value);
+-            ElementTemplate<T>::mValue = value;
+-            ElementBase::setNull(false);
++            bool changed;
++            {
++                QMutexLocker locker(&this->mValueMutex);
++                changed = valueActuallyChanged(ElementBase::isNull(), ElementTemplate<T>::mValue, value);
++                ElementTemplate<T>::mValue = value;
++                ElementBase::setNull(false);
++            }
+             if (emitEvent && changed) emit ElementBase::eltEvent(OST::EvType::ee, QVariant(), this);
+             return true;
+         }
+@@ -540,9 +554,13 @@ class ElementTemplateNotNumeric : public ElementTemplate<T>
+          */
+         bool setValue(const T &value, const bool &emitEvent)
+         {
+-            const bool changed = valueActuallyChanged(ElementBase::isNull(), ElementTemplate<T>::mValue, value);
+-            ElementTemplate<T>::mValue = value;
+-            ElementBase::setNull(false);
++            bool changed;
++            {
++                QMutexLocker locker(&this->mValueMutex);
++                changed = valueActuallyChanged(ElementBase::isNull(), ElementTemplate<T>::mValue, value);
++                ElementTemplate<T>::mValue = value;
++                ElementBase::setNull(false);
++            }
+             if (emitEvent && changed) emit ElementBase::eltEvent(OST::EvType::ee, QVariant(), this);
+             return true;
+         }
+-- 
+2.53.0
+

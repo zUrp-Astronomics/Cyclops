@@ -1,0 +1,29 @@
+# SOURCE: cyclops — 4_Firmware/image/br2-external/package/cyclops-bench/Config.in
+# AUTHOR: engineer
+# DATE: 2026-10-15
+# STATUS: active
+
+config BR2_PACKAGE_CYCLOPS_BENCH
+	bool "cyclops-bench"
+	depends on BR2_aarch64
+	depends on BR2_TOOLCHAIN_USES_GLIBC
+	depends on BR2_PACKAGE_BUSYBOX_SHOW_OTHERS # time
+	select BR2_PACKAGE_TIME
+	help
+	  The measurement of the Cyclops measurement image
+	  (4_Firmware/image/README.md): the compilation variants of
+	  cyclops-solve (package/cyclops-bench/variants.conf), each
+	  checked under qemu before it is installed, the synthetic
+	  frames and their databases, and cyclops-bench, which runs the
+	  measurement at boot and serves the page on port 80.
+
+	  Everything is built by the Rust compiler pinned by the
+	  workspace (4_Firmware/rust-toolchain.toml), not by
+	  Buildroot's rust package. 4_Firmware/ci/build-image.sh
+	  prepares what the build needs before make: the Rust targets,
+	  qemu-user, the ARMv7 toolchain, the frames.
+
+	  GNU time reads the peak memory of each pass.
+
+comment "cyclops-bench needs an aarch64 glibc toolchain"
+	depends on !BR2_aarch64 || !BR2_TOOLCHAIN_USES_GLIBC

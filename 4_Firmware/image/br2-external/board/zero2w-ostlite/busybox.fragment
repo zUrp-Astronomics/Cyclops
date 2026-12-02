@@ -1,0 +1,5 @@
+# Added to Buildroot's busybox configuration for the OST-lite measurement image.
+# pgrep: ostserver runs `pgrep -x indiserver` at start, to reuse an indiserver left by an earlier
+# ostserver (src/controller.cpp, startIndi), and in its system watch.
+CONFIG_PGREP=y
+CONFIG_PKILL=y

@@ -1,0 +1,155 @@
+From 6e285b8bfae95e8659bea57882c4ccc9415a64c7 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Tue, 24 Nov 2026 02:00:00 +0100
+Subject: [PATCH] navigator: end a goto on the mount's state after the goto,
+ not before
+
+Problem: now and then, the navigator logs "Slew finished" a few tens of
+milliseconds after "Slewing to", while the mount has only started its
+slew: it captures and solves an image taken during the slew, and a
+planner or a client reads the end of a goto that has not ended. On the
+simulators, a goto of 3 h and 20 degrees, "Slew finished" 74 ms after
+the goto was sent, the solve failed 1.4 s later, the mount still
+slewing.
+
+Root cause: the navigator ends its wait for the goto (mWaitingSlew) at
+the first update of the mount's EQUATORIAL_EOD_COORD whose state is not
+Busy (onUpdateProperty(), since a64ff7d8: before it, Ok only). A mount
+sends that vector on a period of its own, its state Idle or Ok while it
+rests: one it sent before it read the goto can come after
+sendNewNumber(), and ends the wait at once.
+
+Fix: the wait ends on a state that is not Busy once the mount was seen
+Busy since the goto was sent (mSlewBusySeen), or once the mount reports
+the position the goto asked for, within the centering's tolerance (a
+goto shorter than the driver's period may never show Busy); Alert ends
+it as before. The same for the goto of a target (slewToSelection()) and
+the centering's corrections (correctOffset()).
+
+Verification: OST's bench (5_App/ost of the Cyclops repository), the
+part gotoend: the telescope's driver behind a relay that sends the
+mount's last position at rest again before it hands the driver each
+goto, as one the driver sent between the goto and its reading of it.
+With the patch, "Slew finished" after the last of the mount's Busy
+positions (gotoend.busy_after_finished 0); without it, at once, the
+mount's Busy positions after it. Proved on the base and stacked with
+the series.
+
+Lot: L1
+---
+ src/modules/navigator/navigator.cpp | 41 ++++++++++++++++++++++++++++-
+ src/modules/navigator/navigator.h   |  5 ++++
+ 2 files changed, 45 insertions(+), 1 deletion(-)
+
+diff --git a/src/modules/navigator/navigator.cpp b/src/modules/navigator/navigator.cpp
+index 7a2fe4b5..ac3fbd1d 100644
+--- a/src/modules/navigator/navigator.cpp
++++ b/src/modules/navigator/navigator.cpp
+@@ -1,5 +1,6 @@
+ #include "navigator.h"
+ #include <QPainter>
++#include <cmath>
+ #include "version.cc"
+ 
+ // RA is circular (0-24h) - a naive subtraction of two RA values lands near
+@@ -18,6 +19,19 @@ static double wrapRaHoursDelta(double deltaHours)
+     return deltaHours;
+ }
+ 
++// Whether the position a mount reports in its EQUATORIAL_EOD_COORD (RA in
++// hours, DEC in degrees) is within toleranceArcsec of the one a goto asked.
++static bool atSlewTarget(INDI::PropertyNumber prop, double ra, double dec, double toleranceArcsec)
++{
++    auto *raW = prop.isValid() ? prop.findWidgetByName("RA") : nullptr;
++    auto *decW = prop.isValid() ? prop.findWidgetByName("DEC") : nullptr;
++    if (!raW || !decW)
++        return false;
++    double dRA = wrapRaHoursDelta(raW->value - ra) * 15.0 * std::cos(dec * M_PI / 180.0);
++    double dDEC = decW->value - dec;
++    return std::sqrt(dRA * dRA + dDEC * dDEC) * 3600.0 <= toleranceArcsec;
++}
++
+ Navigator *initialize(QString name, QString label, QString profile, QVariantMap availableModuleLibs)
+ {
+     Navigator *basemodule = new Navigator(name, label, profile, availableModuleLibs);
+@@ -34,6 +48,9 @@ Navigator::Navigator(QString name, QString label, QString profile, QVariantMap a
+       mTargetRAnow(0.0),
+       mTargetDECnow(0.0),
+       mWaitingSlew(false),
++      mSlewBusySeen(false),
++      mSlewRA(0.0),
++      mSlewDEC(0.0),
+       mWaitingFilter(false)
+ {
+ 
+@@ -433,6 +450,15 @@ void Navigator::onUpdateProperty(INDI::Property property)
+         }
+         else logWarning("TIME_UTC update missing UTC/OFFSET widget, skipping");
+     }
++    if (
++        (property.getDeviceName() == getString("devices", "mount"))
++        &&  (property.getName()   == std::string("EQUATORIAL_EOD_COORD"))
++        &&  (property.getState() == IPS_BUSY)
++        && mWaitingSlew
++    )
++    {
++        mSlewBusySeen = true;
++    }
+     if (
+         (property.getDeviceName() == getString("devices", "mount"))
+         &&  (property.getName()   == std::string("EQUATORIAL_EOD_COORD"))
+@@ -441,7 +467,14 @@ void Navigator::onUpdateProperty(INDI::Property property)
+     )
+     {
+ 
+-        if (mWaitingSlew)
++        // A mount sends its position on a period of its own, its state Idle
++        // or Ok while it rests: one it sent before it took the goto can come
++        // after sendNewNumber(), and is not the goto's end. The goto is over
++        // once the mount is no longer Busy after it was seen Busy, or when it
++        // reports the position asked for (a goto shorter than the driver's
++        // period may never show Busy); Alert always ends it.
++        if (mWaitingSlew && (property.getState() == IPS_ALERT || mSlewBusySeen
++                             || atSlewTarget(property, mSlewRA, mSlewDEC, mToleranceArcsec)))
+         {
+             mWaitingSlew = false;
+             // Not every driver settles a finished goto on IPS_OK - OnStep's
+@@ -771,6 +804,9 @@ void Navigator::slewToSelection(void)
+     decW->value = mTargetDECnow;
+ 
+     mWaitingSlew = true;
++    mSlewBusySeen = false;
++    mSlewRA = raW->value;
++    mSlewDEC = decW->value;
+     sendNewNumber(prop);
+     logInfo("Slewing to %1", {getString("target", "targetname")});
+     setStateEvent(OST::Busy, "slewing", "slew", "Slew");
+@@ -887,6 +923,9 @@ void Navigator::correctOffset(double solvedRA, double solvedDEC)
+     raW->value = newRA;
+     decW->value = decW->value - deltaDEC;
+     mWaitingSlew = true;
++    mSlewBusySeen = false;
++    mSlewRA = raW->value;
++    mSlewDEC = decW->value;
+     sendNewNumber(prop);
+ 
+     // Mount will trigger updateProperty when slew is complete
+diff --git a/src/modules/navigator/navigator.h b/src/modules/navigator/navigator.h
+index 6e70f4b8..c59467bb 100644
+--- a/src/modules/navigator/navigator.h
++++ b/src/modules/navigator/navigator.h
+@@ -95,6 +95,11 @@ class MODULE_INIT Navigator : public IndiModule
+         double mTargetRAnow;
+         double mTargetDECnow;
+         bool mWaitingSlew;
++        // The goto waited for: the mount seen Busy since it was sent, and
++        // the position it asked (RA in hours, DEC in degrees).
++        bool mSlewBusySeen;
++        double mSlewRA;
++        double mSlewDEC;
+         bool mWaitingFilter;
+ 
+ 
+-- 
+2.53.0
+

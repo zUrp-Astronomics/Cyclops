@@ -1,0 +1,659 @@
+From 05a6260ebf016d35acf20b5d5a2909b66d685a32 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Mon, 19 Oct 2026 00:34:12 +0200
+Subject: [PATCH] Add :GXDS# axes snapshot: pos, backlash and micros() under
+ one lock
+
+Problem. Relating a camera exposure to the motor shaft angle needs pos
+and backlash_movedSteps of both axes at a known instant: during a
+backlash take-up the motor turns while pos holds (StatusAxis::move()),
+so the shaft angle is pos + backlash_movedSteps. The only readouts are
+:GXDP0#..:GXDP3# and :GXDB2#/:GXDB3#: one variable per request, four to
+six requests, none timestamped, each sampled at a different instant
+(about 15-20 ms for one "state" at the 57600 baud hand-controller port).
+
+Change. New read-only debug command :GXDS# (Command_GX.cpp). It reads,
+under one cli()/sei() pair, axis 1 pos, backlash_movedSteps and target,
+the same for axis 2, then micros(), and replies with the seven values.
+micros() is the last read in the lock because Teensy 3.x's micros()
+ends with __enable_irq(): read first, it would end the lock before the
+axes are read. target is copied as a double and converted after sei().
+No state change, no EEPROM, :GXAS#, :GXDP and :GXDB unchanged. Accepted
+on every command port and in every mount state, like the other :GX
+reads.
+
+Command. :GXDS# -> 7 fields of 8 lowercase hex digits (32 bits, most
+significant digit first, two's complement for signed fields), then '#':
+micros(), pos1, backlash_movedSteps1, (long)target1, pos2,
+backlash_movedSteps2, (long)target2; 56 characters before '#'.
+Commands.md documents the fields, the shaft angle (pos +
+backlash_movedSteps) and how micros() maps to UTC when a PPS status
+command, if present, gives the micros() value and UTC second of the
+last PPS edge. Reply length 56 added by hand to
+command_reply_lengths.json, and 64 (the generator's power-of-two
+rounding) to CommandReplyLength.h and lx200_reply_lengths.dart.
+LX200Client::getAxesSnapshot(LX200AxesSnapshot&) returns the parsed
+snapshot and rejects a reply that is not 56 hex digits.
+
+Tests. New single-TU suite tests/test/test_axes_snapshot (env native),
+firmware booted, commands through processCommands():
+- the reply carries the pos, backlash_movedSteps and target set in both
+  axes' StatusAxis and a micros() taken within the call, on the USB
+  port and on Serial1, and through LX200Client::getAxesSnapshot();
+- single lock: Command_GX.cpp is built with cli(), sei() and micros()
+  instrumented and a simulated step ISR that runs at every point where
+  interrupts are enabled (sei(), a micros() call made unlocked, the
+  return of micros() as on Teensy 3.x), moving all six axis fields and
+  the micros() value from one counter; every field of the reply must
+  come from the same counter value. The test fails with two locks, with
+  no lock, with micros() read first in the lock or before cli(), and
+  every reply test fails with the command removed;
+- accepted idle, parked, tracking and during a goto; changes no state.
+
+Bench. Track at sidereal and read :GXDS# at 10 Hz for a few minutes.
+Unwrap micros() (32-bit unsigned differences): its deltas match the
+host's 100 ms request period, and axis 1 pos advances at the sidereal
+step rate (steps per axis revolution / 86164.1 s) times the micros()
+delta, within one step. Then reverse axis 1 (or
+axis 2) with a guide pulse or a slow move in the other direction:
+backlash_movedSteps of that axis changes step by step until the
+take-up is complete while its pos holds, then pos moves again; pos +
+backlash_movedSteps advances without a jump.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+Co-authored-by: LCARS-engineer <engineer@lcars.local>
+---
+ TeenAstroMainUnit/Command_GX.cpp              |  30 ++
+ TeenAstroMainUnit/Commands.md                 |  22 ++
+ .../data/command_reply_lengths.json           |   1 +
+ .../src/CommandReplyLength.h                  |   1 +
+ .../TeenAstroLX200io/src/LX200Client.cpp      |  41 ++
+ libraries/TeenAstroLX200io/src/LX200Client.h  |  14 +
+ .../lib/models/lx200_reply_lengths.dart       |   1 +
+ tests/README.md                               |   4 +
+ .../test_axes_snapshot/test_axes_snapshot.cpp | 357 ++++++++++++++++++
+ 9 files changed, 471 insertions(+)
+ create mode 100644 tests/test/test_axes_snapshot/test_axes_snapshot.cpp
+
+diff --git a/TeenAstroMainUnit/Command_GX.cpp b/TeenAstroMainUnit/Command_GX.cpp
+index 2d1f3d03..1fadfb40 100644
+--- a/TeenAstroMainUnit/Command_GX.cpp
++++ b/TeenAstroMainUnit/Command_GX.cpp
+@@ -510,6 +510,36 @@ static void Command_GX_Debug()
+     }
+     break;
+   }
++  case 'S':
++  {
++    // :GXDS# Debug snapshot of both axes, sampled under one interrupt lock:
++    // micros, axis 1 pos, backlash moved steps, target, axis 2 pos, backlash
++    // moved steps, target; each 8 hex digits (32 bits, two's complement).
++    // micros() is read last: on Teensy 3.x it re-enables interrupts on return.
++    if (commandState.command[4] != 0)
++    {
++      replyLongUnknow();
++      break;
++    }
++    long pos1, pos2;
++    int bl1, bl2;
++    double tgt1, tgt2;
++    unsigned long t;
++    cli();
++    pos1 = mount.axes.staA1.pos;
++    bl1 = mount.axes.staA1.backlash_movedSteps;
++    tgt1 = mount.axes.staA1.target;
++    pos2 = mount.axes.staA2.pos;
++    bl2 = mount.axes.staA2.backlash_movedSteps;
++    tgt2 = mount.axes.staA2.target;
++    t = micros();
++    sei();
++    sprintf(commandState.reply, "%08lx%08lx%08lx%08lx%08lx%08lx%08lx#",
++      (unsigned long)(uint32_t)t,
++      (unsigned long)(uint32_t)pos1, (unsigned long)(uint32_t)bl1, (unsigned long)(uint32_t)(long)tgt1,
++      (unsigned long)(uint32_t)pos2, (unsigned long)(uint32_t)bl2, (unsigned long)(uint32_t)(long)tgt2);
++    break;
++  }
+   case 'W':
+   {
+     // :GXDW# Get workload   :GXDW1# Get missed sidereal ticks (debug)
+diff --git a/TeenAstroMainUnit/Commands.md b/TeenAstroMainUnit/Commands.md
+index 993476e8..35e7b1f2 100644
+--- a/TeenAstroMainUnit/Commands.md
++++ b/TeenAstroMainUnit/Commands.md
+@@ -222,12 +222,34 @@ All `:GXnn#` commands are TeenAstro extensions. **Standard:** TeenAstro extensio
+ | `:GXDR1#` `:GXDR2#` | Debug requested tracking rate axis 1/2. | `float#` |
+ | `:GXDR3#` … `:GXDR6#` | Debug current rate, fstep. | `float#` |
+ | `:GXDP0#` … `:GXDP7#` | Debug position/target/delta/interval. | `long#` / `double#` |
++| `:GXDS#` | Debug snapshot of both axes and `micros()`, sampled together (see below). | 56 hex `#` |
+ | `:GXDW#` | Get workload (%). | `n%#` |
+ | `:GXDW1#` | Get missed sidereal ticks count (debug). | `long#` |
+ | `:GXDW2#` | Reset missed sidereal ticks counter. | `1#` |
+ | `:GXDW3#` | Get peak gap (worst single elapsed ticks). | `long#` |
+ | `:GXDW4#` | Reset peak gap counter. | `1#` |
+ 
++#### Axes snapshot `:GXDS#`
++Read-only, accepted on every command port and in every mount state. All fields are read under one interrupt lock, so they describe the same instant: no step interrupt runs between them. `micros()` is read last in the lock.
++
++Reply: 7 fields of 8 lowercase hex digits each (32 bits, most significant digit first, two's complement for signed fields), then `#`; 56 characters before `#`.
++
++| Chars | Field | Type |
++|-------|-------|------|
++| 0–7 | `micros()`: the firmware's monotonic microsecond counter | unsigned 32 bits, wraps every 2^32 µs (about 71.6 min) |
++| 8–15 | Axis 1 `pos`, steps | signed 32 bits |
++| 16–23 | Axis 1 `backlash_movedSteps`, steps | signed 32 bits |
++| 24–31 | Axis 1 `target`, steps, integer part | signed 32 bits |
++| 32–39 | Axis 2 `pos`, steps | signed 32 bits |
++| 40–47 | Axis 2 `backlash_movedSteps`, steps | signed 32 bits |
++| 48–55 | Axis 2 `target`, steps, integer part | signed 32 bits |
++
++Example: `0012d687000186a00000000a00018a88fffcf2c000000000fffceed8#` is `micros()` = 1234567; axis 1: pos 100000, backlash moved steps 10, target 101000; axis 2: pos -200000, backlash moved steps 0, target -201000.
++
++Motor shaft angle: `pos` is the axis position; during a backlash take-up the motor turns while `pos` holds, and `backlash_movedSteps` counts those steps. The motor shaft angle in steps is therefore `pos + backlash_movedSteps`. `target` is the integer step position the step interrupt drives `pos` to (as `:GXDP2#` / `:GXDP3#`).
++
++Time: the client unwraps `micros()` (successive snapshots less than 2^31 µs apart: add the 32-bit unsigned difference). `micros()` counts the board's crystal, it is not UTC. When the firmware has a PPS time base, a PPS status command, if present, reports the `micros()` value `m` of the last PPS edge and the UTC second `S` of that edge; then a snapshot taken after that edge, with `micros()` = `t`, is at UTC `S + (uint32)(t − m) / 1e6` seconds. With two PPS edges `(m1, S1)`, `(m2, S2)`, `S1 + (uint32)(t − m1) · (S2 − S1) / (uint32)(m2 − m1)` also removes the crystal's rate error. Without a PPS time base, the host can only bracket the snapshot by its own clock between sending `:GXDS#` and receiving `#`.
++
+ ### Instrument position
+ | Syntax | Description | Returns |
+ |--------|-------------|---------|
+diff --git a/libraries/TeenAstroCommandDef/data/command_reply_lengths.json b/libraries/TeenAstroCommandDef/data/command_reply_lengths.json
+index 60e08769..29f4f8a2 100644
+--- a/libraries/TeenAstroCommandDef/data/command_reply_lengths.json
++++ b/libraries/TeenAstroCommandDef/data/command_reply_lengths.json
+@@ -78,6 +78,7 @@
+   ":GXDR4#": 12,
+   ":GXDR5#": 12,
+   ":GXDR6#": 12,
++  ":GXDS#": 56,
+   ":GXDW#": 8,
+   ":GXDW1#": 12,
+   ":GXE0#": 16,
+diff --git a/libraries/TeenAstroCommandDef/src/CommandReplyLength.h b/libraries/TeenAstroCommandDef/src/CommandReplyLength.h
+index e5199d2e..280458a3 100644
+--- a/libraries/TeenAstroCommandDef/src/CommandReplyLength.h
++++ b/libraries/TeenAstroCommandDef/src/CommandReplyLength.h
+@@ -80,6 +80,7 @@ inline int getExpectedReplyLength(const char* command)
+   if (strcmp(command, ":GXDR4#") == 0) return 16;
+   if (strcmp(command, ":GXDR5#") == 0) return 16;
+   if (strcmp(command, ":GXDR6#") == 0) return 16;
++  if (strcmp(command, ":GXDS#") == 0) return 64;
+   if (strcmp(command, ":GXDW#") == 0) return 8;
+   if (strcmp(command, ":GXDW1#") == 0) return 16;
+   if (strcmp(command, ":GXE0#") == 0) return 16;
+diff --git a/libraries/TeenAstroLX200io/src/LX200Client.cpp b/libraries/TeenAstroLX200io/src/LX200Client.cpp
+index 54aba18d..ddabc6af 100644
+--- a/libraries/TeenAstroLX200io/src/LX200Client.cpp
++++ b/libraries/TeenAstroLX200io/src/LX200Client.cpp
+@@ -286,6 +286,47 @@ LX200RETURN LX200Client::getEncoderDegrees(uint8_t axis, char* out, int len)
+ 
+ LX200RETURN LX200Client::getEncoderDelta(char* out, int len) { return get(":ED#", out, len); }
+ 
++// 8 hex digits, most significant first; false if any is not a hex digit.
++static bool parseHex32(const char* s, uint32_t& v)
++{
++  v = 0;
++  for (int i = 0; i < 8; i++)
++  {
++    char c = s[i];
++    uint32_t d;
++    if (c >= '0' && c <= '9')      d = c - '0';
++    else if (c >= 'a' && c <= 'f') d = c - 'a' + 10;
++    else if (c >= 'A' && c <= 'F') d = c - 'A' + 10;
++    else return false;
++    v = (v << 4) | d;
++  }
++  return true;
++}
++
++LX200RETURN LX200Client::getAxesSnapshot(LX200AxesSnapshot& snap)
++{
++  char out[80];
++  LX200RETURN ret = get(":GXDS#", out, sizeof(out));
++  if (ret != LX200_VALUEGET)
++    return ret;
++  if (strlen(out) != 7 * 8)
++    return LX200_GETVALUEFAILED;
++  uint32_t v[7];
++  for (int i = 0; i < 7; i++)
++  {
++    if (!parseHex32(out + 8 * i, v[i]))
++      return LX200_GETVALUEFAILED;
++  }
++  snap.micros = v[0];
++  snap.pos1 = (int32_t)v[1];
++  snap.backlashMovedSteps1 = (int32_t)v[2];
++  snap.target1 = (int32_t)v[3];
++  snap.pos2 = (int32_t)v[4];
++  snap.backlashMovedSteps2 = (int32_t)v[5];
++  snap.target2 = (int32_t)v[6];
++  return LX200_VALUEGET;
++}
++
+ // ===========================================================================
+ //  Time / Date (string form)
+ // ===========================================================================
+diff --git a/libraries/TeenAstroLX200io/src/LX200Client.h b/libraries/TeenAstroLX200io/src/LX200Client.h
+index 9e8cb84f..90dac4e8 100644
+--- a/libraries/TeenAstroLX200io/src/LX200Client.h
++++ b/libraries/TeenAstroLX200io/src/LX200Client.h
+@@ -42,6 +42,19 @@
+ #define TIMEOUT_WEB 15
+ #endif
+ 
++/// :GXDS# reply: both axes and micros() sampled under one interrupt lock.
++/// The motor shaft angle in steps is pos + backlashMovedSteps.
++struct LX200AxesSnapshot
++{
++  uint32_t micros;              // firmware micros(), wraps every 2^32 us
++  int32_t  pos1;                // axis 1 position, steps
++  int32_t  backlashMovedSteps1; // axis 1 backlash take-up, steps
++  int32_t  target1;             // axis 1 target, steps (integer part)
++  int32_t  pos2;
++  int32_t  backlashMovedSteps2;
++  int32_t  target2;
++};
++
+ class LX200Client
+ {
+ public:
+@@ -123,6 +136,7 @@ public:
+   LX200RETURN getAxisDegreesCorr(uint8_t axis, char* out, int len); // :GXP3# / :GXP4#
+   LX200RETURN getEncoderDegrees(uint8_t axis, char* out, int len);  // :GXE1# / :GXE2#
+   LX200RETURN getEncoderDelta(char* out, int len);                  // :ED#
++  LX200RETURN getAxesSnapshot(LX200AxesSnapshot& snap);             // :GXDS#
+ 
+   // -----------------------------------------------------------------------
+   //  Time / Date (string form for display)
+diff --git a/teenastro_app/lib/models/lx200_reply_lengths.dart b/teenastro_app/lib/models/lx200_reply_lengths.dart
+index 286e133f..a31dc3d4 100644
+--- a/teenastro_app/lib/models/lx200_reply_lengths.dart
++++ b/teenastro_app/lib/models/lx200_reply_lengths.dart
+@@ -67,6 +67,7 @@ int? getExpectedReplyLength(String cmd) {
+     case ":GXDR4#": return 16;
+     case ":GXDR5#": return 16;
+     case ":GXDR6#": return 16;
++    case ":GXDS#": return 64;
+     case ":GXDW#": return 8;
+     case ":GXDW1#": return 16;
+     case ":GXE0#": return 16;
+diff --git a/tests/README.md b/tests/README.md
+index 42662cdd..cc7b945b 100644
+--- a/tests/README.md
++++ b/tests/README.md
+@@ -112,6 +112,10 @@ Verifies the tracking rate formulas between the ASCOM driver and firmware (SXRr/
+ 
+ Uses no MainUnit/Mount dependencies; purely validates the protocol math.
+ 
++### test_axes_snapshot (6 tests) — `:GXDS#` atomic axes snapshot
++
++Single-TU build of the MainUnit firmware; commands through the real dispatcher, on the USB port and on `Serial1`, and through `LX200Client::getAxesSnapshot()`. The reply carries both axes' `pos`, `backlash_movedSteps` and `target` and a `micros()` taken within the call; the command is accepted parked, tracking and during a goto, and changes no state. Single lock: `Command_GX.cpp` is built with `cli()`, `sei()` and `micros()` instrumented, and a simulated step ISR runs at every point where interrupts are enabled (at `sei()`, at a `micros()` call made unlocked, and when `micros()` returns, as Teensy 3.x re-enables interrupts there); a snapshot not taken in one lock, or with `micros()` read before the axes, is torn and fails.
++
+ ### test_meridian_flip (13 tests) — GEM meridian / flip wire helpers
+ 
+ Covers the same rules as **`StatusAxis::effectiveMotionDirectionPositive()`** in `Axis.hpp` (direction logic duplicated in the test file with a sync comment), meridian GOTO minutes→HA scaling (`/4`, as in MountLimits / GXCS), and **GotoState** / :GXAS# byte 100 bits 5–7 vs `Command_GX.cpp`.
+diff --git a/tests/test/test_axes_snapshot/test_axes_snapshot.cpp b/tests/test/test_axes_snapshot/test_axes_snapshot.cpp
+new file mode 100644
+index 00000000..60a0c164
+--- /dev/null
++++ b/tests/test/test_axes_snapshot/test_axes_snapshot.cpp
+@@ -0,0 +1,357 @@
++/*
++ * test_axes_snapshot.cpp - :GXDS# axes snapshot on the real MainUnit firmware
++ *
++ * Single-TU native build of the MainUnit (every .cpp of TeenAstroMainUnit/, listed
++ * at build time by tests/mainunit_sources.py). The firmware boots with
++ * application.setup(); commands go through the real dispatcher (processCommands)
++ * from mock USB and Serial1 streams, and through LX200Client::getAxesSnapshot().
++ *
++ * Single lock: Command_GX.cpp is compiled here with cli(), sei() and micros()
++ * replaced by instrumented versions. A simulated step ISR is pending all the
++ * time: it runs at every point where interrupts are enabled (sei(), a micros()
++ * call made with interrupts on, and the return of micros(), which re-enables
++ * interrupts on Teensy 3.x). Each run moves pos, backlash_movedSteps and
++ * target of both axes and the value micros() returns, all from one counter.
++ * A snapshot taken in more than one lock, without a lock, or with micros()
++ * read before the axes is torn: its fields come from different counter values.
++ *
++ * Covers:
++ *   - :GXDS# reply: 56 hex digits with micros() and both axes'
++ *     pos, backlash_movedSteps and target, on the USB port and on Serial1
++ *   - micros() taken within the call
++ *   - LX200Client::getAxesSnapshot() through the dispatcher
++ *   - no torn snapshot with an ISR pending at every interrupt-enabled point
++ *   - accepted when parked, tracking and during a goto; changes no state
++ *
++ * SOURCE: issue-63 (atomic axes snapshot)  AUTHOR: engineer  DATE: 2026-10-19  STATUS: active
++ *
++ * Build:  pio test -d tests -e native --filter test_axes_snapshot
++ */
++
++namespace sim {
++unsigned long g_micros = 0;
++unsigned long g_millis = 0;
++bool g_realtime = true;   // the firmware loops on millis()
++}
++
++#include "arduino.h"
++#include "SPI.h"
++#include "IntervalTimer.h"
++
++/* ---- Library .cpp files ---- */
++#include "TeenAstroLA3.cpp"
++#include "TeenAstroCoord_EQ.cpp"
++#include "TeenAstroCoord_HO.cpp"
++#include "TeenAstroCoord_IN.cpp"
++#include "TeenAstroCoord_LO.cpp"
++#include "TeenAstroCoordConv.cpp"
++#include "TeenAstroMath.cpp"
++#define atoi2 _codec_atoi2
++#include "CommandCodec.cpp"
++#undef atoi2
++
++/* ---- MainUnit firmware .cpp files ----
++ * Every .cpp of TeenAstroMainUnit/ in the tree, listed at build time by
++ * tests/mainunit_sources.py, except TeenAstroMainUnit.cpp (setup/loop/reboot)
++ * and Command_GX.cpp, included below: its static helpers clash with
++ * Command_G.cpp's in a single TU, and it is built with the lock instrumented. */
++#define MAINUNIT_EXCLUDE_TeenAstroMainUnit
++#define MAINUNIT_EXCLUDE_Command_GX
++#include "mainunit_sources.inc"
++
++/* ---- Interrupt model for Command_GX.cpp ---- */
++static bool     g_irqOff = false;       // between cli() and sei()
++static bool     g_isrPending = false;   // simulated step ISR armed by a test
++static uint32_t g_isrRuns = 0;          // counter all ISR-written values derive from
++
++static const long     ISR_POS1 = 100000L;
++static const long     ISR_POS2 = -200000L;
++static const uint32_t ISR_MICROS0 = 0xFFFFF000UL;   // wraps during the test
++
++static long     isrPos1(uint32_t k)    { return ISR_POS1 + (long)k; }
++static int      isrBl1(uint32_t k)     { return 10 + (int)k; }
++static long     isrTgt1(uint32_t k)    { return ISR_POS1 + 1000L + 3L * (long)k; }
++static long     isrPos2(uint32_t k)    { return ISR_POS2 - (long)k; }
++static int      isrBl2(uint32_t k)     { return -(int)k; }
++static long     isrTgt2(uint32_t k)    { return ISR_POS2 - 1000L - 5L * (long)k; }
++static uint32_t isrMicros(uint32_t k)  { return ISR_MICROS0 + 1000UL * k; }
++
++static void isrSetAxes(uint32_t k) {
++    mount.axes.staA1.pos = isrPos1(k);
++    mount.axes.staA1.backlash_movedSteps = isrBl1(k);
++    mount.axes.staA1.target = (double)isrTgt1(k);
++    mount.axes.staA2.pos = isrPos2(k);
++    mount.axes.staA2.backlash_movedSteps = isrBl2(k);
++    mount.axes.staA2.target = (double)isrTgt2(k);
++}
++
++// Interrupts are enabled here: the pending ISR runs.
++static void interruptsEnabledPoint() {
++    if (!g_isrPending) return;
++    g_isrRuns++;
++    isrSetAxes(g_isrRuns);
++}
++
++static void snapCli() { g_irqOff = true; }
++static void snapSei() { g_irqOff = false; interruptsEnabledPoint(); }
++static unsigned long snapMicros() {
++    if (!g_irqOff) interruptsEnabledPoint();      // an ISR may run before the read
++    unsigned long t = g_isrPending ? (unsigned long)isrMicros(g_isrRuns) : micros();
++    g_irqOff = false;                             // Teensy 3.x micros(): __enable_irq() on return
++    interruptsEnabledPoint();
++    return t;
++}
++
++#define cli()    snapCli()
++#define sei()    snapSei()
++#define micros() snapMicros()
++#define PrintAtitude _GX_PrintAtitude
++#define PrintAzimuth _GX_PrintAzimuth
++#define PrintDec     _GX_PrintDec
++#define PrintRa      _GX_PrintRa
++#include "Command_GX.cpp"
++#undef PrintAtitude
++#undef PrintAzimuth
++#undef PrintDec
++#undef PrintRa
++#undef cli
++#undef sei
++#undef micros
++
++void reboot() {}
++
++/* ---- LX200Client (the SHC / app side) ---- */
++#include "LX200Client.cpp"
++
++#include <unity.h>
++#include <cstring>
++#include <cstdio>
++
++// =====================================================================
++//  Mock streams: Serial (USB port) and Serial1 (SHC port) forward here
++// =====================================================================
++// (no <string>: the shim's min/max macros break it with recent libstdc++)
++class MockStream : public Stream {
++public:
++    using Print::write;
++    char in[64] = "";
++    size_t inLen = 0, pos = 0;
++    char out[256] = "";
++    size_t outLen = 0, outPos = 0;
++    int available() override { return (int)(inLen - pos); }
++    int read() override { return pos < inLen ? (unsigned char)in[pos++] : -1; }
++    int peek() override { return pos < inLen ? (unsigned char)in[pos] : -1; }
++    size_t write(uint8_t b) override {
++        if (outLen < sizeof(out) - 1) { out[outLen++] = (char)b; out[outLen] = 0; }
++        return 1;
++    }
++};
++static MockStream usb;
++static MockStream shc;
++
++// Send one command through the real dispatcher on a port; return the reply.
++static const char* cmdOn(MockStream& port, const char* c) {
++    strncpy(port.in, c, sizeof(port.in) - 1);
++    port.in[sizeof(port.in) - 1] = 0;
++    port.inLen = strlen(port.in);
++    port.pos = 0;
++    port.outLen = 0;
++    port.outPos = 0;
++    port.out[0] = 0;
++    for (int i = 0; i < 4 && port.outLen == 0; i++)
++        processCommands();
++    return port.out;
++}
++static const char* cmd(const char* c) { return cmdOn(usb, c); }
++
++// LX200Client transport: each write is one command to the USB port.
++class FirmwareTransport : public IX200Transport {
++public:
++    char buf[64];
++    size_t len = 0;
++    void flush() override { len = 0; }
++    size_t write(const uint8_t* b, size_t n) override {
++        for (size_t i = 0; i < n && len < sizeof(buf) - 1; i++) buf[len++] = (char)b[i];
++        buf[len] = 0;
++        if (len > 0 && buf[len - 1] == '#') { cmd(buf); len = 0; }
++        return n;
++    }
++    int available() override { return (int)(usb.outLen - usb.outPos); }
++    int read() override { return usb.outPos < usb.outLen ? (unsigned char)usb.out[usb.outPos++] : -1; }
++    void setTimeout(unsigned long) override {}
++};
++
++// =====================================================================
++//  Reply decoding
++// =====================================================================
++struct Snap { uint32_t t; long p1, b1, t1, p2, b2, t2; };
++
++static uint32_t hex32(const char* s) {
++    char tmp[9];
++    memcpy(tmp, s, 8);
++    tmp[8] = 0;
++    return (uint32_t)strtoul(tmp, NULL, 16);
++}
++
++// The raw reply: 56 lowercase hex digits, then '#'.
++static Snap decode(const char* r) {
++    Snap s = {};
++    TEST_ASSERT_EQUAL_MESSAGE(57, (int)strlen(r), r);
++    for (int i = 0; i < 56; i++) {
++        char c = r[i];
++        TEST_ASSERT_TRUE_MESSAGE((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'), r);
++    }
++    TEST_ASSERT_EQUAL_CHAR('#', r[56]);
++    const char* h = r;
++    s.t  = hex32(h);
++    s.p1 = (int32_t)hex32(h + 8);
++    s.b1 = (int32_t)hex32(h + 16);
++    s.t1 = (int32_t)hex32(h + 24);
++    s.p2 = (int32_t)hex32(h + 32);
++    s.b2 = (int32_t)hex32(h + 40);
++    s.t2 = (int32_t)hex32(h + 48);
++    return s;
++}
++
++static void setAxes(long p1, int b1, double t1, long p2, int b2, double t2) {
++    mount.axes.staA1.pos = p1;
++    mount.axes.staA1.backlash_movedSteps = b1;
++    mount.axes.staA1.target = t1;
++    mount.axes.staA2.pos = p2;
++    mount.axes.staA2.backlash_movedSteps = b2;
++    mount.axes.staA2.target = t2;
++}
++
++void setUp(void) {
++    g_isrPending = false;
++    g_isrRuns = 0;
++    g_irqOff = false;
++    mount.tracking.sideralTracking = false;
++    mount.tracking.gotoState = GOTO_NONE;
++    mount.parkHome.parkStatus = PRK_UNPARKED;
++}
++void tearDown(void) { g_isrPending = false; }
++
++// =====================================================================
++//  Tests
++// =====================================================================
++static void test_reply_carries_both_axes_and_micros(void) {
++    setAxes(123456L, 37, 123460.75, -987654L, 0, -987650.5);
++    unsigned long before = micros();
++    Snap s = decode(cmd(":GXDS#"));
++    unsigned long after = micros();
++
++    TEST_ASSERT_EQUAL(123456L, s.p1);
++    TEST_ASSERT_EQUAL(37, s.b1);
++    TEST_ASSERT_EQUAL(123460L, s.t1);
++    TEST_ASSERT_EQUAL(-987654L, s.p2);
++    TEST_ASSERT_EQUAL(0, s.b2);
++    TEST_ASSERT_EQUAL(-987650L, s.t2);
++    // micros() taken within the call (32 bits, as on the Teensy)
++    TEST_ASSERT_TRUE(s.t - (uint32_t)before <= (uint32_t)(after - before));
++    TEST_ASSERT_FALSE(g_irqOff);   // interrupts enabled again
++}
++
++static void test_reply_on_serial1(void) {
++    setAxes(-5L, 120, 7.0, 42L, -3, -9.25);
++    usb.outLen = 0;
++    Snap s = decode(cmdOn(shc, ":GXDS#"));
++    TEST_ASSERT_EQUAL(-5L, s.p1);
++    TEST_ASSERT_EQUAL(120, s.b1);
++    TEST_ASSERT_EQUAL(7L, s.t1);
++    TEST_ASSERT_EQUAL(42L, s.p2);
++    TEST_ASSERT_EQUAL(-3, s.b2);
++    TEST_ASSERT_EQUAL(-9L, s.t2);
++    TEST_ASSERT_EQUAL(0, (int)usb.outLen);   // replied on Serial1 only
++}
++
++static void test_lx200client_get_axes_snapshot(void) {
++    setAxes(2147483000L, 1, 2147483000.0, -2147483000L, 99999, -2147482000.0);
++    FirmwareTransport tr;
++    LX200Client client(tr, 50);
++    LX200AxesSnapshot snap = {};
++    unsigned long before = micros();
++    TEST_ASSERT_EQUAL(LX200_VALUEGET, client.getAxesSnapshot(snap));
++    unsigned long after = micros();
++    TEST_ASSERT_EQUAL_INT32(2147483000L, snap.pos1);
++    TEST_ASSERT_EQUAL_INT32(1, snap.backlashMovedSteps1);
++    TEST_ASSERT_EQUAL_INT32(2147483000L, snap.target1);
++    TEST_ASSERT_EQUAL_INT32(-2147483000L, snap.pos2);
++    TEST_ASSERT_EQUAL_INT32(99999, snap.backlashMovedSteps2);
++    TEST_ASSERT_EQUAL_INT32(-2147482000L, snap.target2);
++    TEST_ASSERT_TRUE(snap.micros - (uint32_t)before <= (uint32_t)(after - before));
++}
++
++// The ISR runs at every interrupt-enabled point of the command: all fields of
++// the reply must come from one counter value.
++static void test_snapshot_not_torn_by_pending_isr(void) {
++    isrSetAxes(0);
++    g_isrPending = true;
++    Snap s = decode(cmd(":GXDS#"));
++    g_isrPending = false;
++
++    TEST_ASSERT_TRUE_MESSAGE(g_isrRuns > 0, "the ISR never had a chance to run");
++    uint32_t k = (s.t - ISR_MICROS0) / 1000UL;
++    TEST_ASSERT_EQUAL_UINT32_MESSAGE(isrMicros(k), s.t, "micros not from the ISR model");
++    TEST_ASSERT_EQUAL_MESSAGE(isrPos1(k), s.p1, "axis 1 pos torn from micros");
++    TEST_ASSERT_EQUAL_MESSAGE(isrBl1(k),  s.b1, "axis 1 backlash torn from micros");
++    TEST_ASSERT_EQUAL_MESSAGE(isrTgt1(k), s.t1, "axis 1 target torn from micros");
++    TEST_ASSERT_EQUAL_MESSAGE(isrPos2(k), s.p2, "axis 2 pos torn from micros");
++    TEST_ASSERT_EQUAL_MESSAGE(isrBl2(k),  s.b2, "axis 2 backlash torn from micros");
++    TEST_ASSERT_EQUAL_MESSAGE(isrTgt2(k), s.t2, "axis 2 target torn from micros");
++    TEST_ASSERT_FALSE(g_irqOff);
++}
++
++// Read-only, accepted in every mount state.
++static void check_accepted_and_read_only(const char* state) {
++    setAxes(1000L, 4, 1500.0, -2000L, 8, -2500.0);
++    uint8_t parkStatus = mount.parkHome.parkStatus;
++    bool tracking = mount.tracking.sideralTracking;
++    GotoState gs = mount.tracking.gotoState;
++    Snap s = decode(cmd(":GXDS#"));
++    TEST_ASSERT_EQUAL_MESSAGE(1000L, s.p1, state);
++    TEST_ASSERT_EQUAL_MESSAGE(-2000L, s.p2, state);
++    TEST_ASSERT_EQUAL_MESSAGE(1000L, mount.axes.staA1.pos, state);
++    TEST_ASSERT_EQUAL_MESSAGE(4, mount.axes.staA1.backlash_movedSteps, state);
++    TEST_ASSERT_EQUAL_DOUBLE_MESSAGE(1500.0, mount.axes.staA1.target, state);
++    TEST_ASSERT_EQUAL_MESSAGE(-2000L, mount.axes.staA2.pos, state);
++    TEST_ASSERT_EQUAL_MESSAGE(8, mount.axes.staA2.backlash_movedSteps, state);
++    TEST_ASSERT_EQUAL_DOUBLE_MESSAGE(-2500.0, mount.axes.staA2.target, state);
++    TEST_ASSERT_EQUAL_MESSAGE(parkStatus, mount.parkHome.parkStatus, state);
++    TEST_ASSERT_EQUAL_MESSAGE(tracking, mount.tracking.sideralTracking, state);
++    TEST_ASSERT_EQUAL_MESSAGE(gs, mount.tracking.gotoState, state);
++}
++
++static void test_accepted_in_every_mount_state_and_read_only(void) {
++    check_accepted_and_read_only("idle");
++    mount.parkHome.parkStatus = PRK_PARKED;
++    check_accepted_and_read_only("parked");
++    mount.parkHome.parkStatus = PRK_UNPARKED;
++    mount.tracking.sideralTracking = true;
++    check_accepted_and_read_only("tracking");
++    mount.tracking.gotoState = GOTO_EQ;
++    check_accepted_and_read_only("goto");
++}
++
++static void test_other_gxds_codes_unknown(void) {
++    // Only :GXDS# itself
++    TEST_ASSERT_EQUAL_STRING("#", cmd(":GXDS1#"));
++}
++
++// =====================================================================
++//  main
++// =====================================================================
++int main(int argc, char** argv) {
++    application.setup();
++    Serial.setForward(&usb);    // USB command port (attached in setupCommandSerial)
++    Serial1.setForward(&shc);   // SHC command port
++
++    UNITY_BEGIN();
++    RUN_TEST(test_reply_carries_both_axes_and_micros);
++    RUN_TEST(test_reply_on_serial1);
++    RUN_TEST(test_lx200client_get_axes_snapshot);
++    RUN_TEST(test_snapshot_not_torn_by_pending_isr);
++    RUN_TEST(test_accepted_in_every_mount_state_and_read_only);
++    RUN_TEST(test_other_gxds_codes_unknown);
++    return UNITY_END();
++}
+-- 
+2.53.0
+

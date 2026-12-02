@@ -1,0 +1,20 @@
+config BR2_PACKAGE_CYCLOPS_OSTLITE_BENCH
+	bool "cyclops-ostlite-bench"
+	depends on BR2_aarch64
+	depends on BR2_TOOLCHAIN_USES_GLIBC
+	depends on BR2_PACKAGE_OSTSERVER
+	depends on BR2_PACKAGE_CYCLOPS_CAMERA
+	help
+	  The OST-lite measurement image's program (4_Firmware/bench/,
+	  binary cyclops-ostlite-bench): the states played at boot, what
+	  each costs, the results kept on the card and served on port
+	  80, OST's web front on port 8080; and the IMX296's synthetic
+	  frames, for the solver when the sensor does not answer.
+
+	  Built by the Rust compiler pinned by the workspace
+	  (4_Firmware/rust-toolchain.toml). 4_Firmware/ci/image-ostlite.sh
+	  prepares the frames before make.
+
+comment "cyclops-ostlite-bench needs an aarch64 glibc toolchain, ostserver and cyclops-camera"
+	depends on !BR2_aarch64 || !BR2_TOOLCHAIN_USES_GLIBC || !BR2_PACKAGE_OSTSERVER || \
+		!BR2_PACKAGE_CYCLOPS_CAMERA

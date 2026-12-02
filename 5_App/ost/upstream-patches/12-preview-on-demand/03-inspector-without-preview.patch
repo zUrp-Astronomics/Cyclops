@@ -1,0 +1,191 @@
+From 0b19373c94f468b7ed6cb718e165525dce211571 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Wed, 4 Nov 2026 18:23:40 +0100
+Subject: [PATCH] inspector: write no image of a frame decoded without its
+ preview
+
+Problem: the inspector writes up to six JPEGs per pose - the frame, its
+HFR, corners and shape maps, its collimation overlay - and draws them
+from the frame's stretched QImage, though a configuration without a
+screen needs only the values it publishes: the image's statistics, its
+stars and HFR, the collimation's stars, correction and screws, the
+sharpness.
+
+Root cause: the inspector has no way to know that nobody looks at its
+images, and its analysis draws its maps as it publishes its results.
+
+Fix: the inspector gives itself imgparms.preview (giveMeAPreviewSwitch()).
+A frame decoded without its preview (fileio::hasPreview()) gets its
+analysis as before - the stars, the HFR, the collimation's fit and the
+sharpness, none of which reads the QImage or the histogram -, and its
+values published as with the preview, without a URL: no map is drawn
+nor written, the collimation's painter is left inactive, and the maps of
+a frame before are blanked. With the preview on, nothing changes.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository), its
+part preview: the same frame played by the CCD simulator, the
+inspector's single shot publishes the same image values - statistics,
+stars, HFR - with the preview on and off, and writes no JPEG in the
+webroot with it off - neither the frame's nor its HFR, corners, shape
+and collimation maps, which it writes with it (trial run 4212). The
+measure M7, the inspector without a client, its preview on then off in
+one trial: its worker's CPU per pose from 75 to 47 ms (trial run 4212;
+5_App/ost/README.md, "M7, the cost of a pose"). Without this patch the
+part fails, the inspector having no imgparms.preview (trial run 4206).
+Proved on the base, stacked with the series, and alone on its
+dependencies.
+
+Rebased on 2579a243: refreshPreview(), OnSucessSEP(),
+analyzeFrame() and publishCollimationImages() read the frame through
+the snapshot each takes (currentImage(), mAnalysisImage, 03256253) in
+place of _image, and publishCollimationImages() takes it as its first
+argument, as the base's does; the same checks.
+
+Lot: L12
+Depends on: L12.2 12-preview-on-demand/02-preview-profile-setting.patch (imgparms.preview)
+---
+ src/modules/inspector/inspector.cpp | 65 +++++++++++++++++++++++++++--
+ 1 file changed, 61 insertions(+), 4 deletions(-)
+
+diff --git a/src/modules/inspector/inspector.cpp b/src/modules/inspector/inspector.cpp
+index 148c1c42..c695a64e 100644
+--- a/src/modules/inspector/inspector.cpp
++++ b/src/modules/inspector/inspector.cpp
+@@ -72,6 +72,7 @@ Inspector::Inspector(QString name, QString label, QString profile, QVariantMap a
+ 
+     giveMeAnActions();
+     defineMeAsImager();
++    giveMeAPreviewSwitch();
+ 
+     OST::PropertyMulti *pm = getProperty("actions");
+     pm->setRule(OST::SwitchsRule::Any);
+@@ -478,6 +479,13 @@ void Inspector::refreshPreview()
+     QSharedPointer<fileio> img = currentImage();
+     if (!img)
+         return;
++    if (!img->hasPreview())
++    {
++        // The frame decoded without its preview ("imgparms.preview" off):
++        // its values, no JPEG.
++        getEltImg("image", "image")->setValue(img->ImgStats(), true);
++        return;
++    }
+     QImage rawImage = img->getRawQImage();
+     QImage im = rawImage.convertToFormat(QImage::Format_RGB32);
+     im.setColorTable(rawImage.colorTable());
+@@ -576,6 +584,27 @@ void Inspector::OnSucessSEP()
+ 
+     //image->saveMapToJpeg(_webroot+"/"+_modulename+".jpeg",100,_solver.stars);
+     QList<fileio::Record> rec = img->getRecords();
++    if (!img->hasPreview())
++    {
++        // The frame decoded without its preview ("imgparms.preview" off):
++        // the image's values as with it - its statistics, its stars, its
++        // HFR -, no map drawn nor written, those of a frame before blanked.
++        OST::ImgData dta = img->ImgStats();
++        dta.HFRavg = getSampling() * _solver.HFRavg;
++        dta.starsCount = _solver.stars.size();
++        getEltImg("image", "image")->setValue(dta, true);
++        blankImage("corners");
++        blankImage("hfr");
++        blankImage("shape");
++
++        emit FindStarsDone();
++        getEltLight("states", "analyzing")->setValue(OST::Idle, true);
++        if (mState == "loop")
++            Shoot();
++        else
++            finishSingle();
++        return;
++    }
+     QImage rawImage = img->getRawQImage();
+     QImage im = rawImage.convertToFormat(QImage::Format_RGB32);
+     im.setColorTable(rawImage.colorTable());
+@@ -1001,6 +1030,11 @@ void Inspector::analyzeFrame(void)
+         getProperty("stars")->clearGrid();
+         getProperty("stars")->emitAll();
+         getEltLight("correction", "quality")->setValue(OST::Error, true);
++        if (!img->hasPreview())
++        {
++            publishCollimationImages(img, QImage());
++            return;
++        }
+ 
+         double const scale = getSampling();
+         QImage rawImage = img->getRawQImage();
+@@ -1125,8 +1159,15 @@ void Inspector::analyzeFrame(void)
+     QImage rawImage = img->getRawQImage();
+     QImage overlay = rawImage.convertToFormat(QImage::Format_RGB32);
+     overlay.setColorTable(rawImage.colorTable());
+-    QPainter painter(&overlay);
+-    painter.setRenderHint(QPainter::Antialiasing);
++    // Without its preview the frame has no QImage: the painter stays
++    // inactive, and the overlay is not drawn (drawStarOverlay(),
++    // drawConvergenceOverlay()) nor written (publishCollimationImages()).
++    QPainter painter;
++    if (img->hasPreview())
++    {
++        painter.begin(&overlay);
++        painter.setRenderHint(QPainter::Antialiasing);
++    }
+ 
+     // The display image (via fileio::generateQImage()) may be downsampled
+     // relative to the full-resolution analysis buffer -- scale every drawn
+@@ -1243,7 +1284,8 @@ void Inspector::analyzeFrame(void)
+     {
+         getEltLight("correction", "quality")->setValue(OST::Error, true);
+         drawConvergenceOverlay(painter, cx0, cy0, 0, 0, false, scale, overlaySx, overlaySy);
+-        painter.end();
++        if (painter.isActive())
++            painter.end();
+         publishCollimationImages(img, overlay);
+         return;
+     }
+@@ -1333,7 +1375,8 @@ void Inspector::analyzeFrame(void)
+     }
+ 
+     drawConvergenceOverlay(painter, cx0, cy0, convX, convY, hasConvergence, scale, overlaySx, overlaySy);
+-    painter.end();
++    if (painter.isActive())
++        painter.end();
+ 
+     publishCollimationImages(img, overlay);
+ }
+@@ -1367,6 +1410,16 @@ void Inspector::publishCollimationImages(const QSharedPointer<fileio> &img, cons
+ {
+     if (!img)
+         return;
++    if (!img->hasPreview())
++    {
++        // The frame decoded without its preview: the image's values, no
++        // JPEG, the overlay of a frame before blanked.
++        OST::ImgData dta = img->ImgStats();
++        dta.isSolved = false;
++        getEltImg("image", "image")->setValue(dta, true);
++        blankImage("collim");
++        return;
++    }
+ 
+     QImage rawImage = img->getRawQImage();
+     QImage im = rawImage.convertToFormat(QImage::Format_RGB32);
+@@ -1390,6 +1443,8 @@ void Inspector::drawStarOverlay(QPainter &painter, const std::vector<cv::Point>
+                                 const cv::Point2d &center, const cv::Point2d &deform, double scale,
+                                 double sx, double sy)
+ {
++    if (!painter.isActive())
++        return; // no preview to draw on, see analyzeFrame()
+     // All coordinates below are in full-resolution analysis pixels; sx/sy
+     // convert them down to the (possibly subsampled) overlay image's own
+     // pixel grid -- see the comment in analyzeFrame().
+@@ -1431,6 +1486,8 @@ void Inspector::drawStarOverlay(QPainter &painter, const std::vector<cv::Point>
+ void Inspector::drawConvergenceOverlay(QPainter &painter, double cx0, double cy0, double convX, double convY,
+                                        bool hasConvergence, double scale, double sx, double sy)
+ {
++    if (!painter.isActive())
++        return; // no preview to draw on, see analyzeFrame()
+     QPointF center(cx0 * sx, cy0 * sy);
+     double const radiusScale = (sx + sy) / 2.0;
+ 
+-- 
+2.53.0
+

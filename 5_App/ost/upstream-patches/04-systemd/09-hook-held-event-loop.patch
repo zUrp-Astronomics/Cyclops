@@ -1,0 +1,62 @@
+From ee054d2c9081caaed25c4b8d31f0f4e63529c505 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Tue, 24 Nov 2026 14:10:00 +0100
+Subject: [PATCH] ostserver: a test hook that holds the event loop
+
+Problem: the watchdog's beat (the patch before) must stop when ostserver's
+event loop is held, and only then: a beat sent from anywhere but the loop
+would go on while the loop is frozen, and systemd would never end it. To
+prove it, the loop must be held on purpose, which nothing of ostserver
+does on demand.
+
+Fix: OST_TEST_HOLD_LOOP_MS=<after>:<for>, a test hook for OST's bench,
+never set otherwise: <after> ms after the loop starts, a timer of the loop
+sleeps <for> ms, logged as a warning. Unset, no timer.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository), the part
+notify: with the hook at 6 s for 6 s and WATCHDOG_USEC at 3 s, no
+WATCHDOG=1 while the loop is held, the beats at their period before and
+after.
+
+Lot: L4
+Depends on: L4.8 04-systemd/08-ready-and-watchdog.patch (the beat it proves, beside it in main())
+---
+ src/ost.cpp | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/src/ost.cpp b/src/ost.cpp
+index c5b5df7c..15fceab9 100644
+--- a/src/ost.cpp
++++ b/src/ost.cpp
+@@ -10,6 +10,7 @@
+  * Should become some kind of service to start & respawn with host
+  */
+ 
++#include <QThread>
+ #include <QTimer>
+ #include <sys/socket.h>
+ #include <sys/un.h>
+@@ -372,6 +373,20 @@ int main(int argc, char *argv[])
+         }
+     }
+ 
++    // A test hook, for OST's bench: OST_TEST_HOLD_LOOP_MS=<after>:<for>, the
++    // event loop held <for> ms by a sleep, <after> ms after it starts - what
++    // a call that blocks it would do. Never set otherwise: no timer then.
++    const QStringList hold = qEnvironmentVariable("OST_TEST_HOLD_LOOP_MS").split(':');
++    if (hold.size() == 2 && hold[0].toInt() > 0 && hold[1].toInt() > 0)
++    {
++        const int holdMs = hold[1].toInt();
++        QTimer::singleShot(hold[0].toInt(), &app, [&mLogger, holdMs]()
++        {
++            mLogger.warning(QString("Test hook: the event loop held %1 ms (OST_TEST_HOLD_LOOP_MS)").arg(holdMs));
++            QThread::msleep(holdMs);
++        });
++    }
++
+     int nAppReturnCode = QGuiApplication::exec();
+     mLogger.info(QString("OST app terminated with status : %1").arg(nAppReturnCode));
+     return nAppReturnCode;
+-- 
+2.53.0
+

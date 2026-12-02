@@ -1,0 +1,56 @@
+#!/bin/sh
+# run NAME USER UMASK PROGRAM [ARG...]
+#
+# Starts PROGRAM, one of Cyclops's processes, under USER, its standard output and errors to the
+# system's journal tagged NAME, with the umask UMASK — what the supervisor does not do itself
+# (7_Docs/contrat-superviseur.md § 11: its rights, its output, the image's). The supervisor starts
+# every process of /etc/cyclops/supervisor.json through it, with that process's line, and appends
+# its own two arguments (--supervisor, --heartbeat-ms) for one that beats: they go to PROGRAM.
+# /etc/init.d/S41cyclops starts the supervisor itself through it, already under its user.
+#
+# 1. Called by another user than USER (the supervisor, which holds CAP_SETUID and CAP_SETGID for
+#    that): util-linux's setpriv makes this process USER — its uid, its group, its groups of
+#    /etc/group — with no capability left to inherit (inheritable and ambient sets emptied) and
+#    no_new_privs, then runs this script again, as USER. PROGRAM then holds no capability.
+# 2. Called as USER: a FIFO in a private directory, read by BusyBox's logger (tag NAME, facility
+#    daemon), started without any capability; this process's output and errors go into it; the
+#    FIFO's name is removed (both ends stay open); the umask set; and PROGRAM is executed in this
+#    very process — the pid the supervisor started, the one its heartbeats carry and its signals
+#    reach. When PROGRAM ends, the logger reads the end of its output, then ends too.
+#
+# The variables are for the tests on a PC; the card uses the defaults.
+
+SETPRIV="${SETPRIV:-/usr/bin/setpriv}"
+LOGGER="${LOGGER:-/usr/bin/logger}"
+
+if [ $# -lt 4 ]; then
+	echo "usage: $0 NAME USER UMASK PROGRAM [ARG...]" >&2
+	exit 64
+fi
+name=$1
+user=$2
+mask=$3
+shift 3
+
+want="$(id -u "$user" 2>/dev/null)"
+if [ -z "$want" ]; then
+	echo "$0: $name: no user $user" >&2
+	exit 67
+fi
+if [ "$(id -u)" != "$want" ]; then
+	if [ -n "${CYCLOPS_RUN_AS:-}" ]; then
+		echo "$0: $name: still uid $(id -u) after setpriv to $user ($want)" >&2
+		exit 77
+	fi
+	CYCLOPS_RUN_AS="$user" exec "$SETPRIV" --reuid="$user" --regid="$user" --init-groups \
+		--inh-caps=-all --ambient-caps=-all --nnp -- "$0" "$name" "$user" "$mask" "$@"
+fi
+unset CYCLOPS_RUN_AS
+
+dir="$(mktemp -d "${TMPDIR:-/tmp}/cyclops-run.XXXXXX")" || exit 70
+mkfifo -m 600 "$dir/out" || exit 70
+"$SETPRIV" --inh-caps=-all --ambient-caps=-all --nnp -- "$LOGGER" -t "$name" -p daemon.info <"$dir/out" &
+exec >"$dir/out" 2>&1
+rm -rf "$dir"
+umask "$mask"
+exec "$@"

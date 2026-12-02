@@ -1,0 +1,366 @@
+From ba03fe149e28e56fcb6ec0af85138da72e62babc Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Tue, 3 Nov 2026 11:52:13 +0100
+Subject: [PATCH 1/2] Keep module library descriptions in the database, rescan
+ on MR (#257)
+
+checkModules() loaded every installed libost*.so at each startup to read
+its description (getModuleInfo()), and never unloaded it: every library,
+and everything it links (OpenCV, StellarSolver, Qt modules...), stayed
+mapped in ostserver for its whole life, modules configured or not.
+
+The descriptions now go to ost.db, in a new MODULELIBS table, keyed by
+the library's path, size and mtime and by the server's version (Githash
+and Gittag, so that a rebuild or an upgrade that keeps a library's size
+and mtime still reads it again). At startup a library is only loaded
+again when it is new or has changed; a row whose library is gone is
+removed. The description is stored with QDataStream, not as JSON, so
+_availableModuleLibs - published as controllerdata.libraries and passed
+to every module loadModule() creates - is the same QVariantMap as before,
+types included. A library read for its description is unloaded right
+after (a module loaded for real loads its own library again); on that
+start the module libraries still stay mapped, as before: glibc never
+unmaps an object that defines STB_GNU_UNIQUE symbols, and Qt's metatype
+templates give every module some (a bare dlopen()/dlclose() of any of
+them leaves it mapped too). The starts after it load none of them.
+
+#257 suggested a small cache file; it is the database instead, as Gilles
+asked, next to the profiles and the configurations. A database created
+before this has no MODULELIBS: dbInit() now runs db.sql's CREATE TABLE IF
+NOT EXISTS statements on an existing database too (only those, never its
+demo rows), which creates the missing table and changes nothing else.
+
+The new MR external event ("reload module list" in #257) reads every
+library again, whatever the database says, then publishes
+controllerdata.libraries anew - for a library installed or replaced
+while the server runs. It goes at the end of ExtEvType, so that no
+existing value moves.
+
+Changelog: changed
+---
+ libs/dbmanager.cpp          | 118 ++++++++++++++++++++++++++++++++++++
+ libs/dbmanager.h            |   5 ++
+ libs/model/element/common.h |   4 ++
+ src/controller.cpp          |  41 ++++++++++++-
+ src/controller.h            |   2 +-
+ src/db.sql                  |  10 +++
+ 6 files changed, 178 insertions(+), 2 deletions(-)
+
+diff --git a/libs/dbmanager.cpp b/libs/dbmanager.cpp
+index d6d2df60..16c2cb19 100644
+--- a/libs/dbmanager.cpp
++++ b/libs/dbmanager.cpp
+@@ -27,6 +27,7 @@ bool DBManager::dbInit(const QString &pDbPath, const QString &pConnectionName)
+             return false;
+         }
+         if (!mDbExists) CreateDatabaseStructure();
++        else UpdateDatabaseStructure();
+         mDb.close();
+         return true;
+     }
+@@ -74,6 +75,34 @@ void DBManager::CreateDatabaseStructure()
+     populateCatalog(":sh2.txt", "SH2");
+ 
+ }
++// A database created by an older version lacks the tables added to db.sql
++// since: create them, and only them - db.sql's demo rows are not replayed
++// on an existing database.
++void DBManager::UpdateDatabaseStructure()
++{
++    QFile file;
++    file.setFileName(":db.sql");
++    file.open(QIODevice::ReadOnly | QIODevice::Text);
++    QStringList queries = QTextStream(&file).readAll().split(";");
++    file.close();
++    foreach (QString query, queries)
++    {
++        QString sql;
++        for (const QString &line : query.split("\n"))
++        {
++            if (!line.trimmed().startsWith("--")) sql += line + "\n";
++        }
++        if (!sql.trimmed().startsWith("CREATE TABLE IF NOT EXISTS", Qt::CaseInsensitive))
++        {
++            continue;
++        }
++        if (!mQuery.exec(sql))
++        {
++            logError("UpdateDatabaseStructure ERROR SQL = %1", {sql});
++            logError("UpdateDatabaseStructure - ERROR : %1", {mQuery.lastError().text()});
++        }
++    }
++}
+ bool DBManager::setDbProfile(const QString &pModuleType, const QString &pProfileName, QJsonObject &content )
+ {
+     if(!mDb.open())
+@@ -366,6 +395,95 @@ bool DBManager::saveIndiConfiguration(const QString &pConfigName, const QStringL
+     mDb.close();
+     return true;
+ }
++// Module library descriptions, as Controller::checkModules() last read
++// them: result is keyed by library path, each line holding the size, mtime
++// and server version the description was read with, and the description
++// itself (infos).
++bool DBManager::getDbModuleLibs(QVariantMap &result)
++{
++    if (!mDb.open())
++    {
++        logError("getDbModuleLibs dbOpen - ERROR: %1 - %2", {mDb.databaseName(), mDb.lastError().text()});
++        return false;
++    }
++    QString sql = "SELECT PATH,SIZE,MTIME,OSTVERSION,INFOS FROM MODULELIBS";
++    if (!mQuery.exec(sql))
++    {
++        logError("getDbModuleLibs - ERROR SQL = %1", {sql});
++        logError("getDbModuleLibs - ERROR : %1", {mQuery.lastError().text()});
++        mDb.close();
++        return false;
++    }
++    while (mQuery.next())
++    {
++        QByteArray blob = mQuery.value(4).toByteArray();
++        QDataStream stream(&blob, QIODevice::ReadOnly);
++        stream.setVersion(QDataStream::Qt_6_0);
++        QVariantMap infos;
++        stream >> infos;
++        if (stream.status() != QDataStream::Ok)
++        {
++            logError("getDbModuleLibs - unreadable description for %1", {mQuery.value(0).toString()});
++            continue;
++        }
++        QVariantMap line;
++        line["size"] = mQuery.value(1).toLongLong();
++        line["mtime"] = mQuery.value(2).toLongLong();
++        line["ostversion"] = mQuery.value(3).toString();
++        line["infos"] = infos;
++        result[mQuery.value(0).toString()] = line;
++    }
++    mDb.close();
++    return true;
++}
++// The description is stored with QDataStream rather than as JSON: it goes
++// back to the modules as the very QVariantMap they were given before (a
++// QDateTime stays a QDateTime, a QStringList a QStringList).
++bool DBManager::setDbModuleLib(const QString &pPath, qint64 pSize, qint64 pMtime, const QString &pOstVersion,
++                               const QVariantMap &pInfos)
++{
++    if (!mDb.open())
++    {
++        logError("setDbModuleLib dbOpen - ERROR: %1 - %2", {mDb.databaseName(), mDb.lastError().text()});
++        return false;
++    }
++    QByteArray blob;
++    QDataStream stream(&blob, QIODevice::WriteOnly);
++    stream.setVersion(QDataStream::Qt_6_0);
++    stream << pInfos;
++    mQuery.prepare("INSERT OR REPLACE INTO MODULELIBS (PATH, SIZE, MTIME, OSTVERSION, INFOS) VALUES (?, ?, ?, ?, ?)");
++    mQuery.addBindValue(pPath);
++    mQuery.addBindValue(pSize);
++    mQuery.addBindValue(pMtime);
++    mQuery.addBindValue(pOstVersion);
++    mQuery.addBindValue(blob);
++    if (!mQuery.exec())
++    {
++        logError("setDbModuleLib - ERROR : %1", {mQuery.lastError().text()});
++        mDb.close();
++        return false;
++    }
++    mDb.close();
++    return true;
++}
++bool DBManager::deleteDbModuleLib(const QString &pPath)
++{
++    if (!mDb.open())
++    {
++        logError("deleteDbModuleLib dbOpen - ERROR: %1 - %2", {mDb.databaseName(), mDb.lastError().text()});
++        return false;
++    }
++    mQuery.prepare("DELETE FROM MODULELIBS WHERE PATH = ?");
++    mQuery.addBindValue(pPath);
++    if (!mQuery.exec())
++    {
++        logError("deleteDbModuleLib - ERROR : %1", {mQuery.lastError().text()});
++        mDb.close();
++        return false;
++    }
++    mDb.close();
++    return true;
++}
+ bool DBManager::searchCatalog(const QString &pArgument, QList<catalogResult> &pResult)
+ {
+     if(!mDb.open())
+diff --git a/libs/dbmanager.h b/libs/dbmanager.h
+index de5bc698..7196384e 100644
+--- a/libs/dbmanager.h
++++ b/libs/dbmanager.h
+@@ -42,9 +42,14 @@ class DBManager : public Datastore
+         bool getIndiConfiguration(const QString &pConfigName, QStringList &drivers);
+         bool getIndiConfigurations(QVariantMap &result);
+         bool saveIndiConfiguration(const QString &pConfigName, const QStringList &drivers);
++        bool getDbModuleLibs(QVariantMap &result);
++        bool setDbModuleLib(const QString &pPath, qint64 pSize, qint64 pMtime, const QString &pOstVersion,
++                            const QVariantMap &pInfos);
++        bool deleteDbModuleLib(const QString &pPath);
+ 
+     private:
+         void CreateDatabaseStructure();
++        void UpdateDatabaseStructure();
+         QString mDbPath;
+         QSqlDatabase mDb;
+         QSqlQuery mQuery;
+diff --git a/libs/model/element/common.h b/libs/model/element/common.h
+index 36a2ee89..9b5144ae 100644
+--- a/libs/model/element/common.h
++++ b/libs/model/element/common.h
+@@ -343,6 +343,7 @@ enum class ExtEvType
+     YC,        /*!< Embedded Indi server : connect device */
+     YD,        /*!< Embedded Indi server : disconnect device */
+     YK,        /*!< Embedded Indi server : load a saved INDI configuration */
++    MR,        /*!< Rescan module libraries */
+ };
+ inline QString ExtEvToString(ExtEvType ev)
+ {
+@@ -422,6 +423,8 @@ inline QString ExtEvToString(ExtEvType ev)
+             return "YD";
+         case OST::ExtEvType::YK:
+             return "YK";
++        case OST::ExtEvType::MR:
++            return "MR";
+         default:
+             return "unknown ExtEvType:" + QString::number(static_cast<int>(ev));
+     }
+@@ -475,6 +478,7 @@ inline ExtEvType StrToExtEvent(QString s)
+     if (s == "YC") return  ExtEvType::YC;
+     if (s == "YD") return  ExtEvType::YD;
+     if (s == "YK") return  ExtEvType::YK;
++    if (s == "MR") return  ExtEvType::MR;
+     return  ExtEvType::ZZ;
+ }
+ 
+diff --git a/src/controller.cpp b/src/controller.cpp
+index 81384ef1..0e9c0688 100644
+--- a/src/controller.cpp
++++ b/src/controller.cpp
+@@ -789,6 +789,12 @@ void Controller::onExternalEvent(OST::ExtEvent event)
+             loadIndiConfiguration(event.data["name"].toString());
+             return;
+         }
++        case OST::ExtEvType::MR:
++        {
++            checkModules(true);
++            updateControllerData("libraries", _availableModuleLibs);
++            return;
++        }
+         default:
+         {
+             if (!event.data.contains("m"))
+@@ -893,8 +899,20 @@ void Controller::onExternalEvent(OST::ExtEvent event)
+ 
+ }
+ 
+-void Controller::checkModules(void)
++// Reading a library's description means loading the library and
++// instantiating its module, so the descriptions are kept in the database
++// (MODULELIBS, #257): a library is only loaded again when it is new, or its
++// size, mtime or the server's version changed since - or when pRescan asks
++// for every one of them (MR). Rows of libraries no longer found are removed.
++void Controller::checkModules(bool pRescan)
+ {
++    QVariantMap git = mControllerData["git"].toMap();
++    QString ostversion = git["Githash"].toString() + " " + git["Gittag"].toString();
++    QVariantMap known;
++    dbmanager->getDbModuleLibs(known);
++    QStringList found;
++    _availableModuleLibs.clear();
++
+     for(const QString &path : QCoreApplication::libraryPaths())
+     {
+         mLogger->info("Check available modules in " + path);
+@@ -904,9 +922,21 @@ void Controller::checkModules(void)
+         QStringList libs = directory.entryList();
+         for(QString lib : libs)
+         {
++            QFileInfo file(path + "/" + lib);
+             QString tt = lib.replace(".so", "");
+             if (!((tt == "libostmaincontrol" ) || (tt == "libostbasemodule" ) || (tt == "libostindimodule" )))
+             {
++                qint64 mtime = file.lastModified().toMSecsSinceEpoch();
++                QVariantMap line = known.value(file.filePath()).toMap();
++                if (!pRescan && !line.isEmpty() && line["size"].toLongLong() == file.size()
++                        && line["mtime"].toLongLong() == mtime && line["ostversion"].toString() == ostversion)
++                {
++                    _availableModuleLibs[tt] = line["infos"].toMap();
++                    found.append(file.filePath());
++                    mLogger->info("found library " + path + "/" + lib + " (known)") ;
++                    continue;
++                }
++
+                 QLibrary library(path + "/" + lib);
+                 if (!library.load())
+                 {
+@@ -929,12 +959,17 @@ void Controller::checkModules(void)
+                             _availableModuleLibs[tt] = info;
+                             mLogger->info("found library " + path + "/" + lib) ;
+                             delete mod;
++                            dbmanager->setDbModuleLib(file.filePath(), file.size(), mtime, ostversion, info);
++                            found.append(file.filePath());
+                         }
+                     }
+                     else
+                     {
+                         mLogger->warning("Could not initialize module from the loaded library : " + lib);
+                     }
++                    // Only its description was needed: a module loaded for
++                    // real loads its library again (loadModule()).
++                    library.unload();
+                 }
+ 
+             }
+@@ -943,6 +978,10 @@ void Controller::checkModules(void)
+         }
+     }
+ 
++    for(QVariantMap::const_iterator iter = known.begin(); iter != known.end(); ++iter)
++    {
++        if (!found.contains(iter.key())) dbmanager->deleteDbModuleLib(iter.key());
++    }
+ 
+ }
+ void Controller::checkIndiDrivers(void)
+diff --git a/src/controller.h b/src/controller.h
+index 8c5a8340..4cb11a98 100644
+--- a/src/controller.h
++++ b/src/controller.h
+@@ -83,7 +83,7 @@ class Controller : public QObject
+         void loadConf(const QString &pConf);
+         void saveConf(const QString &pConf);
+         void loadIndiConfiguration(const QString &pConf);
+-        void checkModules(void);
++        void checkModules(bool pRescan = false);
+         void checkIndiDrivers(void);
+         void processOutput();
+         void processError();
+diff --git a/src/db.sql b/src/db.sql
+index df942809..b5a33369 100644
+--- a/src/db.sql
++++ b/src/db.sql
+@@ -75,6 +75,16 @@ CREATE TABLE IF NOT EXISTS CATALOGS (
+         ALIAS TEXT,
+         PRIMARY KEY("CATALOG","CODE","RA")
+ );
++-- Module library descriptions read by Controller::checkModules(), so that
++-- a library is only loaded again when it is new or has changed (#257)
++CREATE TABLE IF NOT EXISTS MODULELIBS (
++        PATH        TEXT NOT NULL,
++        SIZE        INTEGER NOT NULL,
++        MTIME       INTEGER NOT NULL,
++        OSTVERSION  TEXT NOT NULL,
++        INFOS       BLOB NOT NULL,
++        PRIMARY KEY("PATH")
++);
+ CREATE TABLE IF NOT EXISTS USERS (
+         LOGIN     TEXT NOT NULL,
+         PW     TEXT NOT NULL,
+-- 
+2.53.0
+

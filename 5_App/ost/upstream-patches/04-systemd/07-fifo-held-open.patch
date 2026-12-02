@@ -1,0 +1,231 @@
+From e80a223d05b36c91ec6e23d262021bb422840f56 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Mon, 23 Nov 2026 18:00:00 +0100
+Subject: [PATCH] Hold indiserver's FIFO open for writing, every command
+ through it
+
+Problem: now and then, a driver of the configuration is not started when
+ostserver starts: its device never comes on the bus, and no module can
+connect it. A different driver each time, on d1's configuration of eight
+drivers as on one of two; ostserver logs "Cannot start driver
+indi_simulator_guide: FIFO not available (No such device or address)".
+
+Root cause: ostserver writes each command to indiserver's FIFO (start,
+stop) by opening it (O_WRONLY | O_NONBLOCK), writing and closing it; it
+probes the FIFO the same way (indiserver's start, an orphan's adoption,
+the unit's FIFO). indiserver reads its FIFO until its last writer closes
+it, then closes its own end and opens it again (Fifo::read()): between the
+two the FIFO has no reader, a writer's non-blocking open fails with ENXIO,
+and a command written between indiserver's end of file and its close is
+discarded with the pipe. Each command, each probe, gave indiserver such
+an end of file; loadIndiConfiguration() writes its drivers one after the
+other, and one could fall in the gap the previous one opened.
+
+Fix: the controller keeps one end of the FIFO open for writing from the
+moment a probe finds indiserver reading it, or from its first command,
+and writes every command through it (writeIndiFifo()): while it holds
+it, indiserver reads no end of file and never closes its end. The end is
+dropped when the FIFO is made again (startIndi()) and when indiserver is
+stopped; a command to a FIFO whose path names another file, or whose
+reader is gone (EPIPE, its SIGPIPE blocked and taken back), opens the FIFO
+once more, and fails as before when nothing reads it. The end is not
+inherited (FD_CLOEXEC).
+
+Verification: OST's bench (5_App/ost of the Cyclops repository), the part
+fifo: ostserver on d1's configuration, indiserver delaying each opening of
+its FIFO but the first by 300 ms (a preloaded open()), the gap held open:
+with the patch, the eight drivers started, every device connected,
+indiserver never opens its FIFO again; without it, "FIFO not available"
+for the drivers written in the gap, their devices never on the bus (fifo.*).
+Proved on the base and the closure of L4.2 and L4.5, and stacked with the
+series.
+
+Lot: L4
+Depends on: L4.2 04-systemd/02-adopted-indiserver-watched.patch (stopIndi() as it forgets the adopted indiserver)
+Depends on: L4.5 04-systemd/05-indiserver-unit.patch (the FIFO's path, _indiFifo, and the unit's probe)
+---
+ src/controller.cpp | 90 ++++++++++++++++++++++++++++++++++++++--------
+ src/controller.h   |  5 +++
+ 2 files changed, 80 insertions(+), 15 deletions(-)
+
+diff --git a/src/controller.cpp b/src/controller.cpp
+index a6a6546c..41a9f003 100644
+--- a/src/controller.cpp
++++ b/src/controller.cpp
+@@ -11,6 +11,7 @@
+ #include <sys/syscall.h>
+ #include <algorithm>
+ #include <fcntl.h>
++#include <pthread.h>
+ #include <unistd.h>
+ #include <cerrno>
+ #include <csignal>
+@@ -224,7 +225,7 @@ Controller::Controller(const QString &webroot, const QString &dbpath,
+             const int fd = ::open(_indiFifo.toLocal8Bit().constData(), O_WRONLY | O_NONBLOCK);
+             if (fd >= 0)
+             {
+-                ::close(fd);
++                holdIndiFifo(fd);
+                 break;
+             }
+             QThread::msleep(100);
+@@ -1951,7 +1952,7 @@ void Controller::startIndi(void)
+         int fd = ::open(_indiFifo.toLocal8Bit().constData(), O_WRONLY | O_NONBLOCK);
+         if (fd >= 0)
+         {
+-            ::close(fd);
++            holdIndiFifo(fd);
+             _indiPid = pidStr.toInt();
+             mLogger->info("Reusing orphaned indiserver (PID " + pidStr + ")");
+             // No explicit enumeration call needed - connecting (or
+@@ -1971,6 +1972,7 @@ void Controller::startIndi(void)
+     }
+ 
+     // The FIFO made again by the calls themselves, no process started for it.
++    dropIndiFifo();
+     QFile::remove(_indiFifo);
+     if (::mkfifo(_indiFifo.toLocal8Bit().constData(), 0666) != 0)
+         mLogger->warning("Cannot make indiserver's FIFO: " + QString::fromLocal8Bit(strerror(errno)));
+@@ -2008,7 +2010,7 @@ void Controller::startIndi(void)
+         int fd = ::open(_indiFifo.toLocal8Bit().constData(), O_WRONLY | O_NONBLOCK);
+         if (fd >= 0)
+         {
+-            ::close(fd);
++            holdIndiFifo(fd);
+             fifoReady = true;
+         }
+     }
+@@ -2041,12 +2043,76 @@ void Controller::stopIndi(void)
+     }
+     setIndiServerState(false);
+     forgetAdoptedIndiserver();
++    dropIndiFifo();
+     _indiPid = 0;
+     _pendingMdpdBinaries.clear();
+     _pendingAutoConnectBinaries.clear();
+     _activeIndiDrivers.clear();
+     updateControllerData("indiactivedrivers", QVariantList());
+ }
++// indiserver reads its FIFO until the last writer closes it, then closes its own end and opens it
++// again (Fifo::read() of INDI's indiserver). In between the FIFO has no reader: a writer's
++// open(O_WRONLY | O_NONBLOCK) fails with ENXIO, and a command written between indiserver's end of
++// file and its close is discarded with the pipe. Opened and closed for each command, the FIFO gave
++// indiserver an end of file after each one, and the next command of a burst - the drivers of a
++// configuration, started one after the other - fell now and then in that gap: "Cannot start driver
++// ...: FIFO not available (No such device or address)", a device that never came. The controller
++// keeps one end of the FIFO open for writing from the moment it finds indiserver reading it, and
++// writes every command through it: as long as it holds it, indiserver reads no end of file.
++void Controller::holdIndiFifo(int fd)
++{
++    if (fd == _indiFifoFd) return;
++    dropIndiFifo();
++    ::fcntl(fd, F_SETFD, FD_CLOEXEC);
++    _indiFifoFd = fd;
++}
++void Controller::dropIndiFifo()
++{
++    if (_indiFifoFd >= 0) ::close(_indiFifoFd);
++    _indiFifoFd = -1;
++}
++// One command to indiserver, on the end held (holdIndiFifo()), opened when none is held or when the
++// FIFO's path no longer names the file held (startIndi() makes it again). Written to a FIFO that no
++// indiserver reads any more, the command fails with EPIPE, and the SIGPIPE it raises is blocked and
++// taken back here; the end is dropped and the FIFO opened once more: when nothing reads it, that
++// open fails as each one did before (ENXIO), and `error` says why.
++bool Controller::writeIndiFifo(const QByteArray &command, QString &error)
++{
++    const QByteArray path = _indiFifo.toLocal8Bit();
++    struct stat named {}, held {};
++    if (_indiFifoFd >= 0 && (::stat(path.constData(), &named) != 0 || ::fstat(_indiFifoFd, &held) != 0
++                             || named.st_dev != held.st_dev || named.st_ino != held.st_ino))
++        dropIndiFifo();
++    for (int attempt = 0; attempt < 2; ++attempt)
++    {
++        if (_indiFifoFd < 0)
++        {
++            const int fd = ::open(path.constData(), O_WRONLY | O_NONBLOCK | O_CLOEXEC);
++            if (fd < 0)
++            {
++                error = QString::fromLocal8Bit(strerror(errno));
++                return false;
++            }
++            holdIndiFifo(fd);
++        }
++        sigset_t pipeSignal, previous;
++        sigemptyset(&pipeSignal);
++        sigaddset(&pipeSignal, SIGPIPE);
++        pthread_sigmask(SIG_BLOCK, &pipeSignal, &previous);
++        const ssize_t written = ::write(_indiFifoFd, command.constData(), command.size());
++        const int writeError = errno;
++        if (written < 0 && writeError == EPIPE)
++        {
++            const struct timespec now {0, 0};
++            sigtimedwait(&pipeSignal, nullptr, &now);
++        }
++        pthread_sigmask(SIG_SETMASK, &previous, nullptr);
++        if (written == command.size()) return true;
++        error = written < 0 ? QString::fromLocal8Bit(strerror(writeError)) : QString("written in part");
++        dropIndiFifo();
++    }
++    return false;
++}
+ void Controller::startIndiDriver(const QString &pDriver)
+ {
+     // issue #274: indiserver itself places zero guard against starting
+@@ -2087,15 +2153,12 @@ void Controller::startIndiDriver(const QString &pDriver)
+         }
+     }
+ 
+-    int fd = ::open(_indiFifo.toLocal8Bit().constData(), O_WRONLY | O_NONBLOCK);
+-    if (fd < 0)
++    QString fifoError;
++    if (!writeIndiFifo(("start " + pDriver + "\n").toLocal8Bit(), fifoError))
+     {
+-        mLogger->error("Cannot start driver " + pDriver + ": FIFO not available (" + QString::fromLocal8Bit(strerror(errno)) + ")");
++        mLogger->error("Cannot start driver " + pDriver + ": FIFO not available (" + fifoError + ")");
+         return;
+     }
+-    QByteArray cmd = ("start " + pDriver + "\n").toLocal8Bit();
+-    ::write(fd, cmd.constData(), cmd.size());
+-    ::close(fd);
+     mLogger->info("Sent start command for driver: " + pDriver);
+ 
+     // issue #274 rethink: no fixed delay, no guessed timeout. The wizard
+@@ -2143,15 +2206,12 @@ void Controller::startIndiDriver(const QString &pDriver)
+ }
+ void Controller::stopIndiDriver(const QString &pDriver)
+ {
+-    int fd = ::open(_indiFifo.toLocal8Bit().constData(), O_WRONLY | O_NONBLOCK);
+-    if (fd < 0)
++    QString fifoError;
++    if (!writeIndiFifo(("stop " + pDriver + "\n").toLocal8Bit(), fifoError))
+     {
+-        mLogger->error("Cannot stop driver " + pDriver + ": FIFO not available (" + QString::fromLocal8Bit(strerror(errno)) + ")");
++        mLogger->error("Cannot stop driver " + pDriver + ": FIFO not available (" + fifoError + ")");
+         return;
+     }
+-    QByteArray cmd = ("stop " + pDriver + "\n").toLocal8Bit();
+-    ::write(fd, cmd.constData(), cmd.size());
+-    ::close(fd);
+ 
+     _pendingMdpdBinaries.remove(pDriver);
+     _pendingAutoConnectBinaries.remove(pDriver);
+diff --git a/src/controller.h b/src/controller.h
+index 42ad0a6b..b19db435 100644
+--- a/src/controller.h
++++ b/src/controller.h
+@@ -95,6 +95,11 @@ class Controller : public QObject
+         QString _indiUnit;
+         QStringList _indiUnitOptions;
+         QString _indiFifo;
++        // indiserver's FIFO held open for writing, -1 when none (writeIndiFifo()).
++        int _indiFifoFd = -1;
++        void holdIndiFifo(int fd);
++        void dropIndiFifo();
++        bool writeIndiFifo(const QByteArray &command, QString &error);
+         QString _lng;
+         QString _grant;
+         QVariantMap _availableModuleLibs;
+-- 
+2.53.0
+

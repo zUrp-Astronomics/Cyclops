@@ -1,0 +1,2 @@
+solve/src/solver.rs:345:51: replace * with + in run
+solve/src/solver.rs:345:51: replace * with / in run

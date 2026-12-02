@@ -1,0 +1,56 @@
+#!/bin/sh
+# SOURCE: cyclops — 4_Firmware/image/br2-external/package/cyclops-phd2-bench/S95cyclops-phd2-run
+# AUTHOR: engineer
+# DATE: 2026-10-18 (#195)
+# STATUS: active
+#
+# Starts the scenarios at boot, in the background (cyclops-phd2-bench run): no keyboard, screen or
+# ssh needed. It waits 30 s for the boot to settle, then plays the three scenarios, each from a
+# cold start of PHD2 and after a minute of calm: about an hour in all (image/README.md). The page
+# (S90cyclops-phd2) shows the progress, then the summaries.
+#
+# A run already complete on the card is kept, and a boot plays nothing: `again` (by ssh:
+# /etc/init.d/S95cyclops-phd2-run again) starts a new one, the previous one kept beside it. A run
+# that a reboot or a power cut interrupted is kept, marked interrupted, and the boot starts a new
+# one. Its messages go to syslog (/var/log/messages).
+
+DAEMON=/usr/bin/cyclops-phd2-bench
+PIDFILE=/var/run/cyclops-phd2-run.pid
+
+# Kills the processes whose command line is exactly "$*" (busybox has no pkill).
+kill_command() {
+	for proc in /proc/[0-9]*; do
+		[ "$(tr '\0' ' ' <"$proc/cmdline" 2>/dev/null)" = "$* " ] && kill "${proc#/proc/}" 2>/dev/null
+	done
+	return 0
+}
+
+run() {
+	start-stop-daemon -S -q -b -m -p "$PIDFILE" -x /bin/sh -- \
+		-c "exec $DAEMON run --settle 30 $1 2>&1 | logger -t cyclops-phd2-run" &&
+		echo OK || echo FAIL
+}
+
+case "$1" in
+start)
+	printf 'Starting the PHD2 scenarios: '
+	run ""
+	;;
+again)
+	printf 'Starting a new run of the PHD2 scenarios: '
+	run --again
+	;;
+stop)
+	printf 'Stopping the PHD2 scenarios: '
+	start-stop-daemon -K -q -p "$PIDFILE" && rm -f "$PIDFILE"
+	kill_command "$DAEMON" run --settle 30
+	kill_command "$DAEMON" run --settle 30 --again
+	# What the scenario that played had started.
+	killall phd2.bin Xvfb cyclops-solve 2>/dev/null
+	echo OK
+	;;
+*)
+	echo "Usage: $0 {start|again|stop}"
+	exit 1
+	;;
+esac

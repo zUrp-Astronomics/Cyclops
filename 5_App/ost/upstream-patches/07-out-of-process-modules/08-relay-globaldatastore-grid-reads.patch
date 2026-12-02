@@ -1,0 +1,570 @@
+From ef48e4cfeded15ae713194ad375695d168289f2f Mon Sep 17 00:00:00 2001
+From: gehelem <gilles@joag.fr>
+Date: Sat, 10 Oct 2026 23:47:35 +0200
+Subject: [PATCH] Relay GlobalDatastore grid reads and DU dumps on demand, no
+ caching anywhere
+
+Two separate copies had crept into the module process isolation work
+(issue #234/#235), both violating the single-source-of-truth rule
+already applied to the frontend datastore - rejected by Gilles once
+spotted, see notes/NOTES-backend-module-process-isolation-design.md
+(notes repo) for the full history of what was tried and why it was
+wrong:
+
+- GlobalDatastore: each isolated worker kept its own instance,
+  loaded once from SQLite then (in a first fix attempt) resynced on
+  grid-change events - still a duplicate of the same data living in
+  two places. Replaced with a zero-storage relay: getGridString()/
+  getGridFloat()/getGridInt() (the only 3 grid-read methods any
+  module actually calls on mGlobalDatastore) are now virtual on
+  Basemodule, and an isolated worker's RemoteGlobalDatastore relays
+  every call synchronously to Controller over the existing socket,
+  which answers from its own real GlobalDatastore - nothing stored on
+  either side.
+
+- Full module dump (DU): ModuleProcessProxy cached each isolated
+  module's last reported dump, refreshed only once at worker startup
+  - went stale as soon as anything changed. A periodic QTimer refresh
+  was tried and rejected too (polling, forbidden outright). Replaced
+  with ModuleProcessProxy::requestFreshDump(): asks the worker for its
+  current state right when a client's DU actually needs it, blocking
+  briefly on the existing socket - nothing cached between calls. The
+  worker's own spontaneous "aa" announce on connection (telling
+  already-connected clients a new module appeared) is untouched, kept
+  on its normal broadcast path.
+
+Rebased on 2579a243 without change.
+
+Changelog: fixed
+---
+ libs/basemodule.h          |  16 +++--
+ src/controller.cpp         |  17 +++---
+ src/moduleprocessproxy.cpp |  66 +++++++++++++++++++-
+ src/moduleprocessproxy.h   |  36 ++++++++---
+ src/moduleworker.cpp       | 120 ++++++++++++++++++++++++++-----------
+ src/moduleworker.h         |  92 +++++++++++++++++++++-------
+ 6 files changed, 270 insertions(+), 77 deletions(-)
+
+diff --git a/libs/basemodule.h b/libs/basemodule.h
+index 4e38c1a0..f116b5d6 100644
+--- a/libs/basemodule.h
++++ b/libs/basemodule.h
+@@ -184,10 +184,18 @@ class Basemodule : public DBManager
+         QString getGridString(const QString &propName, const QString &colName, int line);
+         double  getGridFloat (const QString &propName, const QString &colName, int line);
+         long    getGridInt   (const QString &propName, const QString &colName, int line);
+-        // Key-based overloads — look up by keyCol=keyValue, no intermediate row needed
+-        QString getGridString(const QString &propName, const QString &colName, const QString &keyCol, const QString &keyValue);
+-        double  getGridFloat (const QString &propName, const QString &colName, const QString &keyCol, const QString &keyValue);
+-        long    getGridInt   (const QString &propName, const QString &colName, const QString &keyCol, const QString &keyValue);
++        // Key-based overloads — look up by keyCol=keyValue, no intermediate row
++        // needed. virtual (issue #234 - process isolation): the only 3 of
++        // these grid-read methods any module actually calls on
++        // mGlobalDatastore (grep-confirmed, libs/indimodule.cpp) - an
++        // isolated worker overrides just these to relay the read to
++        // Controller's real GlobalDatastore instead of reading a local
++        // copy, see ModuleWorker/RemoteGlobalDatastore. No functional
++        // change for an in-process module: nothing overrides them there,
++        // same resolution as before.
++        virtual QString getGridString(const QString &propName, const QString &colName, const QString &keyCol, const QString &keyValue);
++        virtual double  getGridFloat (const QString &propName, const QString &colName, const QString &keyCol, const QString &keyValue);
++        virtual long    getGridInt   (const QString &propName, const QString &colName, const QString &keyCol, const QString &keyValue);
+ 
+     protected:
+         Basemodule* mGlobalDatastore = nullptr;
+diff --git a/src/controller.cpp b/src/controller.cpp
+index fdbc0e4f..921f53a1 100644
+--- a/src/controller.cpp
++++ b/src/controller.cpp
+@@ -320,7 +320,7 @@ bool Controller::loadModule(QString lib, QString label, QString profile)
+     if (isModuleTypeIsolated(lowerlib))
+     {
+         auto *proxy = new ModuleProcessProxy(QCoreApplication::applicationFilePath(), lib, name, label, profile,
+-                                             _webroot, _dbpath, mMinFreePercent, this);
++                                             _webroot, _dbpath, mMinFreePercent, mGlobalDatastore, this);
+         mIsolatedModules[name] = proxy;
+ 
+         connect(proxy, &ModuleProcessProxy::registered, this, [this, proxy, lowerlib, name]()
+@@ -2668,15 +2668,16 @@ QJsonObject Controller::getModulesDump(QString clientgrant, QString clientLangua
+         modules[module->getModuleName()] = OST::ModuleJsonDumper(OST::EvType::aa, QVariant(), nullptr, nullptr, nullptr, module);
+     }
+     // Issue #234 step 1 - an isolated module is never a QObject child of
+-    // this Controller, so it's invisible to the loop above. Its last
+-    // reported full dump (cached from the worker's own "aa" envelope,
+-    // see moduleprocessproxy.h) stands in for the live-pointer read.
+-    // Not present at all until the worker's first registration
+-    // round-trip completes - briefly missing from a DU requested in that
+-    // narrow window, same as any module still starting up.
++    // this Controller, so it's invisible to the loop above. Asked fresh
++    // every time instead of reading a cached copy (see design note's
++    // own "Bug trouvé" for why a cache - even a resynced one - was
++    // rejected): briefly missing from a DU requested before the worker's
++    // first registration completes, same as any module still starting
++    // up, but never stale once it has.
+     for (auto it = mIsolatedModules.constBegin(); it != mIsolatedModules.constEnd(); ++it)
+     {
+-        if (!it.value()->fullDump().isUndefined()) modules[it.key()] = it.value()->fullDump();
++        QJsonValue d = it.value()->requestFreshDump();
++        if (!d.isUndefined()) modules[it.key()] = d;
+     }
+ 
+     dump["m"] = modules;
+diff --git a/src/moduleprocessproxy.cpp b/src/moduleprocessproxy.cpp
+index 1a6781f1..75758eef 100644
+--- a/src/moduleprocessproxy.cpp
++++ b/src/moduleprocessproxy.cpp
+@@ -1,14 +1,18 @@
+ #include "moduleprocessproxy.h"
++#include "basemodule.h"
+ #include <QJsonDocument>
+ #include <QUuid>
+ #include <QTimer>
++#include <QEventLoop>
+ #include <QDebug>
+ 
+ ModuleProcessProxy::ModuleProcessProxy(const QString &executablePath, const QString &lib, const QString &name,
+                                        const QString &label, const QString &profile, const QString &webroot,
+-                                       const QString &dbPath, int minFreePercent, QObject *parent)
++                                       const QString &dbPath, int minFreePercent, Basemodule *globalDatastore,
++                                       QObject *parent)
+     : QObject(parent), _executablePath(executablePath), _lib(lib), _name(name), _label(label),
+-      _profile(profile), _webroot(webroot), _dbPath(dbPath), _minFreePercent(minFreePercent)
++      _profile(profile), _webroot(webroot), _dbPath(dbPath), _minFreePercent(minFreePercent),
++      _globalDatastore(globalDatastore)
+ {
+     // UUID-based: unique per instance, no stale-socket-file collision
+     // risk worth guarding against (unlike a name derived from pid/module
+@@ -124,10 +128,66 @@ void ModuleProcessProxy::handleIncomingLine(const QByteArray &line)
+         return;
+     }
+ 
+-    if (obj.contains("dump")) _fullDump = obj["dump"];
++    if (obj["cmd"].toString() == "dumpAnswer")
++    {
++        // Issue #234 - answer to this proxy's own requestFreshDump(),
++        // never broadcast (unlike the worker's spontaneous "aa" announce
++        // on connection, handled by the plain moduleEventEnvelope() path
++        // below - that one really is new-module news for every client).
++        _pendingDumpResult = obj["dump"];
++        if (_pendingDumpLoop) _pendingDumpLoop->quit();
++        return;
++    }
++
++    if (obj["cmd"].toString() == "globalDatastoreGridQuery")
++    {
++        // Issue #234 - RemoteGlobalDatastore (moduleworker.h), on the
++        // worker's own module, relaying one of its 3 virtual grid-read
++        // calls. Answered directly from the real GlobalDatastore
++        // instance Controller already owns - both live in this same
++        // process, no further hop needed. No caching anywhere: a fresh
++        // question every time, exactly what the design note settled on
++        // instead of a local copy.
++        QString fn = obj["fn"].toString();
++        QString prop = obj["prop"].toString(), col = obj["col"].toString();
++        QString keyCol = obj["keyCol"].toString(), keyValue = obj["keyValue"].toString();
++        QJsonObject answer;
++        answer["cmd"] = "globalDatastoreGridAnswer";
++        if (fn == "float") answer["value"] = _globalDatastore->getGridFloat(prop, col, keyCol, keyValue);
++        else if (fn == "int") answer["value"] = static_cast<double>(_globalDatastore->getGridInt(prop, col, keyCol, keyValue));
++        else answer["value"] = _globalDatastore->getGridString(prop, col, keyCol, keyValue);
++        QByteArray bytes = QJsonDocument(answer).toJson(QJsonDocument::Compact);
++        bytes += '\n';
++        if (_socket && _socket->state() == QLocalSocket::ConnectedState) _socket->write(bytes);
++        return;
++    }
++
+     emit moduleEventEnvelope(obj);
+ }
+ 
++QJsonValue ModuleProcessProxy::requestFreshDump()
++{
++    if (!_socket || _socket->state() != QLocalSocket::ConnectedState) return QJsonValue();
++    QJsonObject obj;
++    obj["cmd"] = "requestDump";
++    QByteArray bytes = QJsonDocument(obj).toJson(QJsonDocument::Compact);
++    bytes += '\n';
++    _socket->write(bytes);
++
++    QEventLoop loop;
++    _pendingDumpLoop = &loop;
++    _pendingDumpResult = QJsonValue();
++    // Safety bound only - the worker answers inline, as soon as it
++    // processes this message, no real work in between. Never expected
++    // to fire in practice; just avoids hanging Controller's event loop
++    // forever if the worker process died in the narrow window between
++    // this proxy's own connection checks above and now.
++    QTimer::singleShot(1000, &loop, &QEventLoop::quit);
++    loop.exec();
++    _pendingDumpLoop = nullptr;
++    return _pendingDumpResult;
++}
++
+ void ModuleProcessProxy::sendExternalEvent(const OST::ExtEvent &event)
+ {
+     if (!_socket || _socket->state() != QLocalSocket::ConnectedState) return;
+diff --git a/src/moduleprocessproxy.h b/src/moduleprocessproxy.h
+index e2198ff5..1546cdb9 100644
+--- a/src/moduleprocessproxy.h
++++ b/src/moduleprocessproxy.h
+@@ -7,6 +7,9 @@
+ #include <QJsonObject>
+ #include "model/element/common.h"
+ 
++class QEventLoop;
++class Basemodule;
++
+ /*!
+  * Controller-side counterpart of ModuleWorker (issue #234, step 1 - see
+  * notes/NOTES-backend-module-process-isolation-design.md, local notes
+@@ -28,19 +31,30 @@ class ModuleProcessProxy : public QObject
+         // whether the initial QProcess::start() itself succeeded -
+         // doesn't wait for the worker to actually connect back (see the
+         // registered() signal for that).
++        // globalDatastore: Controller's own real GlobalDatastore
++        // instance (not owned by this class) - answers this worker's
++        // getGridString()/getGridFloat()/getGridInt() relay directly,
++        // see handleIncomingLine()'s "globalDatastoreGridQuery" case and
++        // RemoteGlobalDatastore (moduleworker.h) on the worker side. No
++        // signal round-trip through Controller needed: both objects live
++        // in this same process.
+         ModuleProcessProxy(const QString &executablePath, const QString &lib, const QString &name,
+                            const QString &label, const QString &profile, const QString &webroot,
+-                           const QString &dbPath, int minFreePercent, QObject *parent = nullptr);
++                           const QString &dbPath, int minFreePercent, Basemodule *globalDatastore,
++                           QObject *parent = nullptr);
+ 
+         bool isRunning() const;
+         QString moduleName() const { return _name; }
+         QString className() const { return _className; }
+         QStringList families() const { return _families; }
+-        // Last full ("aa") dump reported by the worker - what
+-        // Controller::getModulesDump() uses for this module instead of
+-        // reading a live pointer. Null QJsonValue until the worker's
+-        // first registration round-trip completes.
+-        QJsonValue fullDump() const { return _fullDump; }
++        // Issue #234 - asks the worker for its current full ("aa") dump
++        // right now and blocks (bounded by a timeout) until it answers -
++        // used only to serve a client's DU, see Controller::
++        // getModulesDump(). Deliberately never cached: a stored dump
++        // read later by something else is exactly the stale-copy bug
++        // this replaced (see design note's own "Bug trouvé" for the
++        // full story) - every call is a fresh question, answered fresh.
++        QJsonValue requestFreshDump();
+ 
+         void sendExternalEvent(const OST::ExtEvent &event);
+         // Issue #235 - relays a Controller::otherModuleEvent broadcast
+@@ -102,6 +116,7 @@ class ModuleProcessProxy : public QObject
+ 
+         QString _executablePath, _lib, _name, _label, _profile, _webroot, _dbPath;
+         int _minFreePercent;
++        Basemodule *_globalDatastore = nullptr;
+         QString _socketName;
+         QProcess *_process = nullptr;
+         QLocalServer *_server = nullptr;
+@@ -109,8 +124,15 @@ class ModuleProcessProxy : public QObject
+         QByteArray _recvBuffer;
+         QString _className;
+         QStringList _families;
+-        QJsonValue _fullDump;
+         bool _registered = false;
+         bool _terminateRequested = false;
++
++        // Issue #234 - set only for the duration of a
++        // requestFreshDump() call, same pattern as the GlobalDatastore
++        // grid-query relay (ModuleWorker's own _pendingGridQueryLoop) -
++        // one in flight at a time, always true in practice (a DU is
++        // handled synchronously, never reentered before it returns).
++        QEventLoop *_pendingDumpLoop = nullptr;
++        QJsonValue _pendingDumpResult;
+ };
+ #endif
+diff --git a/src/moduleworker.cpp b/src/moduleworker.cpp
+index ec018e06..4096932e 100644
+--- a/src/moduleworker.cpp
++++ b/src/moduleworker.cpp
+@@ -3,9 +3,34 @@
+ #include <QJsonDocument>
+ #include <QJsonArray>
+ #include <QCoreApplication>
++#include <QEventLoop>
++#include <QTimer>
+ #include <QDebug>
+ #include "modulejsondumper.h"
+ 
++RemoteGlobalDatastore::RemoteGlobalDatastore(ModuleWorker *worker)
++    : Basemodule("GlobalDatastore", "Global data", "default", QVariantMap()), _worker(worker)
++{
++}
++
++QString RemoteGlobalDatastore::getGridString(const QString &propName, const QString &colName,
++        const QString &keyCol, const QString &keyValue)
++{
++    return _worker->queryGlobalDatastoreGrid("string", propName, colName, keyCol, keyValue).toString();
++}
++
++double RemoteGlobalDatastore::getGridFloat(const QString &propName, const QString &colName,
++        const QString &keyCol, const QString &keyValue)
++{
++    return _worker->queryGlobalDatastoreGrid("float", propName, colName, keyCol, keyValue).toDouble();
++}
++
++long RemoteGlobalDatastore::getGridInt(const QString &propName, const QString &colName,
++                                       const QString &keyCol, const QString &keyValue)
++{
++    return _worker->queryGlobalDatastoreGrid("int", propName, colName, keyCol, keyValue).toLongLong();
++}
++
+ ModuleWorker::ModuleWorker(const QString &lib, const QString &name, const QString &label,
+                            const QString &profile, const QString &webroot, const QString &dbPath,
+                            int minFreePercent, const QVariantMap &availableModuleLibs,
+@@ -44,24 +69,17 @@ bool ModuleWorker::start()
+         return false;
+     }
+ 
+-    // GlobalDatastore mirror - see this class's own header comment for
+-    // the full reasoning (getGridString()/etc. are non-virtual, a
+-    // lightweight IPC proxy can't substitute for the real object). Same
+-    // construction Controller itself uses (controller.cpp: fixed name
+-    // "GlobalDatastore", label "Global data", profile "default"), reading
+-    // from the same SQLite file every module's own dbInit()/loadProfile()
+-    // below already does - no collision with the real instance's own
+-    // in-process QSqlDatabase connection of the same name, this is a
+-    // separate OS process with its own connection registry.
+-    _globalDatastoreMirror = new GlobalDatastore("GlobalDatastore", "Global data", "default", QVariantMap());
+-    _globalDatastoreMirror->setParent(this);
+-    _globalDatastoreMirror->dbInit(_dbPath, "GlobalDatastore");
+-    _globalDatastoreMirror->loadProfile("default");
++    // GlobalDatastore access - see RemoteGlobalDatastore (moduleworker.h)
++    // for why this holds no data of its own at all: every grid read it
++    // gets called for is relayed to Controller's real GlobalDatastore
++    // over this worker's socket, fresh, every time.
++    auto *remoteGlobalDatastore = new RemoteGlobalDatastore(this);
++    remoteGlobalDatastore->setParent(this);
+ 
+     _mod->setParent(this);
+     _mod->setWebroot(_webroot);
+     _mod->setMinFreePercent(_minFreePercent);
+-    _mod->setGlobalDatastore(_globalDatastoreMirror);
++    _mod->setGlobalDatastore(remoteGlobalDatastore);
+     _mod->setObjectName(_name);
+     _mod->dbInit(_dbPath, _name);
+     _mod->loadProfile(_profile);
+@@ -135,28 +153,9 @@ void ModuleWorker::handleIncomingLine(const QByteArray &line)
+         // module's event, see ModuleProcessProxy::sendOtherModuleEvent())
+         // - called directly, same effect as an in-process module's own
+         // direct signal/slot connection to this method.
+-        OST::EvType evt = static_cast<OST::EvType>(obj["evt"].toInt());
+-        QString mod = obj["mod"].toString();
+-
+-        // GlobalDatastore mirror resync (Gilles, 2026-10-10 - see
+-        // NOTES-backend-module-process-isolation-design.md's
+-        // "GlobalDatastore" section): never an independent copy that
+-        // can go stale - the mirror is only ever refreshed in reaction
+-        // to the real GlobalDatastore's own grid-change broadcast,
+-        // never by its own standing logic. Same loadProfile() call the
+-        // mirror's own startup already uses (start(), above) - no
+-        // separate JSON-patch-application code to write and keep in
+-        // sync by hand with that one.
+-        if (mod == _globalDatastoreMirror->getModuleName() &&
+-                (evt == OST::EvType::gc || evt == OST::EvType::gu ||
+-                 evt == OST::EvType::gd || evt == OST::EvType::gr))
+-        {
+-            _globalDatastoreMirror->loadProfile("default");
+-        }
+-
+         _mod->onOtherModuleEvent(
+-            evt,
+-            mod,
++            static_cast<OST::EvType>(obj["evt"].toInt()),
++            obj["mod"].toString(),
+             obj["prp"].toString(),
+             obj["elt"].toString(),
+             obj["data"].toVariant(),
+@@ -165,6 +164,31 @@ void ModuleWorker::handleIncomingLine(const QByteArray &line)
+         return;
+     }
+ 
++    if (obj["cmd"].toString() == "requestDump")
++    {
++        // Issue #234 - Controller needs this module's current state
++        // right now, to answer one specific client's DU - distinct
++        // from sendFullDump()'s own unprompted "aa" announce
++        // (onConnected(), meant to reach every already-connected
++        // client): this one must go back only to whoever asked, never
++        // broadcast. Straight from the live _mod pointer, nothing
++        // cached.
++        QJsonObject answer;
++        answer["cmd"] = "dumpAnswer";
++        answer["dump"] = OST::ModuleJsonDumper(OST::EvType::aa, QVariant(), nullptr, nullptr, nullptr, _mod);
++        sendEnvelope(answer);
++        return;
++    }
++
++    if (obj["cmd"].toString() == "globalDatastoreGridAnswer")
++    {
++        // Issue #234 - answer to this worker's own
++        // queryGlobalDatastoreGrid(), see RemoteGlobalDatastore.
++        _pendingGridQueryResult = obj["value"].toVariant();
++        if (_pendingGridQueryLoop) _pendingGridQueryLoop->quit();
++        return;
++    }
++
+     if (!obj.contains("ev")) return; // not an ExtEvent - ignore unknown messages rather than crash on one
+     OST::ExtEvent event;
+     event.ev = OST::StrToExtEvent(obj["ev"].toString());
+@@ -324,3 +348,29 @@ void ModuleWorker::sendEnvelope(const QJsonObject &obj)
+     bytes += '\n';
+     _socket->write(bytes);
+ }
++
++QVariant ModuleWorker::queryGlobalDatastoreGrid(const QString &fn, const QString &propName, const QString &colName,
++        const QString &keyCol, const QString &keyValue)
++{
++    QJsonObject obj;
++    obj["cmd"] = "globalDatastoreGridQuery";
++    obj["fn"] = fn;
++    obj["prop"] = propName;
++    obj["col"] = colName;
++    obj["keyCol"] = keyCol;
++    obj["keyValue"] = keyValue;
++    sendEnvelope(obj);
++
++    QEventLoop loop;
++    _pendingGridQueryLoop = &loop;
++    _pendingGridQueryResult = QVariant();
++    // Safety bound only - Controller answers inline, as soon as it
++    // processes this message, reading its own real GlobalDatastore
++    // directly (same process, no further hop). Never expected to fire
++    // in practice; just avoids hanging this module's own call forever
++    // if Controller is gone.
++    QTimer::singleShot(1000, &loop, &QEventLoop::quit);
++    loop.exec();
++    _pendingGridQueryLoop = nullptr;
++    return _pendingGridQueryResult;
++}
+diff --git a/src/moduleworker.h b/src/moduleworker.h
+index a08b71aa..a7002ac7 100644
+--- a/src/moduleworker.h
++++ b/src/moduleworker.h
+@@ -3,9 +3,48 @@
+ #include <QObject>
+ #include <QLocalSocket>
+ #include <QVariantMap>
++#include <QVariant>
+ #include <QJsonObject>
+ #include "basemodule.h"
+-#include "globaldatastore.h"
++
++class QEventLoop;
++class ModuleWorker;
++
++/*!
++ * Issue #234 - what an isolated worker hands its module via
++ * setGlobalDatastore() instead of a real GlobalDatastore instance.
++ * Stores nothing at all: every getGridString()/getGridFloat()/
++ * getGridInt() call (the only 3 grid-read methods any module actually
++ * calls on mGlobalDatastore - see basemodule.h's own comment on why
++ * just these 3 are virtual) is relayed synchronously to Controller
++ * over this worker's existing socket, which answers by reading its own
++ * real GlobalDatastore - the exact same single source of truth an
++ * in-process module already reads directly, just one hop further.
++ *
++ * Two earlier designs tried and rejected the same day (2026-10-10,
++ * see notes/NOTES-backend-module-process-isolation-design.md, local
++ * notes repo, for the full history): a mirror loaded once at startup
++ * (went stale forever), then a mirror resynced on every grid-change
++ * broadcast (never stale, but still a duplicate copy of the same data
++ * sitting in two places at once). Both violated the same
++ * single-source-of-truth rule already applied to the frontend's own
++ * datastore - this class holds no data at all, so there is nothing
++ * left to go stale or to duplicate.
++ */
++class RemoteGlobalDatastore : public Basemodule
++{
++    public:
++        explicit RemoteGlobalDatastore(ModuleWorker *worker);
++        QString getGridString(const QString &propName, const QString &colName,
++                              const QString &keyCol, const QString &keyValue) override;
++        double  getGridFloat (const QString &propName, const QString &colName,
++                              const QString &keyCol, const QString &keyValue) override;
++        long    getGridInt   (const QString &propName, const QString &colName,
++                              const QString &keyCol, const QString &keyValue) override;
++
++    private:
++        ModuleWorker *_worker;
++};
+ 
+ /*!
+  * Worker-process side of module process isolation (issue #234, step 1 -
+@@ -27,24 +66,22 @@
+  *   sent to Controller as a ready-to-broadcast JSON envelope - Controller
+  *   does not need to reconstruct anything, it only relays.
+  *
+- * GlobalDatastore access (equipment/device resolution): getGridString()/
+- * getGridFloat()/getGridInt() (Basemodule's own grid-read utilities,
+- * libs/basemodule.h) are NOT virtual and read the live property store of
+- * whatever object they're called on - a lightweight IPC-backed proxy
+- * cannot substitute for the real GlobalDatastore object by polymorphism
+- * here (see design note's own "Correction" for the full reasoning, this
+- * class's own .cpp for where that was first tried and abandoned).
+- * Instead this class owns its own GlobalDatastore instance (same
+- * constructor Controller itself uses), loaded the same way every
+- * module loads its own profile - no IPC needed for the read side. It
+- * is never an independent copy left to go stale, though: it is only
+- * ever refreshed (loadProfile() called again) in reaction to the real
+- * GlobalDatastore's own gc/gu/gd/gr broadcast (see handleIncomingLine()'s
+- * "otherModuleEvent" branch) - same single-source-of-truth rule already
+- * applied to the frontend's own datastore. It also opens its own
+- * independent INDI client connection (GlobalDatastore's own
+- * giveMeADevice("gps", ...)) - harmless overhead an INDI server is
+- * designed to handle, not something this module actually needs.
++ * GlobalDatastore access (equipment/device resolution): see
++ * RemoteGlobalDatastore just above - this module's mGlobalDatastore
++ * points at one of those instead of a real GlobalDatastore, no data
++ * held anywhere in this process.
++ *
++ * Full dump on demand ("DU"): same principle, no caching. Controller
++ * asks for this module's current state exactly when a client's DU
++ * needs it (ModuleProcessProxy::requestFreshDump(), "cmd":
++ * "requestDump" below) - this class answers straight from the live
++ * _mod pointer every time, nothing stored in between calls. The one
++ * exception is the unprompted "aa" this class sends right after
++ * connecting (sendFullDump(), onConnected()) - that one really is
++ * news (a module just appeared) and is meant to flow through the
++ * normal moduleEvent pipeline so every already-connected client is
++ * told about it, same as an in-process module's own equivalent
++ * announce.
+  *
+  * Framing: newline-delimited JSON on the QLocalSocket in both
+  * directions - QJsonDocument::toJson(Compact) never embeds a raw '\n',
+@@ -66,6 +103,17 @@ class ModuleWorker : public QObject
+         // the process with a non-zero status in that case.
+         bool start();
+ 
++        // Issue #234 - called only by RemoteGlobalDatastore's own
++        // overrides. Sends the question to Controller over this
++        // worker's socket and blocks (nested event loop, bounded by a
++        // timeout) until the answer arrives. fn is "string"/"float"/
++        // "int", matching which of the 3 callers it came from. One
++        // request in flight at a time - always true in practice, a
++        // module's own grid read is a single synchronous call, never
++        // reentered before it returns.
++        QVariant queryGlobalDatastoreGrid(const QString &fn, const QString &propName, const QString &colName,
++                                          const QString &keyCol, const QString &keyValue);
++
+     private slots:
+         void onConnected();
+         void onReadyRead();
+@@ -96,7 +144,11 @@ class ModuleWorker : public QObject
+         QString _socketPath;
+         QLocalSocket *_socket = nullptr;
+         Basemodule *_mod = nullptr;
+-        GlobalDatastore *_globalDatastoreMirror = nullptr;
+         QByteArray _recvBuffer;
++
++        // Issue #234 - set only for the duration of a
++        // queryGlobalDatastoreGrid() call, see its own comment above.
++        QEventLoop *_pendingGridQueryLoop = nullptr;
++        QVariant _pendingGridQueryResult;
+ };
+ #endif

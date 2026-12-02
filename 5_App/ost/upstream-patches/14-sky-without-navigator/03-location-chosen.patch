@@ -1,0 +1,104 @@
+From cd0667df9600d473bcd46d44efa2e489dc685eb2 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Mon, 9 Nov 2026 06:13:04 +0100
+Subject: [PATCH] globaldatastore: publish the location chosen
+
+Problem: the location grid exists, but the GlobalDatastore has no chosen
+location to publish, and IndiModule's choice handling is inert on it: it
+reads mGlobalDatastore, set on the modules only.
+
+Root cause: the controller never gives the GlobalDatastore itself.
+
+Fix: a location property in globaldatastore.json (the location chosen by
+name, lat, lon, alt, the same shape as a module's giveMeALocation()), and the
+GlobalDatastore given itself, so IndiModule's location and equipment choice
+work on it.
+
+Verification: part `position` of the bench, location_published. Without this patch `location_published` fails: the choice is inert
+(trial run 4672).
+
+Rebased on 2579a243: the same lines, their context moved (src/globaldatastore.json, its keys renamed by 97602179).
+
+Lot: L14
+Depends on: none
+---
+ src/controller.cpp       |  3 +++
+ src/globaldatastore.json | 48 ++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 51 insertions(+)
+
+diff --git a/src/controller.cpp b/src/controller.cpp
+index fdd80690..8c6b00d0 100644
+--- a/src/controller.cpp
++++ b/src/controller.cpp
+@@ -118,6 +118,9 @@ Controller::Controller(const QString &webroot, const QString &dbpath,
+     // Shared datastore — static, always available, created before any module
+     mGlobalDatastore = new GlobalDatastore("GlobalDatastore", "Global data", "default", {});
+     mGlobalDatastore->setParent(this);
++    // Its own: what IndiModule does with a location or an equipment chosen
++    // reads mGlobalDatastore, which only the modules were given.
++    mGlobalDatastore->setGlobalDatastore(mGlobalDatastore);
+     mGlobalDatastore->dbInit(_dbpath, "GlobalDatastore");
+     mGlobalDatastore->loadProfile("default");
+     connect(mGlobalDatastore, &Basemodule::moduleEvent,  this,       &Controller::onModuleEvent);
+diff --git a/src/globaldatastore.json b/src/globaldatastore.json
+index f4580e57..39a088f5 100644
+--- a/src/globaldatastore.json
++++ b/src/globaldatastore.json
+@@ -181,6 +181,54 @@
+             }
+         }
+     },
++    "location": {
++        "devcat": "Location",
++        "order": "",
++        "group": "",
++        "permission": 2,
++        "hasprofile": true,
++        "label": "Location",
++        "e": {
++            "location": {
++                "type": "string",
++                "label": "Available locations",
++                "order": "01",
++                "listOfValues": "locations",
++                "listOfValuesIsExternal": true,
++                "autoupdate": true,
++                "directedit": true,
++                "value": ""
++            },
++            "lat": {
++                "type": "float",
++                "label": "Latitude",
++                "order": "10",
++                "min": -90,
++                "max": 90,
++                "autoupdate": true,
++                "directedit": true,
++                "value": 0
++            },
++            "lon": {
++                "type": "float",
++                "label": "Longitude",
++                "order": "20",
++                "min": -180,
++                "max": 180,
++                "autoupdate": true,
++                "directedit": true,
++                "value": 0
++            },
++            "alt": {
++                "type": "float",
++                "label": "Altitude",
++                "order": "30",
++                "autoupdate": true,
++                "directedit": true,
++                "value": 0
++            }
++        }
++    },
+     "optics": {
+         "label": "Optics",
+         "level1": "Equipment",
+-- 
+2.53.0
+

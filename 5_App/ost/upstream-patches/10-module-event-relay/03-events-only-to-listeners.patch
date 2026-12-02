@@ -1,0 +1,205 @@
+From ea17cdd989fc0d82d6513551a5f86e23498cd483 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Mon, 2 Nov 2026 02:42:44 +0100
+Subject: [PATCH] Relay the other modules' events only to the workers that read
+ them
+
+Problem: every module's worker receives every event of every other
+module, whether it reads them or not. During a goto of the navigator, the
+inspector's worker received 140 messages it had no use for (OST's bench,
+M3); with fifteen modules, the relay to the workers is what fills
+ostserver's memory at the start.
+
+Root cause: the controller connects its otherModuleEvent signal to every
+ModuleProcessProxy, and each proxy writes each event to its worker, which
+calls its module's onOtherModuleEvent(). Three modules override it - the
+sequencer, the planner, the monitor; the others run Basemodule's, which
+does nothing.
+
+Fix: a module that reads the other modules' events says so at its init,
+Basemodule::listenToOtherModules() (declared like its families). The
+worker reports it in its registration ("listens"), the proxy keeps it
+(listensToOtherModules(), false until the registration), and the
+controller relays an event only to a proxy whose module listens. The
+sequencer, the planner and the monitor call it; what they receive is
+unchanged.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository). The part
+relay, OST on seven modules (the masters' and the monitor) under strace:
+only the sequencer's, the planner's and the monitor's workers receive other
+modules' events, from the start to the end of a goto and a shot, the
+navigator's among them during the goto; the inspector's worker, none
+(without this patch, 30 during the goto and 84 in all: the expectations
+relay.receivers and relay.heard_navigator_during_goto fail). The masters' parts (masters, seqdelays, plandelays) stay as
+expected: the sequencer's chains with its focuser and its guider, the
+planner's delay re-armed by its slaves' events. Proved on the base with
+its dependency and stacked with the series.
+
+Rebased on 2579a243 without change.
+
+Lot: L10
+Depends on: L7.4 07-out-of-process-modules/04-isolate-every-module.patch (every module isolated: the controller's relay to each worker's ModuleProcessProxy, the worker's registration)
+---
+ libs/basemodule.cpp                 |  8 ++++++++
+ libs/basemodule.h                   | 11 +++++++++++
+ src/controller.cpp                  |  5 ++++-
+ src/moduleprocessproxy.cpp          |  1 +
+ src/moduleprocessproxy.h            |  5 +++++
+ src/modules/monitor/monitor.cpp     |  1 +
+ src/modules/planner/planner.cpp     |  1 +
+ src/modules/sequencer/sequencer.cpp |  1 +
+ src/moduleworker.cpp                |  3 +++
+ 9 files changed, 35 insertions(+), 1 deletion(-)
+
+diff --git a/libs/basemodule.cpp b/libs/basemodule.cpp
+index 3058fc6c..25235de7 100644
+--- a/libs/basemodule.cpp
++++ b/libs/basemodule.cpp
+@@ -412,6 +412,14 @@ bool Basemodule::hasFamily(const QString &family) const
+ {
+     return mFamilies.contains(family);
+ }
++void Basemodule::listenToOtherModules()
++{
++    mListensToOtherModules = true;
++}
++bool Basemodule::listensToOtherModules() const
++{
++    return mListensToOtherModules;
++}
+ QString Basemodule::getHelpContent(QString language)
+ {
+     QString f = ":" + getClassName() + "." + language + ".md";
+diff --git a/libs/basemodule.h b/libs/basemodule.h
+index f116b5d6..d5d8e41a 100644
+--- a/libs/basemodule.h
++++ b/libs/basemodule.h
+@@ -57,6 +57,16 @@ class Basemodule : public DBManager
+         QStringList getFamilies() const;
+         bool hasFamily(const QString &family) const;
+ 
++        /*!
++         * A module that reads the other modules' events (its own
++         * onOtherModuleEvent()) says so once, at init: the controller
++         * relays them only to the workers whose module listens (it learns
++         * it from the worker's registration). A module that does not call
++         * it receives no other module's event.
++         */
++        void listenToOtherModules();
++        bool listensToOtherModules() const;
++
+         virtual void onAfterInit(void);
+ 
+     private:
+@@ -64,6 +74,7 @@ class Basemodule : public DBManager
+         QVariantMap mAvailableModuleLibs;
+         QVariantMap mAvailableProfiles;
+         QSet<QString> mFamilies;
++        bool mListensToOtherModules = false;
+         QString mWebroot;
+         int     mMinFreePercent = 10;
+         QString mModuleName;
+diff --git a/src/controller.cpp b/src/controller.cpp
+index fb42b3be..2d9b2362 100644
+--- a/src/controller.cpp
++++ b/src/controller.cpp
+@@ -378,7 +378,10 @@ bool Controller::loadModule(QString lib, QString label, QString profile)
+         connect(this, &Controller::otherModuleEvent, proxy,
+                 [proxy](OST::EvType evt, QString m, QString p, QString e, QVariant data, int line)
+         {
+-            proxy->sendOtherModuleEvent(evt, m, p, e, data, line);
++            // Only to a worker whose module reads them: the others'
++            // onOtherModuleEvent() is Basemodule's, which does nothing.
++            if (proxy->listensToOtherModules())
++                proxy->sendOtherModuleEvent(evt, m, p, e, data, line);
+         });
+ 
+         connect(proxy, &ModuleProcessProxy::moduleEventEnvelope, this, [this](QJsonObject envelope)
+diff --git a/src/moduleprocessproxy.cpp b/src/moduleprocessproxy.cpp
+index 2464f82a..dd2238ae 100644
+--- a/src/moduleprocessproxy.cpp
++++ b/src/moduleprocessproxy.cpp
+@@ -122,6 +122,7 @@ void ModuleProcessProxy::handleIncomingLine(const QByteArray &line)
+         _className = obj["className"].toString();
+         _families.clear();
+         for (const QJsonValue &v : obj["families"].toArray()) _families << v.toString();
++        _listensToOtherModules = obj["listens"].toBool();
+         _registered = true;
+         emit registered();
+         return;
+diff --git a/src/moduleprocessproxy.h b/src/moduleprocessproxy.h
+index 94a8af7a..3bdd238e 100644
+--- a/src/moduleprocessproxy.h
++++ b/src/moduleprocessproxy.h
+@@ -78,6 +78,10 @@ class ModuleProcessProxy : public QObject
+         // message, same socket); falls back to QProcess::terminate()/
+         // kill() after a short grace period if it doesn't.
+         void requestTerminate();
++        // Whether the worker's module reads the other modules' events
++        // (Basemodule::listensToOtherModules()), as its registration
++        // says: false until then.
++        bool listensToOtherModules() const { return _listensToOtherModules; }
+ 
+     signals:
+         // Fires for every event envelope the worker reports once
+@@ -130,6 +134,7 @@ class ModuleProcessProxy : public QObject
+         QString _socketName;
+         QProcess *_process = nullptr;
+         QLocalServer *_server = nullptr;
++        bool _listensToOtherModules = false;
+         QLocalSocket *_socket = nullptr;
+         QByteArray _recvBuffer;
+         QString _className;
+diff --git a/src/modules/monitor/monitor.cpp b/src/modules/monitor/monitor.cpp
+index 5e2538d6..7e600ef3 100644
+--- a/src/modules/monitor/monitor.cpp
++++ b/src/modules/monitor/monitor.cpp
+@@ -15,6 +15,7 @@ Monitor::Monitor(QString name, QString label, QString profile, QVariantMap avail
+     : IndiModule(name, label, profile, availableModuleLibs)
+ {
+     loadOstPropertiesFromFile(":monitor.json");
++    listenToOtherModules(); // the signals of the modules it watches
+ 
+     setMetadata("thisGithash",    QString::fromStdString(Version::GIT_SHA1));
+     setMetadata("thisGitdate",    QString::fromStdString(Version::GIT_DATE));
+diff --git a/src/modules/planner/planner.cpp b/src/modules/planner/planner.cpp
+index f1d90940..9a21b81d 100644
+--- a/src/modules/planner/planner.cpp
++++ b/src/modules/planner/planner.cpp
+@@ -25,6 +25,7 @@ Planner::Planner(QString name, QString label, QString profile, QVariantMap avail
+ {
+     Q_INIT_RESOURCE(planner);
+     loadOstPropertiesFromFile(":planner.json");
++    listenToOtherModules(); // its navigator's and its sequencer's events
+     setMetadata("thisGithash", QString::fromStdString(Version::GIT_SHA1));
+     setMetadata("thisGitdate", QString::fromStdString(Version::GIT_DATE));
+     setMetadata("thisGitmessage", QString::fromStdString(Version::GIT_COMMIT_SUBJECT));
+diff --git a/src/modules/sequencer/sequencer.cpp b/src/modules/sequencer/sequencer.cpp
+index c77638a1..6ea4431f 100644
+--- a/src/modules/sequencer/sequencer.cpp
++++ b/src/modules/sequencer/sequencer.cpp
+@@ -25,6 +25,7 @@ Sequencer::Sequencer(QString name, QString label, QString profile, QVariantMap a
+     setMetadata("template",       "sequencer");
+ 
+     loadOstPropertiesFromFile(":sequencer.json");
++    listenToOtherModules(); // its focuser's and its guider's signals
+ 
+     giveMeADevice("camera", "Camera",       INDI::BaseDevice::CCD_INTERFACE);
+     giveMeADevice("filter", "Filter wheel", INDI::BaseDevice::FILTER_INTERFACE);
+diff --git a/src/moduleworker.cpp b/src/moduleworker.cpp
+index 848fb0e2..89f42c6c 100644
+--- a/src/moduleworker.cpp
++++ b/src/moduleworker.cpp
+@@ -339,6 +339,9 @@ void ModuleWorker::sendRegistration()
+     QJsonArray families;
+     for (const QString &f : _mod->getFamilies()) families.append(f);
+     obj["families"] = families;
++    // Whether the module reads the other modules' events: the controller
++    // relays them to this worker only then.
++    obj["listens"] = _mod->listensToOtherModules();
+     sendEnvelope(obj);
+ }
+ 
+-- 
+2.53.0
+

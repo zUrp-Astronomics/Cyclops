@@ -1,96 +1,931 @@
 name: CI
 
-# Le rail CI de TOUT projet créé par la fleet — posé par le scaffold. Une seule source :
-# `priv/catalogue/project_template/main/`.
+# LA CI DE CYCLOPS, SUR LE GABARIT DE CI DE LA FLEET. Le gabarit est un `ci.yml` d'un job et le
+# répertoire `scripts/ci/` : l'instrument que les steps appellent par leur `shell:`
+# (`scripts/ci/mesure.sh`), le socle et les recettes des chaînes d'outils (`scripts/ci/socle.sh`,
+# `scripts/ci/recettes/rust.sh`, `apt.sh`, `sysroot.sh`, et `node.sh`, qu'aucun step n'appelle : plus
+# bas, pourquoi), et leur mode d'emploi, `scripts/ci/README.md`, qui dit chaîne par chaîne ce qu'un
+# job colle ici et ce que le projet déclare. Le socle, les recettes et
+# l'instrument se gardent TELS QUE LE GABARIT LES DONNE (lcars-fleet les porte pour tous ses
+# projets) : ce qui leur manque se demande à lcars-fleet, rien ne s'y corrige ici. Rien ne dépend de
+# ci-banc, le banc où les recettes ont été mesurées : aucun `uses:`, aucune URL, aucun sous-module.
 #
-# CE QU'IL FAIT : il prouve que la chaîne existe (un push atteint la forge, la forge dispatche, un
-# runner exécute, un verdict revient) ET il tourne dans une image qui SAIT faire tourner un vrai
-# harnais — node (donc `actions/checkout@v4`), python3, bash, git, les outils courants. Un projet
-# neuf n'a pas encore de suite : le step ci-dessous est un placeholder VERT. Le jour où le projet
-# sait ce qu'il est, il REMPLACE ce step par sa commande de test — DANS LE MÊME job, sur la même
-# image, sans rien reconfigurer.
+# CYCLOPS A SIX JOBS, LE GABARIT UN. Chacun des six jobs `ost-bench`, `test`, `stardb`, `corpus`,
+# `pi-camera` et `shc` est le job du gabarit : les mêmes steps, dans le même ordre (« Mesure —
+# début », le checkout court et sa mesure, la portée, « Déjà vert », « Documentation seule », les
+# steps de ses chaînes, son step de test, « Mesure — job »), et ses steps à lui entre des marques `# >>> projet : <partie>`.
+# La partie `chaînes` du job `test` est la SEULE marquée `projet : chaînes` : la sonde
+# `probe-test-relevance.yml` lit cette partie-là, la première du fichier (une seconde la ferait
+# rendre `toolchain-unreadable`), et rejoue ses recettes avant de jouer `## Test`, la suite de
+# `test`. Les chaînes des autres jobs sont marquées `projet : chaînes (<job>)`, que la sonde ne lit
+# pas. `pi-camera` est passé au gabarit à #650, sur ce que lcars-fleet y a porté pour lui (#395 de
+# lcars-fleet) : la cible aarch64 de `rust.sh` et la recette `sysroot.sh`.
+#
+# ⚠ RIEN DE CE QUI EST EN CACHE NE SE RETÉLÉCHARGE, SAUF SI SA VERSION CHANGE. Ce qu'aucun volume du
+# runner ne porte se range sous `$LCARS_CI_CACHE_DIR/$GITHUB_REPOSITORY/<outil>/<version ou clé>/`,
+# préparé à côté puis publié par `mv -T`, jamais modifié ensuite : téléchargé une fois, relu à chaque
+# job d'après (en tête de `scripts/ci/socle.sh`). Les steps des chaînes le font pour les outils : la
+# toolchain Rust de `4_Firmware/rust-toolchain.toml` et les crates de `4_Firmware/Cargo.lock`
+# (`rust.sh`, déclarés dans `4_Firmware/sommes-ci`, avec la `rust-std` aarch64 des `targets`), un jeu
+# de paquets système par job qui en demande (`apt.sh`, déclarés dans le `paquets-ci` de son
+# répertoire), et le sysroot arm64 du Pi (`sysroot.sh`, déclaré dans `4_Firmware/pi/sysroot-ci`, la
+# libcamera épinglée comprise). Les scripts des jobs le font
+# pour les fichiers qu'ils épinglent et qu'aucune recette ne pose (`4_Firmware/ci/pinned.sh`, sur
+# `entree_immuable` du socle) : les crates publiées de `vendor-check.sh`, l'archive du catalogue,
+# les images du corpus, le bundle INDI du banc d'OST hors de son image. Un job ne joue ni rustup,
+# ni `apt-get install`, ni `curl` d'un fichier épinglé, quand ses chaînes ont posé ses outils : ses
+# scripts prennent ce qu'elles ont posé, et refusent, rouges, de le chercher ailleurs dans un job.
+# Pas d'action de setup, pas d'`actions/cache` : le step « Garde des actions » (job `test`) rougit
+# le job quand un workflow du dépôt en porte une.
+#
+# ⚠ CE QU'AUCUNE RECETTE NE POSE ENCORE, ET QUI SE PAIE À CHAQUE RUN. `debian:trixie` (`corpus`)
+# n'a ni node, que `actions/checkout` exige, ni git, sans lequel le checkout n'a pas de `.git` (la
+# portée), ni curl, ni xz, ni python3, que les recettes appellent à leur préparation. Le step du
+# gabarit qui pose le node des actions depuis le cache (en tête de `scripts/ci/recettes/node.sh`) le
+# télécharge par `curl` à froid, et aucune recette ne pose git avant le checkout. Et le compilateur
+# de cette image (gcc, libc6-dev) ne passe pas par la recette apt : son jeu porte la libc et le
+# chargeur de l'image, à une version plus récente, et la recette refuse de le publier (« le jeu
+# porterait la libc ou le chargeur dynamique de l'image », `apt.sh`, run d'essai 6750). Le step
+# « Amorce » de `corpus` les installe donc comme avant, par `apt-get`, avant tout autre step : c'est
+# le seul `apt-get` qui reste dans les six jobs, et lcars-fleet le portera au gabarit. Il précède
+# « Mesure — début » : ce qu'il reçoit est dans `recus_avant_steps_octets` de la ligne `job`. `shc`,
+# qui avait la sienne sur `ubuntu:26.04`, est passé à l'image du gabarit à #652 : elle porte node,
+# git, les outils des recettes et les compilateurs.
+#
+# ⚠ LES DEUX SAUTS : LE CHEMIN COURT DE LA DOCUMENTATION, ET LE RUN QUOTIDIEN QUI NE REJOUE PAS UN
+# COMMIT DÉJÀ VERT. Deux steps de chaque job, juste après son checkout, posent les deux sorties que
+# lisent les `if:` du gabarit, par `.gitea/scripts/ci-scope.sh` (qui dit sa règle ; ses tests,
+# `bash .gitea/scripts/ci-scope-test.sh`, jouent dans le job `test`, après sa suite) :
+# - « Portée du diff » (`doc_only`) : sous `pull_request` et `workflow_dispatch`, un diff (depuis la
+#   base commune avec `main`) qui ne touche que de la documentation ne joue pas les suites. La
+#   documentation, ce sont les `.md` qu'aucune suite ni aucun job ne lit ; `.gitea/`, `.github/`,
+#   `.lcars.json`, `CLAUDE.md`, `.claude` et les `.md` lus sont du code, listés dans le script. Ce
+#   n'est pas la règle `DOC_PATHS` du gabarit (`*.md` n'y couvre que la racine) : cyclops garde la
+#   sienne, plus large, que sa liste des `.md` lus rend sûre ;
+# - « Déjà vert sur ce commit » (`already_green`) : sous `schedule`, un commit dont le dernier run
+#   achevé de ce workflow sous `schedule` ou `push` est vert ne rejoue pas ; après un rouge, ou sans
+#   run, il joue.
+# Un saut ne fait jamais passer pour vert un code qui n'a pas joué : seuls les runs de `schedule` et
+# de `push` répondent d'un commit, et un diff vide, ou ce que le script ne sait pas lire, fait jouer.
+# Un job dont la suite ne joue pas tourne quand même et conclut vert : la protection de `main` exige
+# chaque statut `CI / *`. Le script ne demande que bash, git et node, que chaque image a quand il
+# tourne (le checkout les exige), ni curl ni python3. Les six jobs posent les deux sorties par ces
+# deux steps ; le mode `run` du script (sans argument, les deux questions à la fois), que
+# `pi-camera` jouait avant #650, n'a plus de job pour appelant : ses tests le gardent.
+#
+# Ce qu'il NE FAUT PAS faire pour « optimiser » : un `paths-ignore:` sur `on:`, ou un `if:` sur le
+# JOB. Le workflow ou le job ne tournerait pas, aucun statut `CI / *` ne serait rendu (un job sauté
+# ne vote pas), et la PR resterait bloquée.
+#
+# ⚠ LE CHECKOUT NE PREND QUE LE COMMIT TESTÉ ; L'HISTOIRE, C'EST LA PORTÉE QUI LA DEMANDE, SANS
+# ARBRES NI FICHIERS. `actions/checkout@v4` en `fetch-depth: 1` (l'arbre et les fichiers du commit
+# testé), et la portée rapatrie, sous `pull_request` et `workflow_dispatch` seulement, dans une copie
+# à elle, l'histoire des COMMITS de la tête et de `main`, sans arbres ni fichiers
+# (`--filter=tree:0`), puis les arbres des deux bouts du diff : la merge-base est exacte, et le
+# checkout reste tel qu'`actions/checkout` l'a fait (une copie partielle ferait partiels les fetchs
+# que les scripts des jobs y jouent ensuite). Le gabarit l'a mesuré sur ce dépôt : 489 Mo pour
+# l'histoire complète, 12 Mo pour la méthode courte. Le checkout GARDE SON JETON dans la copie de
+# travail (pas de `persist-credentials: false`) : `ost-bench` et `shc` lisent la branche `workshop`
+# de ce dépôt avec lui (la copie d'OST, celle de TeenAstro).
 #
 # ⚠ POURQUOI `container:` ET PAS `runs-on: <label-gras>`. Le label `shell` est le contrat MINIMAL
 # que tout runner LCARS sert ; ce qu'il y a derrière n'est pas garanti (le déploiement de référence
 # le mappe sur `alpine:3.20` — pas de node, pas de git, pas de bash). `container:` court-circuite
-# ça : le daemon du runner tire l'image nommée, quelle que soit la config du label. Une seule image
-# à tirer, une seule fois — le runner la CACHE (volume nommé `runner-dind`), donc seul le premier job
-# d'un runner neuf paie le téléchargement ; tous les suivants la réutilisent.
-#
-# ⚠ CE QUI A COÛTÉ TROIS JOURS, ET QUE CE FICHIER FERME. `actions/checkout@v4` est une action JS
-# node20 : elle EXIGE node dans l'image. Sur `alpine` nu (l'ancien défaut de ce rail) elle mourait
-# au step 0 — « rouge au checkout sur un code dont la suite passait » (mesuré 2026-08-03 ET 08-23).
-# `catthehacker/ubuntu:act-latest` est l'image de référence de gitea/act : elle porte node et les
-# langages courants. Le checkout marche, et un projet python/bash/go n'a RIEN à configurer.
+# ça : le daemon du runner tire l'image nommée, quelle que soit la config du label, et la garde.
+# Chaque job garde l'image qu'il avait, sauf `pi-camera`, passé à celle du gabarit à #650 (son
+# sysroot ne lit pas l'image : son commentaire), et `shc`, passé à #652 (ses suites jugent les mêmes
+# comptes avec le compilateur de l'image : son commentaire) : changer celle de `stardb` changerait
+# les octets de la base régénérée (la bibliothèque mathématique C, `4_Firmware/stardb/README.md`), celle d'`ost-bench` est
+# celle de la CI d'OST, épinglée par son digest ; la sonde et le job `test` changent d'image ensemble.
 #
 # ⚠ SI CETTE CI TE BLOQUE, LE FIX SE CONSOMME IMMÉDIATEMENT. Le runner joue le `ci.yml` du commit
-# TESTÉ — la tête de ta branche, pour `push` comme pour `pull_request` (le merge-ref porte la
-# version du head). Corriger ce fichier DANS ta branche et repousser suffit : la PR se débloque
-# elle-même. Il n'y a rien à merger d'abord, rien à sortir de la PR, et pas de chicken-egg.
+# TESTÉ — la tête de ta branche pour `pull_request` (le merge-ref porte la version du head), la
+# pointe de `main` pour le run quotidien. Corriger ce fichier DANS ta branche et repousser suffit :
+# la PR se débloque elle-même.
 #
-# ⚠ IL TE MANQUE UN LANGAGE ? UNE ACTION DE SETUP, COMME TOUT LE MONDE. C'est le mécanisme
-# standard des forges, et il marche ici : `uses:` se résout, et le job a du réseau. L'image porte
-# le socle (node, python3, bash, git) ; le reste se télécharge AU JOB, et la version que tu veux :
-#
-#     - uses: erlef/setup-beam@v1        # elixir/erlang    - uses: actions/setup-go@v5
-#     - uses: actions/setup-node@v4      # une autre node   - uses: actions/setup-java@v4
-#     - uses: actions/setup-python@v5    # une autre python - uses: dtolnay/rust-toolchain@stable
-#
-# Ce qu'un job télécharge se garde d'un run à l'autre, et ce qu'il construit se publie :
-#
-#     - uses: actions/cache@v4               # clé = ce qui fixe la version téléchargée
-#       with: { path: ~/.cache/ms-playwright, key: pw-${{ hashFiles('package-lock.json') }} }
-#     - uses: actions/upload-artifact@v4     # v4 : listé et téléchargeable par l'API
-#       with: { name: firmware, path: build/*.bin }
-#
-# Un artefact se récupère sur la page du run, ou par l'API :
-# GET /api/v1/repos/<owner>/<repo>/actions/artifacts, puis …/artifacts/<id>/zip.
+# ⚠ UN SEUL RUN PAR BRANCHE : UN NOUVEAU RUN ANNULE CELUI QUI TOURNE ENCORE (`concurrency:`
+# ci-dessous, la clé du gabarit : `<name: du workflow>-<déclencheur>-<branche>`). Elle n'annule que CE
+# workflow, sur la même branche et du même déclencheur ; la sonde et les essais `trial-*.yml` ont un
+# autre `name:` et ne sont jamais annulés par lui.
 #
 # ⚠ ET SURTOUT PAS LE RAIL D'OUTILLAGE (`tool_request`). Ce rail-là sert les PODS, qui tournent
-# sandboxés SANS sortie réseau : un agent ne peut rien télécharger, d'où un geste privilégié
-# approuvé par un humain. La CI, elle, a du réseau — elle télécharge. Demander une convergence
-# privilégiée pour un outil de CI, c'est payer une approbation humaine pour trois lignes de YAML,
-# et poser sur la machine un outil dont le job n'aurait de toute façon rien vu.
+# sandboxés SANS sortie réseau. La CI, elle, a du réseau : ses outils se posent par les recettes.
 #
-# TU CHANGES QUAND MÊME D'IMAGE ? Mets le nom que tu veux sur `container:` — pour un projet
-# mono-langage (ex. `python:3-slim`) c'est plus rapide qu'un setup. Vérifie qu'elle porte node si
-# tu gardes `checkout` — sinon repli : `git clone` manuel avec le token du job.
+# ═══ LA MESURE : CE QUE CHAQUE RUN IMPRIME, ET COMMENT LE LIRE ═══
+#
+# Chaque job des six mesure ce qu'il coûte au runner. L'instrument est `scripts/ci/mesure.sh` (sa
+# méthode et ses limites sont en tête du script). Il n'enlève, ne remplace ni ne déplace aucun step :
+#   · un `run:` est ENVELOPPÉ par son `shell:` (`bash scripts/ci/mesure.sh run <step> {0}`), qui
+#     joue le script du step exactement comme `shell: bash` (`bash --noprofile --norc -eo
+#     pipefail`) et rend son code de sortie ; le texte du `run:` ne change pas ;
+#   · une action `uses:` ne s'enveloppe pas : un step « Mesure — <action> » qui la suit imprime sa
+#     ligne par différence avec le point laissé par le step mesuré d'avant ;
+#   · « Mesure — début », avant le checkout, pose le premier point (le script n'est pas encore là :
+#     il tient en deux lignes), et « Mesure — job », `if: always()`, imprime la ligne du job puis le
+#     BILAN : toutes les lignes du run réimprimées à la fin du journal, là où les lit qui n'en a que
+#     la fin.
+# Un step ajouté à un job suit la même règle : un `run:` a pour `shell:` l'enveloppe, sous un
+# `<step>` unique dans le job ; une action `uses:` est suivie de son step « Mesure — <action> » ; un
+# step qui pose des outils porte le `if:` de son step de test.
+#
+# LE FORMAT. Une ligne par step mesuré, et une pour le job, dans le journal du step :
+#
+#   BANC-MESURE v1 step=<step> type=<run|uses|job> <grandeur>_<unité>=<valeur> …
+#
+#   · `BANC-MESURE v1` est le préfixe fixe. Les lignes `BANC-MESURE v1 bilan debut lignes=<n>` et
+#     `… bilan fin` encadrent le bilan.
+#   · `<step>`, ceux de chaque job, dans l'ordre :
+# >>> projet : steps mesurés
+#     `ost-bench` : `checkout`, `portee-du-diff`, `deja-vert`, `documentation-seule`, `apt`,
+#     `ost-bench`, `job` ;
+#     `test` : `checkout`, `garde-des-actions`, `portee-du-diff`, `deja-vert`, `posture`,
+#     `documentation-seule`, `rust`, `rust-deps`, `suite`, `ci-scope-tests`, `zurp-o-matic`, `job` ;
+#     `stardb` : `checkout`, `portee-du-diff`, `deja-vert`, `documentation-seule`, `rust`,
+#     `rust-deps`, `stardb`, `job` ;
+#     `corpus` : `checkout`, `portee-du-diff`, `deja-vert`, `documentation-seule`, `rust`,
+#     `rust-deps`, `apt`, `corpus`, `job` ;
+#     `pi-camera` : `checkout`, `portee-du-diff`, `deja-vert`, `documentation-seule`, `rust`,
+#     `rust-deps`, `apt`, `sysroot`, `pi-camera`, `upload-artifact`, `job` ;
+#     `shc` : `checkout`, `portee-du-diff`, `deja-vert`, `documentation-seule`, `rust`, `rust-deps`,
+#     `apt`, `shc`, `job`.
+# <<< projet : steps mesurés
+#   · Les grandeurs, chacune avec son unité dans son nom :
+#       ecrits_octets     octets écrits sur le disque (`write_bytes`, pages salies ; tmpfs exclu)
+#       annules_octets    dont annulés avant d'atteindre le disque (`cancelled_write_bytes`)
+#       recus_octets      octets reçus par le réseau du job (`/proc/net/dev`, hors `lo`)
+#       envoyes_octets    octets envoyés, idem
+#       duree_ms          durée en millisecondes
+#       code_sortie       le code de sortie du step (`run` seulement ; ce n'est pas une mesure)
+#   · `<valeur>` est un entier, ou `non-mesurable` ; une ligne qui en porte un dit pourquoi
+#     (`raison=…`) quand ce n'est pas la règle ci-dessous.
+#   · `type=uses methode=difference` : ecrits et annulés sont `non-mesurable` ; reçus, envoyés et
+#     durée vont du point du step mesuré d'avant au début du step de mesure.
+#   · UN STEP SAUTÉ PAR SON `if:` N'A PAS DE LIGNE. La ligne `job` liste dans `steps=` ceux qui en
+#     ont une.
+#   · LA PHASE POST des actions tourne après le dernier step : elle n'est dans aucune ligne.
+#   · La ligne `job` : `ecrits_octets` est la somme des `run` ; `recus_octets`, `envoyes_octets` sont
+#     les compteurs du réseau du job depuis sa création, à « Mesure — job » (checkout compris), dont
+#     `recus_avant_steps_octets` avant « Mesure — début » (l'« Amorce » des images sans node) ;
+#     `duree_ms` va de « Mesure — début » à « Mesure — job » ; `attente_ms` et `mise_en_place_ms`
+#     viennent de l'API des jobs de la forge (curl et python3 : `non-mesurable`, avec leur `raison=`,
+#     dans une image qui ne les a pas) ; `instrument_*_octets`, ce que l'instrument a écrit, reçu et
+#     envoyé lui-même.
+#
+# ⚠ LES BORNES DE TEMPS COUPENT, SUR LE JOB (`timeout-minutes`), ET LA COUPURE TUE LE STEP : ce qu'il
+# préparait reste sur le disque, et le job suivant ne le lit jamais (en tête de `scripts/ci/socle.sh`).
+# Chaque borne garde de la marge pour le run froid d'un runner neuf, où chaque chaîne prépare ses
+# entrées (au gabarit : la toolchain Rust en 37 à 58 s, un jeu apt en 8 à 13 s ; leur commentaire de
+# job dit le reste).
 
-# Une branche de PR tourne UNE fois (pull_request) ; main tourne sur chaque fusion, qui y pose un
-# commit neuf. `workflow_dispatch` : l'essai CI d'un producteur (`ci_trial`) lance ce workflow sur sa
-# branche de livraison avant d'ouvrir la PR.
+# QUAND LA CI TOURNE (#594). Une branche de PR tourne UNE fois (`pull_request`). `workflow_dispatch` :
+# l'essai CI d'un producteur (`ci_trial`) lance ce workflow sur sa branche de livraison avant d'ouvrir
+# la PR. `main` tourne UNE FOIS PAR JOUR, sur sa pointe (`schedule`, 02:17 UTC, l'heure du gabarit de
+# la fleet), et non à chaque fusion : il n'y a pas de `push`. Un run rouge de ce workflow sur `main`
+# réveille l'architecte du projet (le lecteur de la fleet).
 on:
-  push:
-    branches: [main]
+  schedule:
+    - cron: "17 2 * * *"
   pull_request:
   workflow_dispatch:
 
+# Un seul run de ce workflow par branche et par déclencheur : le nouveau annule celui qui tourne
+# encore (pourquoi cette clé : en tête).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
 jobs:
   # LE NOM DU JOB EST LU PAR LA FLEET. Gitea compose le contexte du statut ainsi :
-  # `<workflow> / <job> (<déclencheur>)` → ici `CI / no-harness-yet (pull_request)`, sous le glob
-  # `CI / *` exigé par la protection de `main`. Le rail est vert, la première PR passe.
+  # `<workflow> / <job> (<déclencheur>)`, sous le glob `CI / *` exigé par la protection de `main`.
+  # Le job de remplissage `no-harness-yet` a été remplacé par la suite du projet (ticket #20) :
+  # sa disparition est le signal que ce projet a posé sa suite. Les six noms ne changent pas.
   #
-  # ⚠ CE VERT EST EXIGE DE TOUT LE MONDE, ET CE QU'IL VEUT DIRE DEPEND DE LA CARTE. La protection de
-# `main` exige un statut `CI / *` quelle que soit la carte du projet — c'est le mur qui empeche une
-# main humaine de passer a cote du rail, et il ne se negocie pas. Une carte qui declare n'avoir rien
-# a prouver (`ci: ignore` — PoC jetable, smoke technique, audit sans code) doit donc quand meme
-# PRODUIRE ce statut : ce job le produit, et la ligne `Remplace ce step par ta commande de test (## Test du CLAUDE.md), dans CE job — l'image porte deja ta toolchain. Renommer le job EST le signal que ce projet a pose sa suite.` dit alors que ce vert est un
-# RECU et pas une preuve. Sur une carte qui a quelque chose a prouver, la meme ligne invite a poser
-# la vraie suite ici.
-#
-# `no-harness-yet` est le SIGNAL « ce projet n'a pas encore de vraie suite » : le brief remis au
-  # juge nomme les contextes qui ont tourné, donc « aucun harnais ici » devient une constatation
-  # qu'il rend au lieu d'un fait invisible. Le renommer (ex. `test`) est exactement ce qu'un projet
-  # FAIT quand il pose sa suite — la disparition de ce nom est le signal, et elle est gratuite.
-  no-harness-yet:
+  # `ost-bench` — LE BANC D'OST (`5_App/ost/`, #412). OST (ostserver) pris à son commit épinglé
+  # dans la copie git d'OST que garde l'atelier du projet, jamais sur la forge d'OST (#486 : un essai,
+  # le run 4127, y est resté 12 h 40 sur un fetch) : le bundle `bundle_path` de la branche
+  # `bundle_branch` de CE dépôt (`workshop`), lu sur la forge interne avec le jeton que
+  # `actions/checkout` garde dans la copie de travail (ne pas lui passer `persist-credentials: false`),
+  # vérifié par son empreinte avant tout usage, puis le commit pris dedans et vérifié par l'empreinte
+  # de son `git archive`, les trois épinglés dans `5_App/ost/upstream.txt` (`5_App/ost/source.sh`,
+  # ses tests `5_App/ost/tests/source_test.sh` joués avant lui). Un commit absent de la copie fait
+  # rougir le job : aucun repli vers la forge d'OST. Rien d'OST n'est copié dans l'historique du code
+  # (le bundle est sur `workshop`, pas sur `main`). CHANGER DE COMMIT : tirer une nouvelle copie dans
+  # l'atelier, puis changer dans le même commit le chemin et l'empreinte de la copie, le commit et
+  # l'empreinte de son archive (`upstream.txt`, `5_App/ost/README.md`, « The source ») ; la série de
+  # patchs de `5_App/ost/upstream-patches/`, rangée par lots, prouvée avant la construction par
+  # `series.py` — son autotest d'abord (sur des patchs d'exemple, contre un petit dépôt qui n'est pas
+  # OST, la preuve doit passer sur une série juste et rougir dans chacun de ses cas), puis, sur OST,
+  # l'index cohérent, la série empilée, chaque patch seul sur ses dépendances déclarées, chaque patch
+  # sans dépendance à chaque position — puis appliquée par `git am` dans l'ordre de son index
+  # (`upstream-patches/index.txt`), jamais dans l'ordre des noms ; le premier cas qui manque fait
+  # échouer le job, en nommant le patch ; OST construit contre INDI 2.2.4 (celui de l'image), lancé
+  # avec son indiserver et les simulateurs de monture et de caméra, jugé par son protocole WebSocket
+  # (`ost_client.py`) ; puis les quatre chutes (`kill -9` d'OST, d'indiserver, du driver de la
+  # monture, du worker d'un module, le banc dans le rôle du superviseur), les images livrées à chaque
+  # module, les clients INDI qu'OST ouvre de lui-même (la passe `clients`), une configuration sauvée
+  # puis rechargée (`conf`), la pose du navigator qui ne peut partir (`navfail`), l'exposition
+  # d'allsky (`allsky`), les journaux à nom fixe (`logs`) et les maîtres dans leurs workers, sur la
+  # démo `d1` d'OST et ses huit simulateurs (`masters`, `seqdelays`, `plandelays`, `park` : leurs
+  # enchaînements de requêtes, leurs délais sur un esclave muet, l'état de parkmanager à travers les
+  # relances, #456), comparés aux attentes de `5_App/ost/expectations.json` ; avant eux, les tests à
+  # côté du banc (`5_App/ost/tests/`). LE STACKER N'EST PLUS JOUÉ (`stacker`, #573) : gelé, ni réparé
+  # ni retiré, son code et ses attentes gardés tels quels. Il a rougi au hasard sur le runner chargé,
+  # le code inchangé (runs 5159 et 5196, `stacker:raise`, 5171, `stacker:full` : « the stacker is not
+  # running after play ») ; c'est un module, et on travaille encore au core. Le job joue toutes les
+  # parties du banc sauf lui (`FROZEN` dans `ost_bench.py`, vérifié avant la construction par
+  # `5_App/ost/tests/parts_test.py`) ; à la demande, un essai le joue (`5_App/ost/bench.sh`,
+  # `5_App/ost/README.md`, « The stacker, in its worker »), ce que ce job ne fait jamais. Ce statut
+  # est exigé sur `main` par choix : la série est un livrable du dépôt, elle ne rougit pas en
+  # silence. Hors `check.sh` : la sonde de pertinence ne le voit pas.
+  #
+  # IMAGE : celle de la CI d'OST lui-même (`ci-build:26.04` de son registre, construite par son
+  # `CI/Dockerfile.build` : Ubuntu 26.04, Qt 6, OpenCV, INDI 2.2.4), épinglée par son digest, lue
+  # le 2026-10-27 ; publique en lecture. Pas `ubuntu:26.04` + apt : la fermeture de `libopencv-dev`
+  # (ffmpeg, openmpi, hdf5, rocm…), que le `CMakeLists.txt` d'OST exige, n'est jamais passée par le
+  # cache apt du runner (503 en série au run 3246, 40 min sans finir au run 3247), et elle l'aurait
+  # chargé pendant que les autres jobs y installent les leurs. L'image porte node et git. Ce qu'elle
+  # n'a pas des paquets du banc (`5_App/ost/paquets-ci`), « Outils — apt » le pose depuis le cache.
+  #
+  # EN TÊTE DU FICHIER, SANS `needs` (#582) : il démarre avec les cinq autres jobs au lieu de les
+  # attendre (run 5132 de `main` : le run parti à 12:11, le banc à 12:30 seulement, après `shc`).
+  # Le runner prend les jobs d'un run dans l'ordre du fichier : en dernier, avec une seule place
+  # libre, il ne partait qu'à la fin de `shc`, comme s'il avait encore son `needs` (run 5243, #574).
+  # Aux trois essais de #582 (runs 5572, 5579 et 5582, `8437ea5`, les six jobs verts), le runner a
+  # servi deux jobs à la fois : `ost-bench` a tenu une place du début du run à sa fin, les cinq
+  # autres se sont suivis sur l'autre, `test` d'abord, `shc` fini 7 à 19 min avant le banc
+  # (`5_App/ost/README.md`, « The job, its values at delivery »). La mise en série venait du run
+  # 3256 (`test` rouge, sur une durée, à côté du banc) ; depuis #569, aucun verdict de `test`,
+  # `corpus` ni `shc` ne dépend de la vitesse de la machine (le commentaire de `test`), et depuis
+  # #559, #581, #590, #593 et #595, aucune partie du banc (`5_App/ost/README.md`, « The machine's
+  # speed »). Sa construction prend la moitié des cœurs seulement (`5_App/ost/bench.sh`).
+  ost-bench:
+    runs-on: shell
+    container: gitlab.ostserver.fr:5050/ost/ostserver/ci-build@sha256:16067664078b373d1e3f79bb1d9f73cc3331cac773904d4d2e56e4add662b6f7
+    # 90 min : au moins 1,5 fois le plus long mesuré, 59 min (le job à côté des cinq autres, #621 et
+    # #622 : 47 à 55 min, `5_App/ost/README.md`), plus le froid de son jeu apt, et de la marge pour
+    # un runner chargé.
+    timeout-minutes: 90
+    steps:
+      - name: Mesure — début
+        shell: bash
+        run: |
+          # Une panne ici ne rougit pas le job : la ligne du job dira `raison=debut-absent`.
+          { d=/dev/shm/banc-mesure; t="${EPOCHREALTIME//[.,]/}"; mkdir -p "$d" &&
+            read -r rx tx < <(awk 'NR>2 { sub(/^ +/, ""); split($0, a, /[: ]+/); if (a[1] != "lo") { r += a[2]; s += a[10] } } END { print r+0, s+0 }' /proc/net/dev) &&
+            echo "$t $rx $tx" >"$d/debut" && echo "$t $rx $tx" >"$d/point"; } || echo "Mesure — début : premier point non posé."
+      # Le commit testé seul ; le jeton reste dans la copie de travail (source.sh lit la branche
+      # `workshop` avec lui).
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Mesure — checkout
+        shell: bash
+        run: bash scripts/ci/mesure.sh apres checkout
+      - name: Portée du diff
+        id: scope
+        shell: bash scripts/ci/mesure.sh run portee-du-diff {0}
+        env:
+          CI_SCOPE_EVENT: ${{ github.event_name }}
+          CI_SCOPE_SHA: ${{ github.sha }}
+          CI_SCOPE_BASE: ${{ github.base_ref || 'main' }}
+          CI_SCOPE_SERVER: ${{ github.server_url }}
+        run: bash .gitea/scripts/ci-scope.sh doc-only
+      - name: Déjà vert sur ce commit
+        id: green
+        shell: bash scripts/ci/mesure.sh run deja-vert {0}
+        env:
+          CI_SCOPE_EVENT: ${{ github.event_name }}
+          CI_SCOPE_SHA: ${{ github.sha }}
+          CI_SCOPE_REPO: ${{ github.repository }}
+          CI_SCOPE_API: ${{ github.api_url }}
+          CI_SCOPE_SERVER: ${{ github.server_url }}
+          CI_SCOPE_TOKEN: ${{ github.token }}
+        run: bash .gitea/scripts/ci-scope.sh already-green
+      - name: Documentation seule
+        if: steps.scope.outputs.doc_only == 'true'
+        shell: bash scripts/ci/mesure.sh run documentation-seule {0}
+        run: |
+          echo "Ce diff ne change que de la documentation : la suite n'est pas jouée."
+          echo "⚠ Ce vert dit que le diff est de la doc. Il ne prouve RIEN du code, qui n'a pas changé."
+      # >>> projet : chaînes (ost-bench)
+      # Le jeu apt de `5_App/ost/paquets-ci` : ce que l'image n'a pas des paquets que le banc demande
+      # (`bench.sh`, « system packages », qui lit la même déclaration), résolu, téléchargé et extrait
+      # une fois par contenu de la déclaration et identité de l'image, rangé sous
+      # `$LCARS_CI_CACHE_DIR/$GITHUB_REPOSITORY/`, relu ensuite sans index apt, sans apt-get ni dpkg.
+      - name: Outils — apt
+        if: steps.scope.outputs.doc_only != 'true' && steps.green.outputs.already_green != 'true'
+        shell: bash scripts/ci/mesure.sh run apt {0}
+        run: bash scripts/ci/recettes/apt.sh apt 5_App/ost
+      # <<< projet : chaînes (ost-bench)
+      - name: OST à son commit, sa série prouvée, construit, piloté par son protocole, ses chutes mesurées
+        if: steps.scope.outputs.doc_only != 'true' && steps.green.outputs.already_green != 'true'
+        shell: bash scripts/ci/mesure.sh run ost-bench {0}
+        run: bash 5_App/ost/bench.sh
+      - name: Mesure — job
+        if: always()
+        shell: bash
+        env:
+          MESURE_API: ${{ github.api_url }}
+          MESURE_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/mesure.sh job
+
+  # `test` — LA SUITE. Formatage, clippy avec les avertissements en erreur, tests, licences des
+  # dépendances (cargo-deny). La commande est EXACTEMENT celle de `## Test` du CLAUDE.md, et la
+  # sonde `probe-test-relevance.yml` la rejoue dans la même image, sous `env -i` et avec un HOME
+  # vierge, après avoir rejoué les recettes de la partie `projet : chaînes` de ce job (la seule de ce
+  # fichier) : la toolchain Rust de `4_Firmware/rust-toolchain.toml` sur le `PATH`, et les crates de
+  # `4_Firmware/Cargo.lock` lues sans réseau. `check.sh` prend ce qu'elles ont posé (`rust-env.sh` :
+  # sans rustup, une toolchain épinglée sur le `PATH` est prise telle quelle) ; cargo-deny vient de
+  # l'archive officielle de sa release commitée dans `4_Firmware/ci/tools/` ; les crates publiées que
+  # `vendor-check.sh` compare aux copies de `vendor/`, du cache (`pinned.sh`). Un prérequis qu'il
+  # n'obtient pas le fait sortir en 75 (un pod le joue sans réseau). Changer l'image ici, c'est la
+  # changer aussi dans la sonde, dans le même geste.
+  #
+  # AUCUN VERDICT NE DÉPEND DE LA VITESSE DE LA MACHINE (#569) : la CI juge la validité du code. Un
+  # test ne compare plus une durée mesurée à une borne ; il garde une borne de temps seulement quand
+  # elle est le mécanisme du code qu'il teste (le budget du solveur, sur une horloge que le test lui
+  # donne ; le rythme d'un battement, jamais plus vite que sa période), ou l'attente d'un événement,
+  # dont l'expiration dit qu'il n'est jamais venu, pas qu'il est venu tard. Les solveurs des tests
+  # tournent sans borne de temps (`NO_TIME_BOUND`). La mesure des durées se fait hors CI, sur une
+  # machine réelle.
+  #
+  # 30 minutes (#321) : à 15, le job tombait sur sa limite quand les
+  # quatre autres jobs du même run construisent en même temps sur le runner — run 2512 : rustup,
+  # clippy et le build du workspace 11 min, la suite arrêtée par la limite au milieu de `pec`, sans
+  # un test en échec ; seul sur le runner, le même job tient en 6 min (run 2508 de `main`). Cette
+  # limite borne l'attente de la fin du job, pas sa vitesse : cinq fois sa durée seul ; le froid de
+  # la toolchain Rust (une minute environ) y tient.
+  test:
     runs-on: shell
     container: catthehacker/ubuntu:act-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - name: Le rail répond
+      - name: Mesure — début
+        shell: bash
         run: |
-          echo "CI: le push a atteint la forge, la forge a dispatché, le runner exécute."
-          echo "repo=${GITHUB_REPOSITORY} ref=${GITHUB_REF} sha=${GITHUB_SHA}"
-          echo "image: node/python3/bash/git disponibles ; checkout OK."
-          echo "⚠ Ce vert ne prouve RIEN du code."
-          echo "   Remplace ce step par ta commande de test (## Test du CLAUDE.md), dans CE job — l'image porte deja ta toolchain. Renommer le job EST le signal que ce projet a pose sa suite."
+          # Une panne ici ne rougit pas le job : la ligne du job dira `raison=debut-absent`.
+          { d=/dev/shm/banc-mesure; t="${EPOCHREALTIME//[.,]/}"; mkdir -p "$d" &&
+            read -r rx tx < <(awk 'NR>2 { sub(/^ +/, ""); split($0, a, /[: ]+/); if (a[1] != "lo") { r += a[2]; s += a[10] } } END { print r+0, s+0 }' /proc/net/dev) &&
+            echo "$t $rx $tx" >"$d/debut" && echo "$t $rx $tx" >"$d/point"; } || echo "Mesure — début : premier point non posé."
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Mesure — checkout
+        shell: bash
+        run: bash scripts/ci/mesure.sh apres checkout
+      # Ni action de setup ni `actions/cache` dans les workflows du dépôt (pourquoi : en tête). Sans
+      # `if:` : la garde lit les workflows, pas le diff.
+      - name: Garde des actions
+        shell: bash scripts/ci/mesure.sh run garde-des-actions {0}
+        run: |
+          # Ce script ne porte aucune expression d'Actions, pas même en commentaire : le moteur les
+          # interpole dans tout le texte du `run:`.
+          #
+          # Une ligne `uses:` d'un step (en tête de ligne ou après son `-`, jamais en commentaire)
+          # qui nomme `actions/cache`, une action `<qui>/setup-<outil>` ou `dtolnay/rust-toolchain`,
+          # à n'importe quelle version, rougit le job ; la ligne est nommée, fichier et numéro.
+          shopt -s nullglob
+          re="^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*[\"']?([^\"'[:space:]#]+)"
+          refus=0
+          lus=0
+          for f in .gitea/workflows/*.yml .gitea/workflows/*.yaml; do
+            lus=$((lus + 1))
+            n=0
+            while IFS= read -r ligne || [ -n "$ligne" ]; do
+              n=$((n + 1))
+              [[ "$ligne" =~ $re ]] || continue
+              action="${BASH_REMATCH[2]}"
+              ref="${action%%@*}"
+              case "$ref" in
+                http://* | https://*) ref="${ref#*://}" ; ref="${ref#*/}" ;;
+              esac
+              ref="${ref,,}"
+              case "$ref" in
+                actions/cache | actions/cache/* | */setup-* | dtolnay/rust-toolchain | dtolnay/rust-toolchain/*) ;;
+                *) continue ;;
+              esac
+              echo "Garde des actions : ${f}:${n} — uses: ${action}"
+              refus=$((refus + 1))
+            done <"$f"
+          done
+
+          if [ "$lus" -eq 0 ]; then
+            echo "Garde des actions : aucun workflow lu sous .gitea/workflows/ — la garde ne mesure rien."
+            exit 1
+          fi
+          if [ "$refus" -gt 0 ]; then
+            echo "Garde des actions : ${refus} action(s) refusée(s) sur le runner partagé. Une action setup-* (ou dtolnay/rust-toolchain) retélécharge sa chaîne à chaque job ; actions/cache réarchive et réécrit son chemin à chaque branche."
+            echo "   À la place : la recette de la chaîne, scripts/ci/recettes/<chaîne>.sh, ses steps entre les marques « projet : chaînes » du ci.yml et ses lignes dans « Suite ». Le mode d'emploi, chaîne par chaîne : scripts/ci/README.md."
+            exit 1
+          fi
+          echo "Garde des actions : ${lus} workflow(s) lu(s), ni action de setup ni actions/cache."
+      - name: Portée du diff
+        id: scope
+        shell: bash scripts/ci/mesure.sh run portee-du-diff {0}
+        env:
+          CI_SCOPE_EVENT: ${{ github.event_name }}
+          CI_SCOPE_SHA: ${{ github.sha }}
+          CI_SCOPE_BASE: ${{ github.base_ref || 'main' }}
+          CI_SCOPE_SERVER: ${{ github.server_url }}
+        run: bash .gitea/scripts/ci-scope.sh doc-only
+      - name: Déjà vert sur ce commit
+        id: green
+        shell: bash scripts/ci/mesure.sh run deja-vert {0}
+        env:
+          CI_SCOPE_EVENT: ${{ github.event_name }}
+          CI_SCOPE_SHA: ${{ github.sha }}
+          CI_SCOPE_REPO: ${{ github.repository }}
+          CI_SCOPE_API: ${{ github.api_url }}
+          CI_SCOPE_SERVER: ${{ github.server_url }}
+          CI_SCOPE_TOKEN: ${{ github.token }}
+        run: bash .gitea/scripts/ci-scope.sh already-green
+      # Ce que ce vert veut dire, selon la carte (la ligne de posture que le scaffold de la fleet a
+      # écrite ici) et selon le nom du job. Sans `if:` : les lignes sont imprimées sur un diff de
+      # documentation comme sur un diff de code.
+      - name: Ce que ce vert veut dire
+        shell: bash scripts/ci/mesure.sh run posture {0}
+        run: |
+          echo "Posture de la carte :"
+          echo "   Pose ta commande de test (## Test du CLAUDE.md) dans le run: de « Suite », dans CE job ; les chaines d'outils qu'elle demande se posent avant elle par les recettes de scripts/ci (scripts/ci/README.md). Renommer le job EST le signal que ce projet a pose sa suite."
+          if [ "${GITHUB_JOB:-}" = "no-harness-yet" ]; then
+            echo "Ce job s'appelle no-harness-yet : ce projet n'a pas posé de suite, aucune n'a joué. Ce vert est un REÇU, pas une preuve."
+          else
+            echo "Ce job (${GITHUB_JOB:-sans nom}) joue la suite du projet dans « Suite », la commande de ## Test du CLAUDE.md."
+            echo "   Son vert dit que cette suite a passé, sauf quand « Documentation seule » ou « Déjà vert sur ce commit » disent qu'elle n'a pas joué."
+          fi
+      - name: Documentation seule
+        if: steps.scope.outputs.doc_only == 'true'
+        shell: bash scripts/ci/mesure.sh run documentation-seule {0}
+        run: |
+          echo "Ce diff ne change que de la documentation : la suite n'est pas jouée."
+          echo "⚠ Ce vert dit que le diff est de la doc. Il ne prouve RIEN du code, qui n'a pas changé."
+      # Les steps des chaînes d'outils de la suite, entre les marques `projet : chaînes` : la seule
+      # partie de ce nom dans ce fichier, celle que la sonde rejoue avant `## Test` (chaque `run:` y
+      # tient sur une ligne, `bash scripts/ci/recettes/<recette>.sh <arguments>`, sans `env:`).
+      # >>> projet : chaînes
+      # Les toolchains Rust de la crate `4_Firmware/` : celle de `4_Firmware/rust-toolchain.toml` (les
+      # tests, `clippy` et `rustfmt`), sur le `PATH` ; sa MSRV, le `rust-version` de
+      # `4_Firmware/Cargo.toml`, est la même version. Chaque composant pris sur
+      # static.rust-lang.org, vérifié contre `4_Firmware/sommes-ci`. Ni rustup, ni le volume `~/.rustup`.
+      - name: Outils — Rust
+        if: steps.scope.outputs.doc_only != 'true' && steps.green.outputs.already_green != 'true'
+        shell: bash scripts/ci/mesure.sh run rust {0}
+        run: bash scripts/ci/recettes/rust.sh rust 4_Firmware
+      # Les crates de `4_Firmware/Cargo.lock`, prises une fois par `Cargo.lock` et version de cargo
+      # (`cargo vendor`), rangées de même, lues par la configuration de cargo du job (un lien) sous
+      # `CARGO_NET_OFFLINE=true` : « Suite » ne télécharge rien, et le volume `~/.cargo/registry`
+      # n'est pas écrit.
+      - name: Dépendances — Rust
+        if: steps.scope.outputs.doc_only != 'true' && steps.green.outputs.already_green != 'true'
+        shell: bash scripts/ci/mesure.sh run rust-deps {0}
+        run: bash scripts/ci/recettes/rust.sh rust-deps 4_Firmware
+      # <<< projet : chaînes
+      # La suite du projet : la commande de `## Test` du CLAUDE.md, à l'identique. Garde son `if:` :
+      # c'est lui qui la saute sur un diff de documentation ou sur un commit de `main` déjà vert. Elle
+      # sort en 75 (prérequis indisponible) quand un outil qu'un step précédent pose manque : un pod la
+      # joue sans ces steps.
+      - name: Suite
+        if: steps.scope.outputs.doc_only != 'true' && steps.green.outputs.already_green != 'true'
+        shell: bash scripts/ci/mesure.sh run suite {0}
+        # >>> projet : suite
+        run: bash 4_Firmware/ci/check.sh
+        # <<< projet : suite
+      # >>> projet : après la suite
+      # Les tests des sauts de cette CI (`.gitea/scripts/ci-scope.sh`, ses deux questions), hors
+      # ligne : la preuve que la documentation seule et le commit déjà vert sautent ce qu'ils doivent,
+      # et rien d'autre.
+      - name: Les sauts de la CI, leurs tests
+        if: steps.scope.outputs.doc_only != 'true' && steps.green.outputs.already_green != 'true'
+        shell: bash scripts/ci/mesure.sh run ci-scope-tests {0}
+        run: bash .gitea/scripts/ci-scope-test.sh
+      # Le contrôle de membre de zUrp-Astronomics : la ligne `node -e` de `readme-kit/member-check.yml`
+      # du dépôt `zUrp-Astronomics/.github` (kit pris au commit 2cafbb6), copiée telle quelle — le build
+      # du site la cherche à l'identique dans ce fichier : ne pas l'éditer. Elle récupère le contrôle de
+      # l'org sur raw.githubusercontent.com et vérifie ce dépôt comme le site le lit (sa fiche
+      # `9_Assets/zurp.yml`, `LICENSE-HARDWARE`) : une erreur rougit le job ; sans réseau, elle avertit
+      # « NO CHECK RAN » et passe. Sans `if:` : elle joue aussi sur un diff de documentation seule et
+      # sur un commit déjà vert. L'avertissement `field kinds: no nature declared` est attendu : la
+      # fiche ne déclare pas de `kinds` (#654).
+      - name: Check of zUrp-Astronomics
+        shell: bash scripts/ci/mesure.sh run zurp-o-matic {0}
+        run: |
+          node --input-type=module -e 'import{mkdtempSync as m,writeFileSync as w}from"node:fs";import{tmpdir as t}from"node:os";import{join as j}from"node:path";import{spawnSync as s}from"node:child_process";const u="https://raw.githubusercontent.com/zUrp-Astronomics/.github/HEAD/readme-kit/check/",f=["member-check.mjs","zurp-o-matic.yml"],d=m(j(t(),"member-check-"));try{for(const n of f){const r=await fetch(u+n,{signal:AbortSignal.timeout(60000)});if(!r.ok)throw Error("HTTP "+r.status+" for "+u+n);w(j(d,n),Buffer.from(await r.arrayBuffer()))}}catch(e){console.log("::warning title=zurp-o-matic::NO CHECK RAN - the check of the organisation could not be fetched from "+u+" ("+(e.cause?.code??e.cause?.message??e.message)+") - this step passes without it");process.exit(0)}const g=process.env.GITHUB_REPOSITORY;process.exit(s(process.execPath,[j(d,f[0]),"--config",j(d,f[1]),...(g?["--repo",g.split("/").pop()]:[])],{stdio:"inherit"}).status??1)'
+      # <<< projet : après la suite
+      - name: Mesure — job
+        if: always()
+        shell: bash
+        env:
+          MESURE_API: ${{ github.api_url }}
+          MESURE_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/mesure.sh job
+
+  # `stardb` — LA GÉNÉRATION DES BASES DU SOLVEUR EST REPRODUCTIBLE. Le job prend le catalogue
+  # épinglé (gaia-catalog 0.1.2, vérifié par SHA-256 ; téléchargé une fois, relu du cache ensuite),
+  # génère DEUX fois la base de test depuis les paramètres de son record, et exige les mêmes octets
+  # entre les deux et avec la base commitée (`4_Firmware/stardb/bases/test-20-24.t3db`). Il ne génère
+  # que la petite base de test : c'est un statut exigé sur `main`. Même image que `test` : les octets
+  # d'une base dépendent de la plateforme (bibliothèque mathématique C), et la base commitée est la
+  # sortie de CETTE image — voir `4_Firmware/stardb/README.md`. Ses chaînes sont celles de `test`,
+  # les mêmes entrées.
+  stardb:
+    runs-on: shell
+    container: catthehacker/ubuntu:act-latest
+    timeout-minutes: 15
+    steps:
+      - name: Mesure — début
+        shell: bash
+        run: |
+          # Une panne ici ne rougit pas le job : la ligne du job dira `raison=debut-absent`.
+          { d=/dev/shm/banc-mesure; t="${EPOCHREALTIME//[.,]/}"; mkdir -p "$d" &&
+            read -r rx tx < <(awk 'NR>2 { sub(/^ +/, ""); split($0, a, /[: ]+/); if (a[1] != "lo") { r += a[2]; s += a[10] } } END { print r+0, s+0 }' /proc/net/dev) &&
+            echo "$t $rx $tx" >"$d/debut" && echo "$t $rx $tx" >"$d/point"; } || echo "Mesure — début : premier point non posé."
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Mesure — checkout
+        shell: bash
+        run: bash scripts/ci/mesure.sh apres checkout
+      - name: Portée du diff
+        id: scope
+        shell: bash scripts/ci/mesure.sh run portee-du-diff {0}
+        env:
+          CI_SCOPE_EVENT: ${{ github.event_name }}
+          CI_SCOPE_SHA: ${{ github.sha }}
+          CI_SCOPE_BASE: ${{ github.base_ref || 'main' }}
+          CI_SCOPE_SERVER: ${{ github.server_url }}
+        run: bash .gitea/scripts/ci-scope.sh doc-only
+      - name: Déjà vert sur ce commit
+        id: green
+        shell: bash scripts/ci/mesure.sh run deja-vert {0}
+        env:
+          CI_SCOPE_EVENT: ${{ github.event_name }}
+          CI_SCOPE_SHA: ${{ github.sha }}
+          CI_SCOPE_REPO: ${{ github.repository }}
+          CI_SCOPE_API: ${{ github.api_url }}
+          CI_SCOPE_SERVER: ${{ github.server_url }}
+          CI_SCOPE_TOKEN: ${{ github.token }}
+        run: bash .gitea/scripts/ci-scope.sh already-green
+      - name: Documentation seule
+        if: steps.scope.outputs.doc_only == 'true'
+        shell: bash scripts/ci/mesure.sh run documentation-seule {0}
+        run: |
+          echo "Ce diff ne change que de la documentation : la suite n'est pas jouée."
+          echo "⚠ Ce vert dit que le diff est de la doc. Il ne prouve RIEN du code, qui n'a pas changé."
+      # >>> projet : chaînes (stardb)
+      # Les toolchains Rust et les crates de `4_Firmware/`, comme dans `test` : les mêmes entrées.
+      - name: Outils — Rust
+        if: steps.scope.outputs.doc_only != 'true' && steps.green.outputs.already_green != 'true'
+        shell: bash scripts/ci/mesure.sh run rust {0}
+        run: bash scripts/ci/recettes/rust.sh rust 4_Firmware
+      - name: Dépendances — Rust
+        if: steps.scope.outputs.doc_only != 'true' && steps.green.outputs.already_green != 'true'
+        shell: bash scripts/ci/mesure.sh run rust-deps {0}
+        run: bash scripts/ci/recettes/rust.sh rust-deps 4_Firmware
+      # <<< projet : chaînes (stardb)
+      - name: Base de test régénérée deux fois, identique à la base commitée
+        if: steps.scope.outputs.doc_only != 'true' && steps.green.outputs.already_green != 'true'
+        shell: bash scripts/ci/mesure.sh run stardb {0}
+        run: bash 4_Firmware/ci/stardb-test-base.sh
+      - name: Mesure — job
+        if: always()
+        shell: bash
+        env:
+          MESURE_API: ${{ github.api_url }}
+          MESURE_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/mesure.sh job
+
+  # `corpus` — LA RÉSOLUTION SUR DU VRAI CIEL. Le corpus réel (`4_Firmware/corpus/`) : des images
+  # du ciel prises depuis un commit épinglé et vérifiées par SHA-256 (téléchargées une fois, relues
+  # du cache ensuite), une base par champ attendu, de bande CENTRÉE sur lui (marge écrite dans
+  # `corpus.txt`), générée par `cyclops-stardb` depuis le catalogue épinglé, une solution de
+  # référence indépendante de tetra3 par astrometry.net (`solve-field`, paquets Debian épinglés dans
+  # `4_Firmware/corpus/paquets-ci`), puis `cyclops-solve` aux paramètres par défaut sur chaque image,
+  # sauf la borne de temps : aucune (`NO_TIME_BOUND`, #569), pour qu'une image ralentie par un runner
+  # chargé ne compte pas comme manquée. Le job échoue sur UNE solution fausse, ou si le nombre
+  # d'images justes passe sous le plancher mesuré et écrit dans `corpus.txt` ; les échecs connus y
+  # sont listés. Le rapport (écarts, étoiles appariées, temps, échecs connus) est dans le journal ; le
+  # temps de chaque image y est une information, aucun verdict n'en dépend. Image `debian:trixie` :
+  # astrometry.net et ses index Tycho-2 sont dans sa section `main`. Elle n'a ni node ni git, que
+  # `actions/checkout` exige : « Amorce » les installe, avec l'éditeur de liens (en tête, pourquoi).
+  # 45 minutes : le froid
+  # prépare la toolchain, les crates et le jeu apt (astrometry.net et ses index), puis télécharge
+  # le catalogue et les images ; à chaud le job tient en quelques minutes.
+  corpus:
+    runs-on: shell
+    container: debian:trixie
+    timeout-minutes: 45
+    steps:
+      # >>> projet : avant le checkout
+      # Ce qu'aucune recette ne pose encore dans une image sans node (en tête) : le node des actions et
+      # git pour le checkout, curl, xz et python3 pour la préparation des recettes, et gcc et
+      # libc6-dev, l'éditeur de liens de Rust, que la recette apt refuse de publier (leur jeu porte la
+      # libc de l'image, plus récente : `4_Firmware/corpus/paquets-ci`). Avant « Mesure — début » : ce
+      # qu'il reçoit est dans `recus_avant_steps_octets` de la ligne `job`.
+      - name: Amorce — node, git, les outils des recettes et l'éditeur de liens (apt-get, l'image n'en a pas)
+        shell: bash
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends nodejs git ca-certificates curl xz-utils python3 gcc libc6-dev >/dev/null
+      # <<< projet : avant le checkout
+      - name: Mesure — début
+        shell: bash
+        run: |
+          # Une panne ici ne rougit pas le job : la ligne du job dira `raison=debut-absent`.
+          { d=/dev/shm/banc-mesure; t="${EPOCHREALTIME//[.,]/}"; mkdir -p "$d" &&
+            read -r rx tx < <(awk 'NR>2 { sub(/^ +/, ""); split($0, a, /[: ]+/); if (a[1] != "lo") { r += a[2]; s += a[10] } } END { print r+0, s+0 }' /proc/net/dev) &&
+            echo "$t $rx $tx" >"$d/debut" && echo "$t $rx $tx" >"$d/point"; } || echo "Mesure — début : premier point non posé."
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Mesure — checkout
+        shell: bash
+        run: bash scripts/ci/mesure.sh apres checkout
+      - name: Portée du diff
+        id: scope
+        shell: bash scripts/ci/mesure.sh run portee-du-diff {0}
+        env:
+          CI_SCOPE_EVENT: ${{ github.event_name }}
+          CI_SCOPE_SHA: ${{ github.sha }}
+          CI_SCOPE_BASE: ${{ github.base_ref || 'main' }}
+          CI_SCOPE_SERVER: ${{ github.server_url }}
+        run: bash .gitea/scripts/ci-scope.sh doc-only
+      - name: Déjà vert sur ce commit
+        id: green
+        shell: bash scripts/ci/mesure.sh run deja-vert {0}
+        env:
+          CI_SCOPE_EVENT: ${{ github.event_name }}
+          CI_SCOPE_SHA: ${{ github.sha }}
+          CI_SCOPE_REPO: ${{ github.repository }}
+          CI_SCOPE_API: ${{ github.api_url }}
+          CI_SCOPE_SERVER: ${{ github.server_url }}
+          CI_SCOPE_TOKEN: ${{ github.token }}
+        run: bash .gitea/scripts/ci-scope.sh already-green
+      - name: Documentation seule
+        if: steps.scope.outputs.doc_only == 'true'
+        shell: bash scripts/ci/mesure.sh run documentation-seule {0}
+        run: |
+          echo "Ce diff ne change que de la documentation : la suite n'est pas jouée."
+          echo "⚠ Ce vert dit que le diff est de la doc. Il ne prouve RIEN du code, qui n'a pas changé."
+      # >>> projet : chaînes (corpus)
+      # Les toolchains Rust et les crates de `4_Firmware/`, comme dans `test`.
+      - name: Outils — Rust
+        if: steps.scope.outputs.doc_only != 'true' && steps.green.outputs.already_green != 'true'
+        shell: bash scripts/ci/mesure.sh run rust {0}
+        run: bash scripts/ci/recettes/rust.sh rust 4_Firmware
+      - name: Dépendances — Rust
+        if: steps.scope.outputs.doc_only != 'true' && steps.green.outputs.already_green != 'true'
+        shell: bash scripts/ci/mesure.sh run rust-deps {0}
+        run: bash scripts/ci/recettes/rust.sh rust-deps 4_Firmware
+      # Le jeu apt de `4_Firmware/corpus/paquets-ci` : netpbm, astrometry.net et ses index Tycho-2
+      # aux versions épinglées ; résolu, téléchargé et
+      # extrait une fois par contenu de la déclaration et identité de l'image, rangé sous
+      # `$LCARS_CI_CACHE_DIR/$GITHUB_REPOSITORY/`, relu ensuite sans index apt, sans apt-get ni dpkg.
+      # Ses variables valent pour tous les steps qui suivent : après les autres chaînes.
+      - name: Outils — apt
+        if: steps.scope.outputs.doc_only != 'true' && steps.green.outputs.already_green != 'true'
+        shell: bash scripts/ci/mesure.sh run apt {0}
+        run: bash scripts/ci/recettes/apt.sh apt 4_Firmware/corpus
+      # <<< projet : chaînes (corpus)
+      - name: Corpus réel résolu par cyclops-solve, jugé contre astrometry.net
+        if: steps.scope.outputs.doc_only != 'true' && steps.green.outputs.already_green != 'true'
+        shell: bash scripts/ci/mesure.sh run corpus {0}
+        run: bash 4_Firmware/ci/real-corpus.sh
+      - name: Mesure — job
+        if: always()
+        shell: bash
+        env:
+          MESURE_API: ${{ github.api_url }}
+          MESURE_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/mesure.sh job
+
+  # `pi-camera` — LE CODE CAMÉRA, COMPILÉ CONTRE LA LIBCAMERA DU PI. Il ne compile pas sur un PC
+  # (il se lie à libcamera) : ce job le passe à clippy (avertissements en erreur) et le construit
+  # pour aarch64, contre le sysroot de Raspberry Pi OS trixie arm64 que déclare
+  # `4_Firmware/pi/sysroot-ci`, la libcamera qu'il a publiée comprise (0.7.2 : l'index de l'archive
+  # est passé à la 0.8.0, et les trois paquets de libcamera sont pris dans son pool, chacun à la somme
+  # que la déclaration écrit, la seule place de sa version). Le même build construit pour aarch64 tout
+  # le workspace, dont le programme de résolution `cyclops-solve` (qui ne se lie pas à libcamera).
+  # `4_Firmware/ci/build-pi.sh` vérifie ce qu'il a construit : deux exécutables aarch64,
+  # `cyclops-capture` lié à `libcamera.so.0.7`, chacun lancé sous qemu-user contre le sysroot (son
+  # usage, sans caméra). Les deux binaires et BUILD-INFO.txt sont publiés en artefact `cyclops-pi`.
+  #
+  # LE JOB DU GABARIT (#650), un build croisé (`scripts/ci/README.md`, section 4.1, « Une cible », et
+  # section 4.11) : la `rust-std` aarch64 vient de « Outils — Rust » (les `targets` de
+  # `4_Firmware/rust-toolchain.toml`), clang-18 et lld du jeu apt de `4_Firmware/pi/hote/paquets-ci`,
+  # le sysroot de « Outils — sysroot » (`SYSROOT_ARM64`), et `4_Firmware/pi/env-croisee.sh` règle
+  # cargo, le crate `cc`, bindgen et pkg-config sur eux. Rien ne s'installe dans le job : ni
+  # architecture ajoutée à l'image, ni paquet, ni toolchain. IMAGE : celle du gabarit, comme `test`
+  # (avant #650, `debian:trixie`, pour un multiarch qui n'existe plus) ; le sysroot ne lit pas
+  # l'image. Sa libc est celle de la résolution, la reconstruction de Raspberry Pi, comme sur le Pi.
+  # À chaud, aucune source n'est lue : le retrait d'un `.deb` du pool de Raspberry Pi se verra à la
+  # prochaine résolution, quand la déclaration changera (son en-tête).
+  #
+  # 45 minutes : le froid prépare la toolchain avec sa cible (jusqu'à 817 s au gabarit, un soir lent),
+  # le jeu apt et le sysroot (12 s et 16 s au gabarit), puis clippy et le build release du workspace
+  # pour aarch64 ; à chaud, les steps d'outils relisent leurs entrées, et le build reste.
+  pi-camera:
+    runs-on: shell
+    container: catthehacker/ubuntu:act-latest
+    timeout-minutes: 45
+    steps:
+      - name: Mesure — début
+        shell: bash
+        run: |
+          # Une panne ici ne rougit pas le job : la ligne du job dira `raison=debut-absent`.
+          { d=/dev/shm/banc-mesure; t="${EPOCHREALTIME//[.,]/}"; mkdir -p "$d" &&
+            read -r rx tx < <(awk 'NR>2 { sub(/^ +/, ""); split($0, a, /[: ]+/); if (a[1] != "lo") { r += a[2]; s += a[10] } } END { print r+0, s+0 }' /proc/net/dev) &&
+            echo "$t $rx $tx" >"$d/debut" && echo "$t $rx $tx" >"$d/point"; } || echo "Mesure — début : premier point non posé."
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Mesure — checkout
+        shell: bash
+        run: bash scripts/ci/mesure.sh apres checkout
+      - name: Portée du diff
+        id: scope
+        shell: bash scripts/ci/mesure.sh run portee-du-diff {0}
+        env:
+          CI_SCOPE_EVENT: ${{ github.event_name }}
+          CI_SCOPE_SHA: ${{ github.sha }}
+          CI_SCOPE_BASE: ${{ github.base_ref || 'main' }}
+          CI_SCOPE_SERVER: ${{ github.server_url }}
+        run: bash .gitea/scripts/ci-scope.sh doc-only
+      - name: Déjà vert sur ce commit
+        id: green
+        shell: bash scripts/ci/mesure.sh run deja-vert {0}
+        env:
+          CI_SCOPE_EVENT: ${{ github.event_name }}
+          CI_SCOPE_SHA: ${{ github.sha }}
+          CI_SCOPE_REPO: ${{ github.repository }}
+          CI_SCOPE_API: ${{ github.api_url }}
+          CI_SCOPE_SERVER: ${{ github.server_url }}
+          CI_SCOPE_TOKEN: ${{ github.token }}
+        run: bash .gitea/scripts/ci-scope.sh already-green
+      - name: Documentation seule
+        if: steps.scope.outputs.doc_only == 'true'
+        shell: bash scripts/ci/mesure.sh run documentation-seule {0}
+        run: |
+          echo "Ce diff ne change que de la documentation : la suite n'est pas jouée."
+          echo "⚠ Ce vert dit que le diff est de la doc. Il ne prouve RIEN du code, qui n'a pas changé."
+      # >>> projet : chaînes (pi-camera)
+      # Les toolchains Rust et les crates de `4_Firmware/`, comme dans `test`, les mêmes entrées :
+      # la toolchain porte la `rust-std` d'aarch64-unknown-linux-gnu, la cible que déclare
+      # `4_Firmware/rust-toolchain.toml` (`targets`), là où `rustc` la cherche.
+      - name: Outils — Rust
+        if: steps.scope.outputs.doc_only != 'true' && steps.green.outputs.already_green != 'true'
+        shell: bash scripts/ci/mesure.sh run rust {0}
+        run: bash scripts/ci/recettes/rust.sh rust 4_Firmware
+      - name: Dépendances — Rust
+        if: steps.scope.outputs.doc_only != 'true' && steps.green.outputs.already_green != 'true'
+        shell: bash scripts/ci/mesure.sh run rust-deps {0}
+        run: bash scripts/ci/recettes/rust.sh rust-deps 4_Firmware
+      # Le compilateur croisé de l'hôte, `4_Firmware/pi/hote/paquets-ci` : clang-18, lld-18, llvm-18,
+      # libclang (ce que bindgen charge), pkg-config, file, et qemu-user pour jouer les binaires de la
+      # cible. Un jeu apt, rangé sous `$LCARS_CI_CACHE_DIR/$GITHUB_REPOSITORY/`, relu ensuite sans
+      # index apt, sans apt-get ni dpkg : clang et lld compilent et lient pour toute cible.
+      - name: Outils — apt
+        if: steps.scope.outputs.doc_only != 'true' && steps.green.outputs.already_green != 'true'
+        shell: bash scripts/ci/mesure.sh run apt {0}
+        run: bash scripts/ci/recettes/apt.sh apt 4_Firmware/pi/hote
+      # Le sysroot arm64 de `4_Firmware/pi/sysroot-ci` (Raspberry Pi OS trixie, et la libcamera
+      # épinglée du dépôt Raspberry Pi) : résolu sur les dépôts de la cible, en http://, une fois par
+      # contenu de la déclaration et de ses clés (la clé ne lit pas l'image), rangé sous
+      # `$LCARS_CI_CACHE_DIR/$GITHUB_REPOSITORY/`, relu ensuite sans index, sans apt-get ni dpkg-deb.
+      # `SYSROOT_ARM64` par `$GITHUB_ENV`, rien sur le `PATH` ni sur `LD_LIBRARY_PATH` : il n'est
+      # jamais exécuté.
+      - name: Outils — sysroot
+        if: steps.scope.outputs.doc_only != 'true' && steps.green.outputs.already_green != 'true'
+        shell: bash scripts/ci/mesure.sh run sysroot {0}
+        run: bash scripts/ci/recettes/sysroot.sh sysroot 4_Firmware/pi
+      # <<< projet : chaînes (pi-camera)
+      # Sort en 75 (prérequis indisponible) quand un outil que les steps des chaînes posent manque,
+      # avant de rien construire.
+      - name: Clippy et build pour le Pi, contre sa libcamera (cyclops-capture, cyclops-solve)
+        if: steps.scope.outputs.doc_only != 'true' && steps.green.outputs.already_green != 'true'
+        shell: bash scripts/ci/mesure.sh run pi-camera {0}
+        run: bash 4_Firmware/ci/build-pi.sh
+      - uses: actions/upload-artifact@v4
+        if: steps.scope.outputs.doc_only != 'true' && steps.green.outputs.already_green != 'true'
+        with:
+          name: cyclops-pi
+          path: 4_Firmware/target/pi/
+          if-no-files-found: error
+      - name: Mesure — upload-artifact
+        if: steps.scope.outputs.doc_only != 'true' && steps.green.outputs.already_green != 'true'
+        shell: bash
+        run: bash scripts/ci/mesure.sh apres upload-artifact
+      - name: Mesure — job
+        if: always()
+        shell: bash
+        env:
+          MESURE_API: ${{ github.api_url }}
+          MESURE_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/mesure.sh job
+
+  # `shc` — LA RAQUETTE TEENASTRO PORTÉE SOUS LINUX, CONTRE LA FAUSSE MONTURE
+  # (`4_Firmware/shc_cyclops_teenastro/`, #100). Le pont TCP de la fausse monture et la liaison
+  # (cargo) ; le code TeenAstro de la raquette contre `efe66bd`, ses deux patchs et ses polices
+  # (`ci/shc-upstream.sh`, ses tests `ci/shc-upstream-test.sh` d'abord), la référence étant la copie
+  # de TeenAstro que garde l'atelier (`ref/teenastro/Release_1.6/` de la branche `workshop` de CE
+  # dépôt, lue sur la forge interne avec le jeton d'`actions/checkout`, jamais la forge de
+  # TeenAstro, #553 : pas de `persist-credentials: false`), liée à `efe66bd` par les ids épinglés du
+  # manifeste et du blob des polices ; sa construction, le test de sa table de broches, et ses tests :
+  # la raquette sur le HAT simulé, derrière un mandataire qui enregistre ses trames, sur le relais de
+  # la liaison, contre la fausse monture, l'effet lu sur le port USB du pont ; l'attente au relais à
+  # `--speed 1`, mesurée et journalisée, non jugée (#569 : aucun verdict ne dépend de la vitesse de
+  # la machine ; la liaison juge cette attente en temps virtuel, dans `CI / test`) ; la même raquette
+  # construite avec les délais amont (`make serial`), directement sur le port de la carte à travers un
+  # pseudo-terminal. Puis le démarrage de l'image de la raquette (`ci/shc-run-check.sh`, sous bash et
+  # sous le ash de BusyBox), son ISP au démarrage, et l'UART de la monture qui ne porte que la
+  # raquette. Hors `check.sh` : la sonde de pertinence ne voit pas cette suite, c'est assumé (#82,
+  # #100).
+  #
+  # LE JOB DU GABARIT (#652), comme `test` et `pi-camera` : IMAGE `catthehacker/ubuntu:act-latest`
+  # (avant #652, `ubuntu:26.04`, sans node ni git : un step les installait par `apt-get` à chaque
+  # run, avec les compilateurs). L'image porte node et git pour le checkout, curl, xz et python3 pour
+  # les recettes, et les compilateurs C et C++ et make de la raquette, qui sont aussi l'éditeur de
+  # liens de Rust ; la toolchain Rust et les crates viennent de « Outils — Rust » et « Dépendances —
+  # Rust », BusyBox du jeu apt de `4_Firmware/shc_cyclops_teenastro/paquets-ci`. Rien ne s'installe
+  # dans le job : `shc.sh` sort en 75 (prérequis indisponible), l'outil nommé, quand l'un d'eux manque,
+  # avant de rien construire. Changer d'image a changé le compilateur de la raquette (celui de noble) :
+  # ses suites jugent le même code, aux mêmes comptes.
+  #
+  # Jusqu'au #364, ce job s'appelait `indi-driver` (statut `CI / indi-driver`) et construisait aussi
+  # le driver INDI de la monture, contre INDI 2.2.5 installé depuis le PPA du projet INDI ; le driver
+  # est sorti du dépôt avec lui (son dernier état : commit 8b1c9f1).
+  shc:
+    runs-on: shell
+    container: catthehacker/ubuntu:act-latest
+    timeout-minutes: 45
+    steps:
+      - name: Mesure — début
+        shell: bash
+        run: |
+          # Une panne ici ne rougit pas le job : la ligne du job dira `raison=debut-absent`.
+          { d=/dev/shm/banc-mesure; t="${EPOCHREALTIME//[.,]/}"; mkdir -p "$d" &&
+            read -r rx tx < <(awk 'NR>2 { sub(/^ +/, ""); split($0, a, /[: ]+/); if (a[1] != "lo") { r += a[2]; s += a[10] } } END { print r+0, s+0 }' /proc/net/dev) &&
+            echo "$t $rx $tx" >"$d/debut" && echo "$t $rx $tx" >"$d/point"; } || echo "Mesure — début : premier point non posé."
+      # Le commit testé seul ; le jeton reste dans la copie de travail (shc-upstream.sh lit la
+      # branche `workshop` avec lui).
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Mesure — checkout
+        shell: bash
+        run: bash scripts/ci/mesure.sh apres checkout
+      - name: Portée du diff
+        id: scope
+        shell: bash scripts/ci/mesure.sh run portee-du-diff {0}
+        env:
+          CI_SCOPE_EVENT: ${{ github.event_name }}
+          CI_SCOPE_SHA: ${{ github.sha }}
+          CI_SCOPE_BASE: ${{ github.base_ref || 'main' }}
+          CI_SCOPE_SERVER: ${{ github.server_url }}
+        run: bash .gitea/scripts/ci-scope.sh doc-only
+      - name: Déjà vert sur ce commit
+        id: green
+        shell: bash scripts/ci/mesure.sh run deja-vert {0}
+        env:
+          CI_SCOPE_EVENT: ${{ github.event_name }}
+          CI_SCOPE_SHA: ${{ github.sha }}
+          CI_SCOPE_REPO: ${{ github.repository }}
+          CI_SCOPE_API: ${{ github.api_url }}
+          CI_SCOPE_SERVER: ${{ github.server_url }}
+          CI_SCOPE_TOKEN: ${{ github.token }}
+        run: bash .gitea/scripts/ci-scope.sh already-green
+      - name: Documentation seule
+        if: steps.scope.outputs.doc_only == 'true'
+        shell: bash scripts/ci/mesure.sh run documentation-seule {0}
+        run: |
+          echo "Ce diff ne change que de la documentation : la suite n'est pas jouée."
+          echo "⚠ Ce vert dit que le diff est de la doc. Il ne prouve RIEN du code, qui n'a pas changé."
+      # >>> projet : chaînes (shc)
+      # Les toolchains Rust et les crates de `4_Firmware/`, comme dans `test`.
+      - name: Outils — Rust
+        if: steps.scope.outputs.doc_only != 'true' && steps.green.outputs.already_green != 'true'
+        shell: bash scripts/ci/mesure.sh run rust {0}
+        run: bash scripts/ci/recettes/rust.sh rust 4_Firmware
+      - name: Dépendances — Rust
+        if: steps.scope.outputs.doc_only != 'true' && steps.green.outputs.already_green != 'true'
+        shell: bash scripts/ci/mesure.sh run rust-deps {0}
+        run: bash scripts/ci/recettes/rust.sh rust-deps 4_Firmware
+      # Le jeu apt de `4_Firmware/shc_cyclops_teenastro/paquets-ci` : BusyBox (son ash joue le
+      # démarrage de l'image de la raquette) ; posé comme celui de `corpus`.
+      - name: Outils — apt
+        if: steps.scope.outputs.doc_only != 'true' && steps.green.outputs.already_green != 'true'
+        shell: bash scripts/ci/mesure.sh run apt {0}
+        run: bash scripts/ci/recettes/apt.sh apt 4_Firmware/shc_cyclops_teenastro
+      # <<< projet : chaînes (shc)
+      # Sort en 75 (prérequis indisponible) quand un outil que l'image ou les steps des chaînes posent
+      # manque, l'outil nommé, avant de rien construire.
+      - name: Raquette construite et testée contre la fausse monture, à travers la liaison
+        if: steps.scope.outputs.doc_only != 'true' && steps.green.outputs.already_green != 'true'
+        shell: bash scripts/ci/mesure.sh run shc {0}
+        run: bash 4_Firmware/ci/shc.sh
+      - name: Mesure — job
+        if: always()
+        shell: bash
+        env:
+          MESURE_API: ${{ github.api_url }}
+          MESURE_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/mesure.sh job

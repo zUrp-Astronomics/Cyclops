@@ -1,0 +1,79 @@
+solve/src/main.rs:144:36: replace + with - in report
+solve/src/args.rs:309:23: replace || with && in synth_mode
+solve/src/args.rs:309:19: replace < with == in synth_mode
+solve/src/args.rs:309:19: replace < with <= in synth_mode
+solve/src/args.rs:309:38: replace < with == in synth_mode
+solve/src/args.rs:309:38: replace < with <= in synth_mode
+solve/src/image.rs:102:9: replace <impl fmt::Display for ImageError>::fmt -> fmt::Result with Ok(Default::default())
+solve/src/image.rs:204:25: replace * with / in check_frame
+solve/src/image.rs:294:33: replace | with ^ in unpack_line
+solve/src/image.rs:296:33: replace | with ^ in unpack_line
+solve/src/image.rs:304:53: replace | with ^ in unpack_line
+solve/src/outcome.rs:97:9: replace Failure::kind -> &'static str with ""
+solve/src/outcome.rs:97:9: replace Failure::kind -> &'static str with "xyzzy"
+solve/src/outcome.rs:112:9: replace <impl fmt::Display for Failure>::fmt -> fmt::Result with Ok(Default::default())
+solve/src/outcome.rs:145:26: replace > with == in <impl fmt::Display for Failure>::fmt
+solve/src/outcome.rs:145:26: replace > with < in <impl fmt::Display for Failure>::fmt
+solve/src/outcome.rs:145:26: replace > with >= in <impl fmt::Display for Failure>::fmt
+solve/src/solver.rs:62:5: replace max_threads -> usize with 1
+solve/src/solver.rs:78:44: replace / with %
+solve/src/solver.rs:78:44: replace / with *
+solve/src/solver.rs:78:35: replace * with +
+solve/src/solver.rs:78:35: replace * with /
+solve/src/solver.rs:126:9: replace <impl fmt::Display for LoadError>::fmt -> fmt::Result with Ok(Default::default())
+solve/src/solver.rs:347:28: replace - with + in run
+solve/src/solver.rs:359:16: replace > with == in run
+solve/src/solver.rs:359:16: replace > with >= in run
+solve/src/solver.rs:406:78: replace / with * in convert
+solve/src/solver.rs:417:52: replace * with + in convert
+solve/src/solver.rs:417:52: replace * with / in convert
+solve/src/solver.rs:418:51: replace * with + in convert
+solve/src/solver.rs:418:51: replace * with / in convert
+solve/src/solver.rs:419:54: replace * with + in convert
+solve/src/solver.rs:419:54: replace * with / in convert
+solve/src/solver.rs:420:62: replace * with + in convert
+solve/src/solver.rs:420:62: replace * with / in convert
+solve/src/synthetic.rs:148:50: replace - with + in project_stars
+solve/src/synthetic.rs:148:27: delete - in project_stars
+solve/src/synthetic.rs:149:21: delete - in project_stars
+solve/src/synthetic.rs:149:45: replace - with + in project_stars
+solve/src/synthetic.rs:215:22: replace * with + in add_star
+solve/src/synthetic.rs:215:22: replace * with / in add_star
+solve/src/synthetic.rs:216:32: replace / with * in add_star
+solve/src/synthetic.rs:216:70: replace * with + in add_star
+solve/src/synthetic.rs:216:70: replace * with / in add_star
+solve/src/synthetic.rs:216:62: replace * with + in add_star
+solve/src/synthetic.rs:216:62: replace * with / in add_star
+solve/src/synthetic.rs:216:39: replace * with + in add_star
+solve/src/synthetic.rs:216:39: replace * with / in add_star
+solve/src/synthetic.rs:218:18: replace - with / in add_star
+solve/src/synthetic.rs:218:40: replace + with * in add_star
+solve/src/synthetic.rs:219:22: replace - with / in add_star
+solve/src/synthetic.rs:219:44: replace + with * in add_star
+solve/src/synthetic.rs:221:30: replace * with + in add_star
+solve/src/synthetic.rs:221:43: replace + with * in add_star
+solve/src/synthetic.rs:221:38: replace * with / in add_star
+solve/src/synthetic.rs:221:48: replace * with / in add_star
+solve/src/synthetic.rs:221:69: replace * with + in add_star
+solve/src/synthetic.rs:221:69: replace * with / in add_star
+solve/src/synthetic.rs:221:61: replace * with + in add_star
+solve/src/synthetic.rs:221:61: replace * with / in add_star
+solve/src/synthetic.rs:229:5: replace add_noise with ()
+solve/src/synthetic.rs:231:16: replace += with -= in add_noise
+solve/src/synthetic.rs:246:9: replace Random::next_u64 -> u64 with 0
+solve/src/synthetic.rs:246:9: replace Random::next_u64 -> u64 with 1
+solve/src/synthetic.rs:248:16: replace ^ with | in Random::next_u64
+solve/src/synthetic.rs:248:16: replace ^ with & in Random::next_u64
+solve/src/synthetic.rs:248:21: replace >> with << in Random::next_u64
+solve/src/synthetic.rs:249:16: replace ^ with | in Random::next_u64
+solve/src/synthetic.rs:249:16: replace ^ with & in Random::next_u64
+solve/src/synthetic.rs:249:21: replace >> with << in Random::next_u64
+solve/src/synthetic.rs:250:11: replace ^ with | in Random::next_u64
+solve/src/synthetic.rs:250:16: replace >> with << in Random::next_u64
+solve/src/synthetic.rs:255:9: replace Random::uniform -> f64 with 0.0
+solve/src/synthetic.rs:260:9: replace Random::gaussian -> f64 with 0.0
+solve/src/synthetic.rs:260:9: replace Random::gaussian -> f64 with 1.0
+solve/src/synthetic.rs:260:9: replace Random::gaussian -> f64 with -1.0
+solve/src/synthetic.rs:262:63: replace * with / in Random::gaussian
+solve/src/synthetic.rs:306:63: replace | with ^ in raw_frame
+solve/src/validity.rs:83:9: replace <impl fmt::Display for Rejection>::fmt -> fmt::Result with Ok(Default::default())

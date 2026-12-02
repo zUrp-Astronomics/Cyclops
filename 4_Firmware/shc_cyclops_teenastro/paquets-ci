@@ -1,0 +1,11 @@
+# The system packages of the job `shc` (4_Firmware/ci/shc.sh): posed in CI by the apt recipe
+# (scripts/ci/recettes/apt.sh, the step `Outils — apt` of .gitea/workflows/ci.yml), resolved once
+# per content of this file and identity of the image (catthehacker/ubuntu:act-latest), then read
+# again from the cache; installed by apt-get from the same lines when the script runs outside CI, in
+# a fresh catthehacker/ubuntu:act-latest.
+#
+# busybox: its ash plays the hand controller's image's start-up, as the image's shell.
+# (The C and C++ compilers of the hand controller and the fake mount, make and Rust's linker are not
+# here: the job's image has them, and shc.sh checks them; outside CI, it installs build-essential
+# when they are not there.)
+paquet busybox

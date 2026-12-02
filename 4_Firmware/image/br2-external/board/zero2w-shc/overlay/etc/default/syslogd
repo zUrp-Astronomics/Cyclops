@@ -1,0 +1,14 @@
+# SOURCE: cyclops — 4_Firmware/image/br2-external/board/zero2w-shc/overlay/etc/default/syslogd
+# AUTHOR: engineer
+# DATE: 2026-10-16 (#109)
+# STATUS: active
+#
+# Read by /etc/init.d/S01syslogd (Buildroot's, package/busybox/S01syslogd): the options of
+# BusyBox's syslogd. The journal of the hand controller's image, /var/log/messages — in RAM
+# (/var/log is a link to /tmp, a tmpfs): lost at power-off — bounded: rotated at 1 MiB, seven
+# rotated files kept (messages.0 to messages.6), so at most 8 MiB of the Pi's 512 MB. The hand
+# controller logs a few lines at each start; while the mount is off, it restarts about every 7 s
+# with six lines, about 1.1 KB with syslog's prefixes (880 bytes of its own, measured by
+# serial_tests on a PC): some 0.6 MB an hour, and the journal keeps about half a day of it. With
+# the mount answering it logs nothing but its changes. ci/image-shc.sh checks these options.
+SYSLOGD_ARGS="-s 1024 -b 7"

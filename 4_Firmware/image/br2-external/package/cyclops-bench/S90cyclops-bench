@@ -1,0 +1,52 @@
+#!/bin/sh
+# SOURCE: cyclops — 4_Firmware/image/br2-external/package/cyclops-bench/S90cyclops-bench
+# AUTHOR: engineer
+# DATE: 2026-10-15
+# STATUS: active
+#
+# Starts the measurement image's http server at boot, on port 80 of every interface: the page of
+# the measurement (cyclops-bench serve). It answers as soon as an address is there: it listens on
+# 0.0.0.0, which covers the wifi address DHCP gives later. It writes the kernel's uptime when it
+# listens into /run/cyclops-bench/http-ready, which the results report.
+# Its messages go to syslog (/var/log/messages).
+
+DAEMON=/usr/bin/cyclops-bench
+PIDFILE=/var/run/cyclops-bench.pid
+
+# Kills the processes whose command line is exactly "$*" (busybox has no pkill): the wrapping
+# shell is in the pid file, cyclops-bench itself is its child.
+kill_command() {
+	for proc in /proc/[0-9]*; do
+		[ "$(tr '\0' ' ' <"$proc/cmdline" 2>/dev/null)" = "$* " ] && kill "${proc#/proc/}" 2>/dev/null
+	done
+	return 0
+}
+
+start() {
+	printf 'Starting cyclops-bench http: '
+	# start-stop-daemon -b detaches it; its stderr is piped to syslog by a small shell.
+	start-stop-daemon -S -q -b -m -p "$PIDFILE" -x /bin/sh -- \
+		-c "exec $DAEMON serve 2>&1 | logger -t cyclops-bench" &&
+		echo OK || echo FAIL
+}
+
+stop() {
+	printf 'Stopping cyclops-bench http: '
+	start-stop-daemon -K -q -p "$PIDFILE" && rm -f "$PIDFILE"
+	kill_command "$DAEMON" serve
+	echo OK
+}
+
+case "$1" in
+start) start ;;
+stop) stop ;;
+restart | reload)
+	stop
+	sleep 1
+	start
+	;;
+*)
+	echo "Usage: $0 {start|stop|restart}"
+	exit 1
+	;;
+esac

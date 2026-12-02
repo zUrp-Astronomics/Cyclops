@@ -1,0 +1,29 @@
+# The Raspberry Pi firmware's config.txt of the OST-lite measurement image, Pi Zero 2 W, 64-bit: the
+# measurement image's (board/zero2w/config.txt), plus the camera, and nothing else.
+#
+# The camera: the InnoMaker IMX296, not detected by the firmware: its overlay is named, as in the
+# product image (board/zero2w-ost/config.txt says why). For the HQ camera (IMX477) instead:
+# `dtoverlay=imx477` in place of `dtoverlay=imx296`, on the card's boot partition (FAT, readable
+# from any PC); the measurement then captures with it, the database stays the IMX296's.
+#
+# No UART: GPIO 14/15 carry the link with the mount, which this image never touches — no
+# enable_uart, no disable-bt, no serial console. ci/build-image.sh checks it (IMAGE_UART none). No
+# SPI: no HAT, no hand controller here.
+
+start_file=start.elf
+fixup_file=fixup.dat
+
+kernel=Image
+arm_64bit=1
+
+# The HDMI output keeps a login console (tty1), the debugging path when the wifi does not come up.
+disable_overscan=1
+# The firmware's ISP (libcamera's pipeline) needs it; the CMA heap of the kernel's defconfig is
+# 64 MB. The product image's (board/zero2w-ost/config.txt).
+gpu_mem=64
+
+boot_delay=0
+
+# The camera (above).
+camera_auto_detect=0
+dtoverlay=imx296

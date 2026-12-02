@@ -1,0 +1,22 @@
+# SOURCE: cyclops — 4_Firmware/pec/Cargo.toml
+# AUTHOR: engineer
+# DATE: 2026-10-19
+# STATUS: active
+#
+# The search of the lines of an axis's periodic error in the domain of the motor shaft's angle
+# (#231): a brick of the core, ring 0 (the workshop's `plans/anneaux-noyau.md`). Pure, total,
+# bounded: it computes and does nothing else. std only, no dependency: a periodogram, an FFT and a
+# least-squares fit are a few hundred lines of our own, cheaper to prove than a dependency to
+# justify.
+
+[package]
+name = "cyclops-pec"
+version = "0.1.0"
+description = "The search of the lines of an axis's periodic error, at non-integer ratios of the motor shaft's angle"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true

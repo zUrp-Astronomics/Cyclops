@@ -1,0 +1,43 @@
+# SOURCE: cyclops — 4_Firmware/image/br2-external/board/zero2w-phd2/PHDGuidingV2
+# AUTHOR: engineer
+# DATE: 2026-10-18 (#195)
+# STATUS: active
+#
+# PHD2's configuration, as the image delivers it: the file PHD2 v2.6.14 reads at start, a
+# wxFileConfig named PHDGuidingV2 in HOME (src/phdconfig.cpp:232-244), here ~/.PHDGuidingV2.
+# board/zero2w-phd2/post-build.sh installs it as /root/.PHDGuidingV2 (PHD2 started by hand, as
+# root) and /etc/cyclops-phd2/PHDGuidingV2, the copy cyclops-phd2-bench puts afresh in each
+# scenario's HOME. No human gesture: no first-light wizard, no VNC.
+#
+# - ConfigVersion 2001, CURRENT_CONFIG_VERSION (src/phdconfig.h:109): an existing configuration,
+#   not a new instance (phdconfig.cpp:248-256);
+# - one profile, id 1, current, whose camera is the Simulator and whose mount is On-camera (the
+#   names of camera.cpp:380 and scope.cpp:347): PHD2 creates them from the profile at start
+#   (gear_dialog.cpp:450-468), and the profile is not "empty", so the wizard is not shown
+#   (phd.cpp:621-624, gear_dialog.cpp:1893-1898). With this pair the simulated camera moves its
+#   stars by the mount's ST4 pulses: a real calibration and guiding loop;
+# - the update check off (/Update/enabled, phdupdate.cpp:245): no network call, no dialog;
+# - no confirmation asked to quit while capturing (/Confirm/quit_when_looping_ok,
+#   myframe.cpp:2151-2157, confirm_dialog.cpp:66-78): a modal dialog would hold the API's
+#   `shutdown` (reports/phd2-pilotage.md, § 6).
+# - the star's least HFD, 1.0 px instead of PHD2's default 1.5 (guider.h:428-431, read at
+#   guider.cpp:225): the simulator draws every star with one fixed 5 x 5 kernel
+#   (gear_simulator.cpp:898-935), whose HFD sits at that default — PHD2, run on the default under
+#   qemu for #195, lost the star ("Star lost - low HFD") on most frames, calibration and guiding
+#   included. At 1.0 the guiding loop runs on the star it found.
+# Nothing sets the simulator's frame: PHD2 2.6.14 fixes it at 752 x 580 (gear_simulator.cpp:91-92),
+# with no setting in the profile; the image's README says so. Everything else is PHD2's default.
+ConfigVersion=2001
+currentProfile=1
+[Confirm]
+quit_when_looping_ok=1
+[Update]
+enabled=0
+[profile/1]
+name=Cyclops simulator
+[profile/1/guider]
+StarMinHFD=1.0
+[profile/1/camera]
+LastMenuChoice=Simulator
+[profile/1/scope]
+LastMenuChoice=On-camera

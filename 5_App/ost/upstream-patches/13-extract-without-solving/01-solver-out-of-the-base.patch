@@ -1,0 +1,163 @@
+From 5398809eda349c4e29834f9cb798f7d0c78112fc Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Mon, 2 Nov 2026 23:23:32 +0100
+Subject: [PATCH] cmake: take the solver out of the base library
+
+Problem: libostbasemodule, the base every process of OST loads, compiles
+Solver (libs/solver.cpp) and links StellarSolver for it, though no code of
+the base calls it: what holds a Solver is ostsolverhost, the stacker's
+alignment and dummy.
+
+Root cause: libs/solver.cpp is compiled into ostbasemodule, which links
+StellarSolver.
+
+Fix: solver.cpp leaves ostbasemodule for a static library of its own,
+ostsolver, linked with StellarSolver by what holds a Solver:
+ostsolverhost, the stacker and dummy. ostbasemodule no longer links
+StellarSolver, nor installs solver.h. ostindimodule still links it:
+IndiModule's findStars() and solveField() write their parameters with
+StellarSolver's convertToMap() (solverhostprotocol.h), and the modules
+call StellarSolver::getBuiltInProfiles(). Allsky's Solver member, never
+used, is removed; allsky.h and parkmanager.h, which included solver.h for
+nothing else, include <QtCore>, which they had through it. Static, so that
+ostserver, which loads every libost*.so it finds as a module, never loads
+it.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository): every
+library of OST builds and links what it calls, the parts that solve and
+extract stars through ostsolverhost as before. No process maps a library
+fewer for it while ostindimodule links StellarSolver (the expectations
+nominal.libraries and links.libraries). Proved on the base, stacked with
+the series, and alone on its dependencies.
+
+Rebased on 2579a243: reduced. The base moved the extraction and the plate
+solving of the modules into IndiModule (6ed1fb94, a8e73100), then into a
+process of each module's, ostsolverhost (7ad7b478): focus, the guider, the
+inspector, the sequencer and polar hold no Solver of their own, nor the
+navigator a StellarSolver, and none links ostsolver nor StellarSolver;
+ostsolverhost links ostsolver (solverhost.cpp holds a Solver);
+ostindimodule keeps StellarSolver here, which IndiModule calls; L13.8
+takes it out of ostindimodule, the solver's parameters written with
+StellarSolver's own parameters.cpp compiled into it (#615).
+
+Lot: L13
+Depends on: L11.3 11-build-and-links/03-imagequality-out-of-the-base.patch (the link lists it moved)
+---
+ CMakeLists.txt                        | 23 +++++++++++++++++++----
+ src/modules/allsky/allsky.h           |  3 +--
+ src/modules/parkmanager/parkmanager.h |  2 +-
+ 3 files changed, 21 insertions(+), 7 deletions(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 2c602e93..c2b05d4c 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -264,8 +264,6 @@ add_library(ostbasemodule SHARED
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/utils/propertyupdate.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/utils/elementupdate.cpp
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/utils/elementupdate.h
+-    ${CMAKE_CURRENT_SOURCE_DIR}/libs/solver.cpp
+-    ${CMAKE_CURRENT_SOURCE_DIR}/libs/solver.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/phd2guidelog.cpp
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/phd2guidelog.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/phd2loganalyzer.cpp
+@@ -287,7 +285,6 @@ set(BASE_PUBLIC_HEADERS
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/datastore.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/dbmanager.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/basemodule.h
+-    ${CMAKE_CURRENT_SOURCE_DIR}/libs/solver.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/phd2guidelog.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/phd2loganalyzer.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/ostguidelog.h
+@@ -339,7 +336,6 @@ target_link_libraries(ostbasemodule
+     Qt${QT_VERSION_MAJOR}::Concurrent
+     Qt${QT_VERSION_MAJOR}::Widgets
+     Qt${QT_VERSION_MAJOR}::Sql
+-    ${STELLARSOLVER_LIBRARIES}
+     ${CFITSIO_LIBRARIES} ${NOVA_LIBRARIES}
+     ${GSL_LIBRARIES} ${ZLIB_LIBRARY}
+     Threads::Threads
+@@ -358,6 +354,7 @@ add_executable(ostsolverhost
+ )
+ target_link_libraries(ostsolverhost
+     ostbasemodule
++    ostsolver
+     Qt${QT_VERSION_MAJOR}::Core
+     Qt${QT_VERSION_MAJOR}::Concurrent
+     ${STELLARSOLVER_LIBRARIES}
+@@ -412,6 +409,22 @@ set_target_properties(ostimagequality PROPERTIES POSITION_INDEPENDENT_CODE ON)
+ target_include_directories(ostimagequality PRIVATE ${OpenCV_INCLUDE_DIRS})
+ target_link_libraries(ostimagequality PRIVATE opencv_core opencv_imgproc)
+ 
++# Solver (libs/solver.cpp), StellarSolver's extraction and plate solving behind one object: no
++# longer in ostbasemodule, a static library of its own, linked with StellarSolver by what holds a
++# Solver (ostsolverhost, the stacker's alignment, dummy). IndiModule's findStars() and solveField()
++# still link StellarSolver through ostindimodule, for their parameters (solverhostprotocol.h).
++# Static, so that ostserver never takes it for a module (it loads every libost*.so it finds).
++add_library(ostsolver STATIC
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/solver.cpp
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/solver.h
++)
++set_target_properties(ostsolver PROPERTIES POSITION_INDEPENDENT_CODE ON)
++target_link_libraries(ostsolver PUBLIC
++    Qt${QT_VERSION_MAJOR}::Core
++    Qt${QT_VERSION_MAJOR}::Concurrent
++    ${STELLARSOLVER_LIBRARIES}
++)
++
+ # Dummy module
+ #list (APPEND RESOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/modules/dummy/dummy.qrc)
+ #qt5_add_resources (RCC_SOURCES ${RESOURCES})
+@@ -424,6 +437,7 @@ add_library(ostdummy SHARED
+ 
+ target_link_libraries(ostdummy PRIVATE
+     ostindimodule
++    ostsolver
+     Qt${QT_VERSION_MAJOR}::Core
+     Qt${QT_VERSION_MAJOR}::Concurrent
+     Qt${QT_VERSION_MAJOR}::Widgets
+@@ -689,6 +703,7 @@ add_library(oststacker SHARED
+ target_include_directories(oststacker PRIVATE ${OpenCV_INCLUDE_DIRS})
+ target_link_libraries(oststacker PRIVATE
+     ostindimodule
++    ostsolver
+     Qt${QT_VERSION_MAJOR}::Core
+     Qt${QT_VERSION_MAJOR}::Concurrent
+     Qt${QT_VERSION_MAJOR}::Widgets
+diff --git a/src/modules/allsky/allsky.h b/src/modules/allsky/allsky.h
+index 65af8033..7bcea625 100644
+--- a/src/modules/allsky/allsky.h
++++ b/src/modules/allsky/allsky.h
+@@ -2,7 +2,7 @@
+ #define ALLSKY_MODULE_h_
+ #include <indimodule.h>
+ #include <fileio.h>
+-#include <solver.h>
++#include <QtCore>
+ 
+ 
+ #if defined(ALLSKY_MODULE)
+@@ -43,7 +43,6 @@ class MODULE_INIT Allsky : public IndiModule
+ 
+         QImage imageStacked;
+         bool firstStack = true;
+-        Solver _solver;
+         FITSImage::Statistic stats;
+         long _index;
+         QProcess *_process;
+diff --git a/src/modules/parkmanager/parkmanager.h b/src/modules/parkmanager/parkmanager.h
+index e4bb9b13..d9fc79c5 100644
+--- a/src/modules/parkmanager/parkmanager.h
++++ b/src/modules/parkmanager/parkmanager.h
+@@ -2,7 +2,7 @@
+ #define PARKMANAGER_MODULE_h_
+ #include <indimodule.h>
+ #include <fileio.h>
+-#include <solver.h>
++#include <QtCore>
+ 
+ #include <libastro.h>
+ #include <libnova/julian_day.h>
+-- 
+2.53.0
+

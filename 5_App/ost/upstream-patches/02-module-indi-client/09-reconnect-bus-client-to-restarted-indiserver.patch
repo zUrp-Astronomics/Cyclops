@@ -1,0 +1,77 @@
+From a008c4f73cd800903e8715a4da04f385dda81678 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Thu, 12 Nov 2026 17:23:55 +0100
+Subject: [PATCH] indibusclient: reconnect to a restarted indiserver
+
+Problem: after indiserver dies, the controller's own client of the INDI
+bus (IndiBusClient, 13d54d53) never connects to the next one. The front's
+YA starts a new indiserver and the log never says "Connected to the INDI
+bus" again: the controller no longer sees the drivers registered on it,
+does not connect the devices YK starts, and the GlobalDatastore's mount
+position does not come back. Only a restart of the whole unit brings the
+bus client back.
+
+Root cause: when the connection drops by itself, libindi 2.x
+(BaseClientPrivate's socket error handler) calls serverDisconnected(-1)
+and clears its devices, but leaves its connected flag set:
+isServerConnected() stays true. Controller::onIndiBusRetryTimer() calls
+connectServer() only while isServerConnected() is false, and
+connectServer() refuses while the flag is set ("Already connected"), so
+nothing reconnects. The same cause as the modules' own clients.
+
+Fix: IndiBusClient::serverDisconnected(), on -1, the code of a connection
+lost (a disconnection asked for by disconnectServer() comes with another),
+puts the client back in its disconnected state: disconnectServer(), queued
+on the client's own thread, the controller's, since libindi calls it on
+its socket thread. busDisconnected is still emitted first, on every code,
+as before. The existing 2 s retry timer then calls connectServer() until
+the new server answers, as it does for an indiserver not yet started.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository), the drop
+of indiserver (kill -9), then the front's YA and YK of the configuration:
+before, OST holds 3 connections to the new indiserver (one per INDI
+module) and no "Connected to the INDI bus" after YA; after, 4, the
+controller's bus client among them, the expectation
+drops.indiserver.remedies (YA, YK) that fails without it (trial run 4956
+of the Cyclops repository, job l29). Proved on the base and stacked with
+the series.
+
+Rebased on 2579a243 without change.
+
+Lot: L2
+Depends on: none
+---
+ src/indibusclient.cpp | 13 ++++++++++++-
+ 1 file changed, 12 insertions(+), 1 deletion(-)
+
+diff --git a/src/indibusclient.cpp b/src/indibusclient.cpp
+index 0fffb132..3b15bd37 100644
+--- a/src/indibusclient.cpp
++++ b/src/indibusclient.cpp
+@@ -10,11 +10,22 @@ void IndiBusClient::serverConnected()
+     emit busConnected();
+ }
+ 
++// On -1, a connection lost (indiserver killed or crashed), libindi - called
++// on its own socket thread - leaves isServerConnected() true:
++// Controller::onIndiBusRetryTimer() would then never call connectServer()
++// again, and a restarted indiserver would never be joined. The client is
++// put back in its disconnected state on Controller's thread, and the
++// timer reconnects it. A disconnection asked for (disconnectServer())
++// comes with another code and needs nothing more.
+ void IndiBusClient::serverDisconnected(int exitCode)
+ {
+-    Q_UNUSED(exitCode);
+     _connectedDevices.clear();
+     emit busDisconnected();
++    if (exitCode != -1) return;
++    QMetaObject::invokeMethod(this, [this]()
++    {
++        if (isServerConnected()) disconnectServer();
++    }, Qt::QueuedConnection);
+ }
+ 
+ void IndiBusClient::newDevice(INDI::BaseDevice dp)
+-- 
+2.53.0
+

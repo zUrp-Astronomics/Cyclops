@@ -1,0 +1,92 @@
+From 8bb386bdd5ffa94d3cfddf93f93ebbcc74098b2f Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Mon, 2 Nov 2026 12:31:46 +0100
+Subject: [PATCH] fileio: close the FITS file when a save fails
+
+Problem: a FITS save that fails in its writing - a full disk - leaves
+its file open: one descriptor and cfitsio's buffers per failed save. On
+a disk that stays full, the stacker, which saves its stack at every
+frame, ends unable to open any file, frames included, and stays so once
+the disk has room again, until the process is started again.
+
+Root cause: saveAsFITS() returns false without fits_close_file() when
+fits_write_img(), fits_update_key() or fits_write_date() fails; only a
+failed fits_create_img() closes the file.
+
+Fix: each of those four returns closes the file first, with a status of
+its own, as after fits_create_img(): fits_close_file() frees the
+descriptor and the buffers whatever the error.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository), the
+pass stacker:full: the stacker's webroot on a tmpfs of 64 MiB (the
+container's /dev/shm); a frame stacked and its stack written; the
+module's worker's descriptors counted (25) and its limit of descriptors
+lowered to them and 6 more; the file system filled; 8 frames; then the
+space freed and one more frame. With this patch: 8 "Could not save stack
+to", the previous stack file unchanged and readable, 25 descriptors
+after the failures, then the frame stacked (stack size 10) and the stack
+written (trial runs 3902, 3906 and 3909). Without it, the expectations
+stacker.full.descriptors_back, stacker.full.after_freeing and
+stacker.full.worker_same_pid fail, and only they (trial run 3906): one
+descriptor per failed save, the limit reached after six, the next frames
+seen late, and once the space is freed the worker dies on the next frame
+(exit code 5). The guards stacker.full.save_failures_logged and
+stacker.full.previous_stack_kept hold both ways. Proved on the base,
+stacked with the series, and at every position of it.
+
+Rebased on 2579a243 without change.
+
+Lot: L21
+Depends on: none
+---
+ libs/fileio.cpp | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/libs/fileio.cpp b/libs/fileio.cpp
+index 9dacba56..1cab1876 100644
+--- a/libs/fileio.cpp
++++ b/libs/fileio.cpp
+@@ -971,6 +971,13 @@ bool fileio::saveAsFITS(QString fileName, FITSImage::Statistic &imageStats, uint
+                        &status))
+     {
+         fits_report_error(stderr, status);
++        // The file is closed whatever the error, with a status of its
++        // own (as after fits_create_img() above): returning without it
++        // leaks its descriptor and cfitsio's buffers, one of each per
++        // failed save - on a disk that stays full, until the process
++        // can open no file any more, even once the disk has room again.
++        status = 0;
++        fits_close_file(fptr, &status);
+         return false;
+     }
+ 
+@@ -1049,6 +1056,8 @@ bool fileio::saveAsFITS(QString fileName, FITSImage::Statistic &imageStats, uint
+     if (fits_update_key(fptr, TUSHORT, "NAXIS1", &(imageStats.width), "length of data axis 1", &status))
+     {
+         fits_report_error(stderr, status);
++        status = 0;
++        fits_close_file(fptr, &status);
+         return false;
+     }
+ 
+@@ -1056,6 +1065,8 @@ bool fileio::saveAsFITS(QString fileName, FITSImage::Statistic &imageStats, uint
+     if (fits_update_key(fptr, TUSHORT, "NAXIS2", &(imageStats.height), "length of data axis 2", &status))
+     {
+         fits_report_error(stderr, status);
++        status = 0;
++        fits_close_file(fptr, &status);
+         return false;
+     }
+ 
+@@ -1112,6 +1123,8 @@ bool fileio::saveAsFITS(QString fileName, FITSImage::Statistic &imageStats, uint
+     if (fits_write_date(fptr, &status))
+     {
+         fits_report_error(stderr, status);
++        status = 0;
++        fits_close_file(fptr, &status);
+         return false;
+     }
+ 
+-- 
+2.53.0
+

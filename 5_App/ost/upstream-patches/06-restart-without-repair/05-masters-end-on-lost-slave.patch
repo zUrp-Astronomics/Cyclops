@@ -1,0 +1,118 @@
+From b0f7af61bcdf9ff472f7257808800709b571c96d Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Thu, 5 Nov 2026 09:55:28 +0100
+Subject: [PATCH] sequencer, planner: end in error when a slave they use
+ disappears
+
+Problem: a sequence whose guider's worker falls waits for its delay on
+that guider (L6.3), a planner whose sequencer's worker falls waits for its
+delay on that slave (L6.4), though the controller knows at once.
+
+Root cause: neither module reads the other modules' dm: nothing did on
+the base, where a slave's death was the whole process's.
+
+Fix: the sequencer ends a running sequence in error on the dm of a slave
+it uses, by a new event of its state machine, SlaveLost, from Active to
+Error: the guider when useguiding is on; the focus module when the sequence
+can ask for a focus (autofocusonfilterchange, or an hfrthreshold). The
+planner, once started, stops in error on the dm of its navigator or its
+sequencer, its event slavelost. Both end as an error of their delays
+does: they start nothing again, even when the slave comes back.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository), the part
+slavegone: the guider's worker killed in WaitGuide and the guider unloaded
+in WaitGuide end the sequence in error, its cause SlaveLost, under its
+delay; the navigator's worker killed during the goto and the sequencer's
+during the shooting stop the planner in error, slavelost, under its delay.
+Each fails without this patch, as without L6.1. The parts seqdelays and
+plandelays now freeze the slave (SIGSTOP) to see their delays expire, a
+worker killed no longer reaching them: L6.3 and L6.4 are what remains for
+a slave that does not die. Proved on the base and L6.1, L6.3, L6.4 and their
+dependencies, and stacked with the series.
+
+Rebased on 2579a243 without change.
+
+Lot: L6
+Depends on: L6.1 06-restart-without-repair/01-announce-removal-to-modules.patch (the dm a module reads)
+Depends on: L6.3 06-restart-without-repair/03-sequencer-delays-on-guide-and-star-detection.patch (the list of causes it adds to)
+Depends on: L6.4 06-restart-without-repair/04-planner-delays-and-slave-errors.patch (the planner's stop in error)
+---
+ src/modules/planner/planner.cpp       | 10 ++++++++++
+ src/modules/sequencer/sequencer.cpp   | 20 +++++++++++++++++++-
+ src/modules/sequencer/sequencer.scxml |  1 +
+ 3 files changed, 30 insertions(+), 1 deletion(-)
+
+diff --git a/src/modules/planner/planner.cpp b/src/modules/planner/planner.cpp
+index 9a21b81d..978d2b8c 100644
+--- a/src/modules/planner/planner.cpp
++++ b/src/modules/planner/planner.cpp
+@@ -689,6 +689,16 @@ void Planner::onOtherModuleEvent(OST::EvType ev, QString mod, QString prp, QStri
+ {
+     if (mod != getString("slaves", "navigatormodule") && mod != getString("slaves", "sequencemodule") ) return;
+ 
++    // A slave of the planning disappeared (its worker fell, or it was unloaded):
++    // the planner stops in error at once, without waiting for its delay, and
++    // starts nothing again, even if the slave comes back.
++    if (ev == OST::EvType::dm)
++    {
++        if (mIsRunning)
++            failPlanner("slavelost", QString("slave %1 is gone").arg(mod));
++        return;
++    }
++
+     // The slave waited for is alive: its delay starts again.
+     if (mIsRunning && mod == waitedSlave())
+         armSlaveTimer();
+diff --git a/src/modules/sequencer/sequencer.cpp b/src/modules/sequencer/sequencer.cpp
+index d4a8b28a..aee767af 100644
+--- a/src/modules/sequencer/sequencer.cpp
++++ b/src/modules/sequencer/sequencer.cpp
+@@ -107,7 +107,7 @@ Sequencer::Sequencer(QString name, QString label, QString profile, QVariantMap a
+     for (const QString errorEvent :
+             {"CameraAlert", "CoolingTimeout", "FilterTimeout",
+              "FocusTimeout", "GuiderTimeout", "GuiderLost", "ExposureTimeout",
+-             "DitherTimeout", "RecalTimeout", "GuideTimeout", "FindStarsTimeout"
++             "DitherTimeout", "RecalTimeout", "GuideTimeout", "FindStarsTimeout", "SlaveLost"
+             })
+     {
+         pMachine->connectToEvent(errorEvent, this, &Sequencer::SMErrorCause);
+@@ -690,6 +690,24 @@ void Sequencer::onOtherModuleEvent(OST::EvType ev, QString mod, QString prp, QSt
+     if (!isFocuser && !isGuider)
+         return;
+ 
++    // ── A slave gone ──────────────────────────────────────────────────────────
++    // The controller says the module disappeared: its worker fell, or it was
++    // unloaded. A sequence that uses it would wait for an answer that will not
++    // come: it ends in error at once, without waiting for its delays, and starts
++    // nothing again, even if the slave comes back.
++    if (ev == OST::EvType::dm)
++    {
++        bool used = (isGuider && getBool("guideparameters", "useguiding"))
++                    || (isFocuser && (getBool("focusparameters", "autofocusonfilterchange")
++                                      || getFloat("focusparameters", "hfrthreshold") > 0.0));
++        if (used && pMachine->isRunning())
++        {
++            logError("Slave %1 is gone - the sequence ends in error", {mod});
++            pMachine->submitEvent("SlaveLost");
++        }
++        return;
++    }
++
+     // ── Focus module ──────────────────────────────────────────────────────────
+     if (isFocuser && ev == OST::EvType::ea && prp == "signals")
+     {
+diff --git a/src/modules/sequencer/sequencer.scxml b/src/modules/sequencer/sequencer.scxml
+index dc95e590..63845bf6 100644
+--- a/src/modules/sequencer/sequencer.scxml
++++ b/src/modules/sequencer/sequencer.scxml
+@@ -50,6 +50,7 @@
+ 
+         <transition event="abort"            target="Aborted"/>
+         <transition event="CameraAlert"      target="Error"/>
++        <transition event="SlaveLost"        target="Error"/>
+         <!-- SequenceDoneAll submitted by C++ SMInitLine when all lines are done.
+              We do NOT use done.state.Running — Qt SCXML parallel done-event
+              propagation re-enters the parallel state instead of exiting it. -->
+-- 
+2.53.0
+

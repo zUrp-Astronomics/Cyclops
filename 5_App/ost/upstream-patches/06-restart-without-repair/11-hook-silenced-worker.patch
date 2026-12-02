@@ -1,0 +1,98 @@
+From 9df06caf1c103e02bbceaf8e10ec127317398017 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Mon, 16 Nov 2026 23:44:33 +0100
+Subject: [PATCH] worker: a test hook that silences a module, its worker alive
+
+Problem: the delays a master gives its slave (the sequencer's on its guider,
+the planner's on its sequencer) are there for a slave alive that goes
+silent: a guider that never confirms, a sequence that never reports. OST's
+bench proved them by stopping the slave's worker (SIGSTOP); with the
+heartbeat (the previous patch) a stopped worker is killed as frozen and the
+master ends on the slave's disappearance instead, before its delay. Nothing
+else makes a slave alive go silent without changing the module.
+
+Fix: OST_TEST_SILENCE_ON_SIGUSR1, a test hook of the worker for OST's bench,
+never set otherwise: once the worker receives SIGUSR1, its module's events
+and its requests to other modules reach nobody, while the worker itself goes
+on: its heartbeat, its answers to a DU, its module's logs. The module runs as
+it would; only its words are not relayed. Unset, SIGUSR1 ends the worker as
+it ends any process.
+
+Verification: OST's bench, parts seqdelays (seqdelays.waitguide) and
+plandelays (plandelays.sequencer_silenced): the guider silenced while the
+sequence waits for its guiding, the sequencer silenced while the planner
+waits for its sequence; each master ends in error on its own delay
+(GuideTimeout, slavetimeout), its slave's worker the same process before and
+after, never killed. Without this patch: SIGUSR1 ends the slave's worker, the
+master ends on its disappearance (SlaveLost, slavelost), not on its delay.
+
+Rebased on 2579a243 without change.
+
+Lot: L6
+Depends on: L17.4 17-workers-on-demand/04-rest-and-wake.patch (the worker's module events, as the rest leaves them)
+Depends on: L5.3 05-core-module-boundary/03-one-versioned-envelope.patch (the worker's sends)
+---
+ src/moduleworker.cpp | 26 ++++++++++++++++++++++++++
+ 1 file changed, 26 insertions(+)
+
+diff --git a/src/moduleworker.cpp b/src/moduleworker.cpp
+index bf68c0fb..44d0e3db 100644
+--- a/src/moduleworker.cpp
++++ b/src/moduleworker.cpp
+@@ -9,6 +9,21 @@
+ #include <QFile>
+ #include "modulejsondumper.h"
+ #include "moduleenvelope.h"
++#include <csignal>
++
++namespace
++{
++// A test hook, for OST's bench (OST_TEST_SILENCE_ON_SIGUSR1): once the worker
++// receives SIGUSR1, its module's events and its requests to other modules reach
++// nobody, while the worker goes on answering ostserver (its heartbeat, a DU's
++// dump): a slave alive that goes silent, which only its master's delay sees.
++// Never set otherwise: SIGUSR1 then ends the worker, as it would any process.
++volatile sig_atomic_t silenced = 0;
++void silence(int)
++{
++    silenced = 1;
++}
++}
+ 
+ RemoteGlobalDatastore::RemoteGlobalDatastore(ModuleWorker *worker)
+     : Basemodule("GlobalDatastore", "Global data", "default", QVariantMap()), _worker(worker)
+@@ -41,6 +56,15 @@ ModuleWorker::ModuleWorker(const QString &lib, const QString &name, const QStrin
+       _webroot(webroot), _dbPath(dbPath), _minFreePercent(minFreePercent),
+       _availableModuleLibs(availableModuleLibs), _socketPath(socketPath)
+ {
++#ifdef Q_OS_UNIX
++    if (qEnvironmentVariableIsSet("OST_TEST_SILENCE_ON_SIGUSR1"))
++    {
++        struct sigaction action = {};
++        action.sa_handler = silence;
++        sigemptyset(&action.sa_mask);
++        ::sigaction(SIGUSR1, &action, nullptr);
++    }
++#endif
+ }
+ 
+ bool ModuleWorker::start()
+@@ -316,6 +340,7 @@ void ModuleWorker::handleMessage(const QJsonObject &obj)
+ void ModuleWorker::onModuleEvent(OST::EvType evt, QVariant data, OST::ElementBase *elt,
+                                  OST::PropertyBase *prp, OST::LovBase *lov, Basemodule *mod)
+ {
++    if (silenced) return;
+     if (prp && prp->key() == "signals") _sinceActivity.start();
+ 
+     // Built here, in this process, because this is the one place the live
+@@ -329,6 +354,7 @@ void ModuleWorker::onModuleEvent(OST::EvType evt, QVariant data, OST::ElementBas
+ 
+ void ModuleWorker::onInterModuleRequest(OST::ExtEvent event)
+ {
++    if (silenced) return;
+     // The same OST::ExtEvent an order carries the other way, which
+     // ModuleProcessProxy reads back for the controller to route.
+     sendEnvelope(OST::Envelope::interModuleRequestToJson(event));
+-- 
+2.53.0
+

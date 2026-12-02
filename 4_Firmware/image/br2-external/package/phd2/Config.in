@@ -1,0 +1,33 @@
+# SOURCE: cyclops — 4_Firmware/image/br2-external/package/phd2/Config.in
+# AUTHOR: engineer
+# DATE: 2026-10-18 (#195)
+# STATUS: active
+
+config BR2_PACKAGE_PHD2
+	bool "phd2"
+	depends on BR2_PACKAGE_WXWIDGETS
+	depends on BR2_PACKAGE_INDI
+	depends on BR2_INSTALL_LIBSTDCPP
+	depends on BR2_TOOLCHAIN_HAS_THREADS
+	depends on BR2_USE_WCHAR
+	select BR2_PACKAGE_CFITSIO
+	select BR2_PACKAGE_EIGEN
+	select BR2_PACKAGE_GTEST
+	select BR2_PACKAGE_LIBCURL
+	select BR2_PACKAGE_LIBNOVA
+	select BR2_PACKAGE_LIBUSB
+	select BR2_PACKAGE_OPENCV4
+	select BR2_PACKAGE_OPENCV4_LIB_HIGHGUI
+	select BR2_PACKAGE_OPENCV4_LIB_VIDEOIO
+	select BR2_PACKAGE_XLIB_LIBX11
+	select BR2_PACKAGE_ZLIB
+	help
+	  PHD2, the autoguider, its release v2.6.14, for the PHD2
+	  measurement image (4_Firmware/image/README.md): what it costs
+	  in CPU and memory on the Pi Zero 2 W, alone and beside
+	  Cyclops's solver. Absent from Buildroot 2026.08.
+
+	  https://openphdguiding.org/
+
+comment "phd2 needs wxwidgets and indi"
+	depends on !BR2_PACKAGE_WXWIDGETS || !BR2_PACKAGE_INDI

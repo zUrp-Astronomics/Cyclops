@@ -1,0 +1,35 @@
+# The users and groups of the product image's processes (BR2_ROOTFS_USERS_TABLES; Buildroot's
+# makeusers syntax: user uid group gid password home shell groups comment). One user per process,
+# with fixed ids, so that what one writes keeps its owner from one build to the next. None can log
+# in (`*`, shell /bin/false).
+#
+# - cyclops-supervisor: the supervisor. Started by /etc/init.d/S41cyclops with three capabilities
+#   and no other: CAP_SETUID and CAP_SETGID, to start each process under its own user, and CAP_KILL,
+#   to stop it. Its socket, where the heartbeats arrive, is in /run/cyclops-supervisor, of group
+#   cyclops-supervised.
+# - cyclops-liaison: the liaison. Owns the board's UART (/dev/ttyAMA0, /etc/mdev.conf), its socket
+#   directory /run/cyclops and its marks' /run/cyclops-liaison. A member of cyclops-supervised: it
+#   beats.
+# - cyclops-shc: the ported hand controller. Owns the HAT's screen (/dev/spidev0.0) and lines
+#   (/dev/gpiochip0); its EEPROM in its home, /var/lib/cyclops-shc. It does not beat (yet). Its
+#   group is the UART's (/etc/mdev.conf): at the supervisor's fallback, the liaison stopped for
+#   good, it is the line's one writer (--serial); before it, on the relay, it is given no port.
+# - cyclops-capture: the camera's program. Owns the camera's devices (video, media, v4l-subdev,
+#   dma_heap); its frames in its home, /var/lib/cyclops-capture.
+# - cyclops-solve: the solver. Owns nothing: it reads frames and databases, readable by all.
+# - cyclops-collector: the collector, the record of the liaison's socket. Owns its home,
+#   /var/lib/cyclops-collector, the session's files, on the card's durable filesystem. A member of
+#   cyclops-supervised (it beats) and of cyclops-liaison-clients (it connects to the liaison).
+# - cyclops-supervised (group): the processes that beat — they may write to the supervisor's
+#   socket.
+# - cyclops-liaison-clients (group): who may connect to the liaison's socket,
+#   /run/cyclops/liaison.sock: the collector; the pointing, the screen and the phone's panel will
+#   be. Root, the human over ssh, reads it too.
+cyclops-supervisor 310 cyclops-supervisor 310 * - - - Cyclops supervisor
+cyclops-liaison 311 cyclops-liaison 311 * - - cyclops-supervised Cyclops liaison
+cyclops-shc 312 cyclops-shc 312 * /var/lib/cyclops-shc - - Cyclops hand controller
+cyclops-capture 313 cyclops-capture 313 * /var/lib/cyclops-capture - - Cyclops camera
+cyclops-solve 314 cyclops-solve 314 * - - - Cyclops solver
+cyclops-collector 315 cyclops-collector 315 * /var/lib/cyclops-collector - cyclops-supervised,cyclops-liaison-clients Cyclops collector
+- -1 cyclops-supervised 320 - - - - -
+- -1 cyclops-liaison-clients 321 - - - - -

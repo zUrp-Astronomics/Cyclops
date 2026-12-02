@@ -1,0 +1,179 @@
+From 6360056418df422676dde59c8cbc74db16ff6bb6 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Sat, 21 Nov 2026 16:33:02 +0100
+Subject: [PATCH] controller: send a client its dump before the events made
+ meanwhile
+
+Problem: a client that reads a dump, then follows the events, may hold
+lists older than a fresh dump's. The dump of the isolated modules is made
+over nested event loops: ModuleProcessProxy::requestFreshDump() waits for
+each worker's answer, up to 1 s each. In those loops the modules' events
+keep coming, and each is sent to every client at once, the one waiting
+for its dump included. The dump, sent after them, is older than them: the
+GlobalDatastore's part was made before the loops, and each worker's part
+before what the worker said after its answer. The client puts back what
+the events had changed: a list of devices filled meanwhile stays as the
+dump had it, partly empty, until it changes again.
+
+Root cause: what a client is sent while its dump is made is not ordered
+after the dump.
+
+Fix: from the DU (and the IL and LO that answer with a dump) until its
+dump is sent, WShandler keeps every text message for that client, in
+order, then sends the dump and what it kept (holdForDump(), sendDump()).
+What came before the dump was made was already sent; what it kept carries
+what changed after each part of the dump was made, and is read after it.
+A DU of the same client made inside another one (its nested loops read
+the client's next DU) goes where it began among what is kept. A client
+that leaves meanwhile is not written to: the controller held its pointer
+across the loops, which may delete it.
+
+Verification: OST's bench, part relay alone (relay.followed_equal_dump),
+on a slowed bench (its session on one CPU, stopped 80 ms of every 100 ms)
+and on a loaded one (one CPU shared with two busy loops). With this patch,
+the watcher's lists are a fresh dump's 20 times of 20 (10 slowed, 8
+loaded, 2 calm). Without it, they differ 13 times of 18 (10 of 10
+slowed, 3 of 8 loaded): the watcher's dump, read 2.9 to 3.4 s after its
+connection, gives the GlobalDatastore's lists of devices empty, though it
+had received their lc filled 0.3 s before; loaded, the same of a worker's
+lists (the guider's, 0.36 s before its dump).
+
+Rebased on 2579a243 without change.
+
+Lot: L5
+Depends on: L7.4 07-out-of-process-modules/04-isolate-every-module.patch (requestFreshDump(), its nested wait)
+---
+ src/controller.cpp |  9 ++++++++-
+ src/wshandler.cpp  | 30 +++++++++++++++++++++++++++++-
+ src/wshandler.h    | 33 +++++++++++++++++++++++++++++++++
+ 3 files changed, 70 insertions(+), 2 deletions(-)
+
+diff --git a/src/controller.cpp b/src/controller.cpp
+index 6ca976bf..a6a6546c 100644
+--- a/src/controller.cpp
++++ b/src/controller.cpp
+@@ -987,7 +987,14 @@ void Controller::OnClientEvent(OST::ExtEvent event, QWebSocket* client, QString
+ {
+     if (event.ev == OST::ExtEvType::DU || event.ev == OST::ExtEvType::IL  || event.ev == OST::ExtEvType::LO )
+     {
+-        wshandler->sendJsonMessage(getModulesDump(clientgrant, wshandler->getClientLanguage(client)), client);
++        // The dump of the isolated modules is made over nested event loops
++        // (requestFreshDump()): what the modules say meanwhile reaches this
++        // client after its dump, not before (WShandler::holdForDump()), and
++        // a client that leaves meanwhile is not written to.
++        const QPointer<QWebSocket> asker(client);
++        const int mark = wshandler->holdForDump(client);
++        const QJsonObject dump = getModulesDump(clientgrant, wshandler->getClientLanguage(client));
++        if (asker) wshandler->sendDump(asker, mark, dump);
+     }
+     if (event.ev == OST::ExtEvType::XX )
+     {
+diff --git a/src/wshandler.cpp b/src/wshandler.cpp
+index 9dddcf70..691ef3b0 100644
+--- a/src/wshandler.cpp
++++ b/src/wshandler.cpp
+@@ -119,7 +119,34 @@ void WShandler::sendmessage(QString message)
+ 
+ void WShandler::sendmessage(QString message, QWebSocket *client)
+ {
+-    if (client) client->sendTextMessage(message);
++    if (!client) return;
++    auto held = mHeldForDump.find(client);
++    if (held != mHeldForDump.end())
++    {
++        held->messages << message;
++        return;
++    }
++    client->sendTextMessage(message);
++}
++int WShandler::holdForDump(QWebSocket *client)
++{
++    HeldForDump &held = mHeldForDump[client];
++    held.dumps++;
++    return held.messages.size();
++}
++void WShandler::sendDump(QWebSocket *client, int mark, QJsonObject dump)
++{
++    auto held = mHeldForDump.find(client);
++    if (held == mHeldForDump.end()) return;
++    QJsonDocument jsondoc;
++    jsondoc.setObject(translateJson(dump, mClientLanguage.value(client, "en")));
++    // Before what came while it was made, after what came before: a DU of the
++    // same client made inside an outer one goes where it began.
++    held->messages.insert(mark, QString(jsondoc.toJson(QJsonDocument::Compact)));
++    if (--held->dumps > 0) return;
++    const QStringList messages = held->messages;
++    mHeldForDump.erase(held);
++    for (const QString &message : messages) client->sendTextMessage(message);
+ }
+ void WShandler::sendbinary(QByteArray *data)
+ {
+@@ -305,6 +332,7 @@ void WShandler::socketDisconnected()
+     {
+         m_clients.removeAll(pClient);
+         mClientLanguage.remove(pClient);
++        mHeldForDump.remove(pClient);
+         pClient->deleteLater();
+         mClientGrants.remove(pClient->peerAddress().toString());
+ 
+diff --git a/src/wshandler.h b/src/wshandler.h
+index 63d6fe2a..0d4c597e 100644
+--- a/src/wshandler.h
++++ b/src/wshandler.h
+@@ -2,6 +2,7 @@
+ #define WSHANDLER_h_
+ #include <QWebSocketServer>
+ #include <QWebSocket>
++#include <QPointer>
+ #include <QSslCertificate>
+ #include <QSslKey>
+ #include <QVariantList>
+@@ -63,6 +64,30 @@ class WShandler : public QObject
+          */
+         void setClientLanguage(QWebSocket* client, const QString &language);
+ 
++        /**
++         * @brief Holds what is sent to a client while its dump is made
++         *
++         * A dump is made over nested event loops (each isolated module's
++         * worker is asked for its own, ModuleProcessProxy::requestFreshDump()),
++         * in which the modules' events keep coming: sent to the client at
++         * once, they would reach it before a dump that is older than them,
++         * and the dump would put back what they changed. From here until
++         * sendDump(), every text message for this client is kept, in order.
++         * @param client The client whose dump is made
++         * @return Where this dump goes among what is kept (a DU of the same
++         * client may be made inside this one)
++         */
++        int holdForDump(QWebSocket* client);
++
++        /**
++         * @brief Sends a client its dump, then what was kept while it was made
++         * @param client The client, as holdForDump() was given it; nothing
++         * is sent if it left meanwhile
++         * @param mark What holdForDump() returned
++         * @param dump The dump
++         */
++        void sendDump(QWebSocket* client, int mark, QJsonObject dump);
++
+     public slots:
+         /**
+          * @brief Slot that listens to the universal logSignal() signal
+@@ -99,6 +124,14 @@ class WShandler : public QObject
+         QList<QWebSocket *> m_clients;
+         QMap<QString, QString> mClientGrants;
+         QMap<QWebSocket*, QString> mClientLanguage;  // Client → language
++        // Client → what is kept for it while its dump is made (holdForDump()):
++        // how many of its dumps are being made, and its messages, in order.
++        struct HeldForDump
++        {
++            int dumps = 0;
++            QStringList messages;
++        };
++        QMap<QWebSocket*, HeldForDump> mHeldForDump;
+         QString mServerGrant = "0";
+         QString mLng = "en";
+         void sendMessage(const QString &pMessage);
+-- 
+2.53.0
+

@@ -1,0 +1,339 @@
+From 16dbd9d36f524c455614905503c388ca4b0a3f06 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Thu, 5 Nov 2026 01:49:46 +0100
+Subject: [PATCH] cmake: run each module's worker in a host of its own
+
+Problem: every module's worker maps what only the controller uses: Qt
+WebSockets, Qt Xml, avahi, the controller's compiled resources (its
+database's SQL and catalogues, its translations). On a small target each
+worker pays for them.
+
+Root cause: Controller::loadModule() starts ostserver again
+(QCoreApplication::applicationFilePath(), src/ost.cpp's worker mode), so a
+worker is linked like the controller.
+
+Fix: ost-worker, an executable of its own (src/ostworker.cpp), holds
+ModuleWorker and links ostbasemodule, Qt Gui, Core and Network only; the
+module's library is still loaded by ModuleWorker::start(). The controller
+starts it from its own directory, with the arguments L7 gives a worker. It
+is installed beside ostserver: OST_RUNTIME_TARGETS (the components Runtime
+and Complete), debian/ostserver.install, debian/ostserver-complete.install.
+Without it a module does not load, and the log names the path looked for:
+ostserver is not started in its place, and its worker mode is gone. A worker
+never reads the controller's resources: dbInit() creates the database only
+when it is absent, and the controller's own dbInit() runs before it loads any
+module.
+
+Verification: the bench's part workerhost reads the host's NEEDED (readelf
+-d) and its link line (build.ninja): neither Qt WebSockets, nor Qt Xml, nor
+avahi, nor a module's library, nor the controller's resources (readelf -s);
+it checks that each worker's /proc/<pid>/exe is the host, and that with the
+host removed no worker starts, the log naming the path. nominal.libraries and
+the part links move: no worker maps libQt6WebSockets, libQt6Xml or
+libavahi-client any more. Every other part of the bench as before.
+
+Rebased on 2579a243: a conflict in CMakeLists.txt
+(OST_RUNTIME_TARGETS), debian/ostserver.install and
+debian/ostserver-complete.install, where the base adds ostsolverhost
+(5300ebf9) at the very line this patch adds ost-worker: both kept, the
+base's first. ostsolverhost is started by IndiModule beside its
+executable (applicationDirPath()), the worker's host's directory: both
+are installed beside ostserver.
+
+Lot: L16
+Depends on: L7.8 07-out-of-process-modules/08-relay-globaldatastore-grid-reads.patch (the worker and its proxy, as L7 leaves them)
+---
+ CMakeLists.txt                    | 18 +++++++-
+ debian/ostserver-complete.install |  1 +
+ debian/ostserver.install          |  1 +
+ src/controller.cpp                | 11 ++++-
+ src/controller.h                  |  2 +-
+ src/moduleworker.h                |  6 +--
+ src/ost.cpp                       | 42 ------------------
+ src/ostworker.cpp                 | 74 +++++++++++++++++++++++++++++++
+ 8 files changed, 106 insertions(+), 49 deletions(-)
+ create mode 100644 src/ostworker.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 7d8abd75..f603b816 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -142,8 +142,6 @@ add_executable(ostserver
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/controller.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/indibusclient.cpp
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/indibusclient.h
+-    ${CMAKE_CURRENT_SOURCE_DIR}/src/moduleworker.cpp
+-    ${CMAKE_CURRENT_SOURCE_DIR}/src/moduleworker.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/moduleprocessproxy.cpp
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/moduleprocessproxy.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/globaldatastore.cpp
+@@ -465,6 +463,21 @@ target_link_libraries(ostdummy PRIVATE
+ )
+ target_compile_definitions(ostdummy PRIVATE dummy_LIBRARY)
+ 
++# The host of a module's worker (src/ostworker.cpp), the executable Controller starts for each
++# module: what ModuleWorker calls and no more. Not what only the controller uses (Qt WebSockets, Qt
++# Xml, avahi, its compiled resources), nor any module's library, which ModuleWorker loads itself.
++add_executable(ost-worker
++    ${CMAKE_CURRENT_SOURCE_DIR}/src/ostworker.cpp
++    ${CMAKE_CURRENT_SOURCE_DIR}/src/moduleworker.cpp
++    ${CMAKE_CURRENT_SOURCE_DIR}/src/moduleworker.h
++)
++target_link_libraries(ost-worker PRIVATE
++    ostbasemodule
++    Qt${QT_VERSION_MAJOR}::Gui
++    Qt${QT_VERSION_MAJOR}::Core
++    Qt${QT_VERSION_MAJOR}::Network
++)
++
+ # Indipanel module
+ add_library(ostindipanel SHARED
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/modules/indipanel/indipanel.h
+@@ -733,6 +746,7 @@ target_compile_definitions(oststacker PRIVATE STACKER_MODULE)
+ set(OST_RUNTIME_TARGETS
+     ostserver
+     ostsolverhost
++    ost-worker
+     ostbasemodule ostindimodule
+     ostindipanel
+     ostfocus
+diff --git a/debian/ostserver-complete.install b/debian/ostserver-complete.install
+index a48e80e1..755067af 100644
+--- a/debian/ostserver-complete.install
++++ b/debian/ostserver-complete.install
+@@ -12,6 +12,7 @@
+ # that yet, left as a known rough edge rather than solved here).
+ usr/bin/ostserver
+ usr/bin/ostsolverhost
++usr/bin/ost-worker
+ usr/lib/libost*.so*
+ # Same runtime dependency as ostserver.install - see its own comment
+ # for the full rationale (Launchpad build failure, dh_missing,
+diff --git a/debian/ostserver.install b/debian/ostserver.install
+index bafd9b99..1c1c0eee 100644
+--- a/debian/ostserver.install
++++ b/debian/ostserver.install
+@@ -14,6 +14,7 @@
+ # then, which broke ost/ostmodules's own build-deps there.
+ usr/bin/ostserver
+ usr/bin/ostsolverhost
++usr/bin/ost-worker
+ usr/lib/libost*.so*
+ # StellarSolver (libs/stellarsolver, vendored) is installed to
+ # CMAKE_INSTALL_LIBDIR by the top-level CMakeLists.txt itself (its own
+diff --git a/src/controller.cpp b/src/controller.cpp
+index 6978b56c..4be3d52b 100644
+--- a/src/controller.cpp
++++ b/src/controller.cpp
+@@ -319,7 +319,16 @@ bool Controller::loadModule(QString lib, QString label, QString profile)
+ 
+     if (isModuleTypeIsolated(lowerlib))
+     {
+-        auto *proxy = new ModuleProcessProxy(QCoreApplication::applicationFilePath(), lib, name, label, profile,
++        // The worker's host, beside ostserver, where the install rules put
++        // it. Nothing is started in its place: an installation without it
++        // loads no module and says so.
++        const QString workerHost = QCoreApplication::applicationDirPath() + "/ost-worker";
++        if (!QFileInfo(workerHost).isExecutable())
++        {
++            logError("Module %1 not loaded: no executable worker host at %2", {name, workerHost});
++            return false;
++        }
++        auto *proxy = new ModuleProcessProxy(workerHost, lib, name, label, profile,
+                                              _webroot, _dbpath, mMinFreePercent, mGlobalDatastore, this);
+         mIsolatedModules[name] = proxy;
+ 
+diff --git a/src/controller.h b/src/controller.h
+index b1a0d8d8..dadf2e20 100644
+--- a/src/controller.h
++++ b/src/controller.h
+@@ -154,7 +154,7 @@ class Controller : public QObject
+         // Issue #234 step 1 (see notes/NOTES-backend-module-process-
+         // isolation-design.md, local notes repo) - modules of a type
+         // listed in isModuleTypeIsolated() run in their own
+-        // "ostserver --module-worker-..." process instead of being
++        // "ost-worker --module-worker-..." process instead of being
+         // QLibrary-loaded in-process, so a crash in one of them no
+         // longer takes the whole server down. Keyed by instance name,
+         // same key as the in-process modules living as this Controller's
+diff --git a/src/moduleworker.h b/src/moduleworker.h
+index a7002ac7..186fdb74 100644
+--- a/src/moduleworker.h
++++ b/src/moduleworker.h
+@@ -52,8 +52,8 @@ class RemoteGlobalDatastore : public Basemodule
+  * local notes repo for the full design and wire protocol, not
+  * duplicated here).
+  *
+- * Runs inside a separate `ostserver --module-worker=<lib>:<name>:<label>`
+- * process (see ost.cpp's own worker-mode branch) - loads exactly one
++ * Runs inside a separate `ost-worker` process (src/ostworker.cpp, its
++ * host, which Controller starts for each module) - loads exactly one
+  * module library the same way Controller::loadModule() does in-process
+  * (same QLibrary + "initialize" entry point), then bridges it to the
+  * real Controller process over a QLocalSocket:
+@@ -99,7 +99,7 @@ class ModuleWorker : public QObject
+ 
+         // Loads the library, instantiates the module, connects to
+         // Controller. Returns false (and logs to stderr - no logger
+-        // wired yet at this point) on any failure; caller (ost.cpp) exits
++        // wired yet at this point) on any failure; caller (ostworker.cpp) exits
+         // the process with a non-zero status in that case.
+         bool start();
+ 
+diff --git a/src/ost.cpp b/src/ost.cpp
+index 30968096..5c6d9bb8 100644
+--- a/src/ost.cpp
++++ b/src/ost.cpp
+@@ -1,7 +1,6 @@
+ #include <QGuiApplication>
+ #include <QFile>
+ #include "controller.h"
+-#include "moduleworker.h"
+ #include "version.cc"
+ #include "model/element/common.h"
+ 
+@@ -68,19 +67,6 @@ int main(int argc, char *argv[])
+     QCommandLineOption minFreePercentOption("minfree", "Minimum free disk space before skipping image write (%, 0-99)", "minfree");
+     minFreePercentOption.setDefaultValue("10");
+ 
+-    // Issue #234 step 1 (process isolation for modules, see
+-    // notes/NOTES-backend-module-process-isolation-design.md in the
+-    // local notes repo) - internal, not meant to be typed by hand:
+-    // Controller (ModuleProcessProxy, controller.cpp) relaunches this
+-    // same binary with these set instead of spawning a separate
+-    // executable. Presence of --module-worker-socket is what selects
+-    // worker mode below, past the normal argument parsing.
+-    QCommandLineOption moduleWorkerLibOption("module-worker-lib", "Internal (issue #234): module library to load in worker mode", "module-worker-lib");
+-    QCommandLineOption moduleWorkerNameOption("module-worker-name", "Internal (issue #234): module instance name in worker mode", "module-worker-name");
+-    QCommandLineOption moduleWorkerLabelOption("module-worker-label", "Internal (issue #234): module instance label in worker mode", "module-worker-label");
+-    QCommandLineOption moduleWorkerProfileOption("module-worker-profile", "Internal (issue #234): module profile in worker mode", "module-worker-profile");
+-    QCommandLineOption moduleWorkerSocketOption("module-worker-socket", "Internal (issue #234): QLocalServer name to connect back to in worker mode", "module-worker-socket");
+-
+     argParser.addOption(webrootOption);
+     argParser.addOption(dbPathOption);
+     argParser.addOption(libPathOption);
+@@ -98,11 +84,6 @@ int main(int argc, char *argv[])
+     argParser.addOption(setAdminPasswordOption);
+     argParser.addOption(systemWatchIntervalOption);
+     argParser.addOption(minFreePercentOption);
+-    argParser.addOption(moduleWorkerLibOption);
+-    argParser.addOption(moduleWorkerNameOption);
+-    argParser.addOption(moduleWorkerLabelOption);
+-    argParser.addOption(moduleWorkerProfileOption);
+-    argParser.addOption(moduleWorkerSocketOption);
+     if (!argParser.parse(cliArgs))
+     {
+         fputs(qPrintable(argParser.errorText()), stderr);
+@@ -125,29 +106,6 @@ int main(int argc, char *argv[])
+     qRegisterMetaType<OST::LogLevel>("OST::LogLevel");
+     qRegisterMetaType<OST::EvType>("OST::EvType");
+ 
+-    // Issue #234 step 1 - worker mode branches off here, before any of
+-    // the normal server startup below (banner logging, Controller
+-    // construction, WebSocket/zeroconf setup - none of it applies to a
+-    // single isolated module). See moduleworker.h for what this actually
+-    // does; QGuiApplication::exec() below is shared with the normal path,
+-    // a worker needs the same event loop for its QLocalSocket.
+-    if (argParser.isSet(moduleWorkerSocketOption))
+-    {
+-        ModuleWorker worker(
+-            argParser.value(moduleWorkerLibOption),
+-            argParser.value(moduleWorkerNameOption),
+-            argParser.value(moduleWorkerLabelOption),
+-            argParser.value(moduleWorkerProfileOption),
+-            argParser.value(webrootOption),
+-            argParser.value(dbPathOption),
+-            qBound(0, argParser.value(minFreePercentOption).toInt(), 99),
+-            QVariantMap(), // _availableModuleLibs - not reproduced in this first pass, see moduleworker.h
+-            argParser.value(moduleWorkerSocketOption)
+-        );
+-        if (!worker.start()) return 1;
+-        return QGuiApplication::exec();
+-    }
+-
+     QString webroot = argParser.value(webrootOption);
+     QString dbPath = argParser.value(dbPathOption);
+     QString libPath = argParser.value(libPathOption);
+diff --git a/src/ostworker.cpp b/src/ostworker.cpp
+new file mode 100644
+index 00000000..0c7c14b8
+--- /dev/null
++++ b/src/ostworker.cpp
+@@ -0,0 +1,74 @@
++#include <QCommandLineParser>
++#include <QGuiApplication>
++#include <QStringList>
++#include <cstdio>
++#include "moduleworker.h"
++#include "model/element/common.h"
++
++/*!
++ * The host of a module's worker: the executable Controller starts for each
++ * module (ModuleProcessProxy, Controller::loadModule()), one process per
++ * module, its arguments set by ModuleProcessProxy's constructor. It holds
++ * ModuleWorker and nothing of the controller: neither its WebSocket server,
++ * nor zeroconf, nor its compiled resources. The module's own library is
++ * loaded by ModuleWorker::start(), never linked here.
++ */
++
++template <class Application>
++static int hostModule(int &argc, char *argv[], const QCommandLineParser &args)
++{
++    Application app(argc, argv);
++    Application::setOrganizationName("alazob.team");
++    Application::setApplicationName("ost");
++    // Register custom types for queued signal/slot connections
++    qRegisterMetaType<OST::LogLevel>("OST::LogLevel");
++    qRegisterMetaType<OST::EvType>("OST::EvType");
++
++    ModuleWorker worker(
++        args.value("module-worker-lib"),
++        args.value("module-worker-name"),
++        args.value("module-worker-label"),
++        args.value("module-worker-profile"),
++        args.value("webroot"),
++        args.value("dbpath"),
++        qBound(0, args.value("minfree").toInt(), 99),
++        QVariantMap(), // _availableModuleLibs - not reproduced in this first pass, see moduleworker.h
++        args.value("module-worker-socket")
++    );
++    if (!worker.start()) return 1;
++    return Application::exec();
++}
++
++int main(int argc, char *argv[])
++{
++    // Parsed before the application exists, as ost.cpp does and for the
++    // same reason: an argument refused returns from main() without one ever
++    // having been constructed.
++    QStringList cliArgs;
++    for (int i = 0; i < argc; ++i) cliArgs << QString::fromLocal8Bit(argv[i]);
++
++    QCommandLineParser argParser;
++    argParser.addOptions({
++        {"module-worker-lib", "Module library to load", "module-worker-lib"},
++        {"module-worker-name", "Module instance name", "module-worker-name"},
++        {"module-worker-label", "Module instance label", "module-worker-label"},
++        {"module-worker-profile", "Module profile", "module-worker-profile"},
++        {"module-worker-socket", "QLocalServer name to connect back to", "module-worker-socket"},
++        {"webroot", "Web server media folder", "webroot"},
++        {"dbpath", "DB path", "dbpath"},
++        {"minfree", "Minimum free disk space before skipping image write (%, 0-99)", "minfree"},
++    });
++    if (!argParser.parse(cliArgs))
++    {
++        fputs(qPrintable(argParser.errorText()), stderr);
++        fputs("\n", stderr);
++        return 1;
++    }
++    if (!argParser.isSet("module-worker-socket") || !argParser.isSet("module-worker-lib"))
++    {
++        fputs("ost-worker: started by ostserver for a module, with --module-worker-lib and --module-worker-socket\n", stderr);
++        return 1;
++    }
++
++    return hostModule<QGuiApplication>(argc, argv, argParser);
++}
+-- 
+2.53.0
+

@@ -1,0 +1,23 @@
+# SOURCE: cyclops — 4_Firmware/record/Cargo.toml
+# AUTHOR: engineer
+# DATE: 2026-10-19
+# STATUS: active
+#
+# The session record of Cyclops (ring 1 of the workshop's `plans/anneaux-noyau.md`): an
+# append-only file of dated records from several sources, safe against a power cut, its
+# time-ordered merge and its deterministic replay under a virtual clock. The payloads are opaque.
+# std only: no dependency (rule 6 of the same note) — the CRC-32C is thirty lines of its own.
+
+[package]
+name = "cyclops-record"
+version = "0.1.0"
+description = "Cyclops's session record: append-only, power-cut safe, merged in time order, replayed bit for bit"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+
+[lints]
+workspace = true

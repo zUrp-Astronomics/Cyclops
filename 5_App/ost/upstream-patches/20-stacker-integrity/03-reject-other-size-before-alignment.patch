@@ -1,0 +1,94 @@
+From 2e6b2364a4e531e56047556a9f22eebf0b8123c0 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Mon, 2 Nov 2026 09:34:29 +0100
+Subject: [PATCH] stacker: reject a frame of another size before aligning it
+
+Problem: with alignment on, a frame of another size than the session's
+reference - a region of interest, another binning - is stacked once it
+aligns, its out-of-field edges at 0.
+
+Root cause: the frame's shape is only compared with the stack's in
+StackAccumulator::addFrame(), after alignment, and FrameAligner::align()
+always warps a frame to the reference's size (cv::warpAffine with
+mReferenceSize): the aligned frame passes. Without alignment, the same
+frame is rejected, by the same check.
+
+Fix: StackWorker compares a frame's size and type with the reference's
+before aligning it, as ALS does, and rejects it with the same reason
+("frame is WxH, N channel(s) - session reference is ...").
+
+Verification: OST's bench (5_App/ost of the Cyclops repository), the
+pass stacker:crop: the stacker on a watched folder, aligned; two frames
+of a star field stacked, then the same field through a region of
+interest, then the field again. With this patch the cropped frame is
+rejected with its reason, has no alignment check, and stack size goes
+1, 2, 2, 3 (trial run 3857). Without it, the expectations of
+stacker.crop fail, and only they (trial run 3867): the cropped frame is
+aligned (8 inliers of 11 correspondences) and stacked, stack size 1, 2,
+3, 4, and no line of rejection is logged. Proved on the base,
+stacked with the series, and with the other patches of the lot.
+
+Rebased on 2579a243 without change.
+
+Lot: L20
+Depends on: none
+---
+ src/modules/stacker/stackworker.cpp | 28 ++++++++++++++++++++++++----
+ 1 file changed, 24 insertions(+), 4 deletions(-)
+
+diff --git a/src/modules/stacker/stackworker.cpp b/src/modules/stacker/stackworker.cpp
+index 07c61f26..9a2bf2de 100644
+--- a/src/modules/stacker/stackworker.cpp
++++ b/src/modules/stacker/stackworker.cpp
+@@ -4,6 +4,18 @@
+ #include <sepframealigner.h>
+ #include <opencvframealigner.h>
+ 
++namespace
++{
++// The reason of a rejection: the frame's shape and channels against the
++// session reference's (see the accumulator's check in process()).
++QString shapeMismatch(const cv::Mat &frame, const cv::Mat &reference)
++{
++    return QString("frame is %1x%2, %3 channel(s) - session reference is %4x%5, %6 channel(s)")
++           .arg(frame.cols).arg(frame.rows).arg(frame.channels())
++           .arg(reference.cols).arg(reference.rows).arg(reference.channels());
++}
++}
++
+ StackWorker::StackWorker(QString name, StackQueue *input, StackQueue *output, QObject *parent)
+     : QueueWorker(name, input, output, parent)
+     , mSepAligner(std::make_unique<SepFrameAligner>())
+@@ -52,6 +64,17 @@ QVariant StackWorker::process(const QVariant &item)
+         mSepAligner->setReference(mReferenceFrame);
+         mOpenCvAligner->setReference(mReferenceFrame);
+     }
++    else if (frame.data.size() != mReferenceFrame.size() || frame.data.type() != mReferenceFrame.type())
++    {
++        // Compared before alignment, as ALS does: alignment resamples
++        // a frame to the reference's size (FrameAligner's warpAffine),
++        // so a frame of another size - a region of interest, another
++        // binning - would otherwise pass the accumulator's own check
++        // below once aligned, and be stacked with its out-of-field
++        // edges at 0.
++        emit frameRejected(frame.origin, shapeMismatch(frame.data, mReferenceFrame));
++        return QVariant();
++    }
+     else if (mAlignmentEnabled)
+     {
+         const bool useSep = mAlignmentBackend == AlignmentBackend::Sep;
+@@ -84,10 +107,7 @@ QVariant StackWorker::process(const QVariant &item)
+         // into an otherwise-Bayer sequence) - exactly the failure mode
+         // that silently reduces a whole session to just the reference
+         // frame, with every real frame afterwards dropped here.
+-        emit frameRejected(frame.origin,
+-                            QString("frame is %1x%2, %3 channel(s) - session reference is %4x%5, %6 channel(s)")
+-                            .arg(toStack.cols).arg(toStack.rows).arg(toStack.channels())
+-                            .arg(mReferenceFrame.cols).arg(mReferenceFrame.rows).arg(mReferenceFrame.channels()));
++        emit frameRejected(frame.origin, shapeMismatch(toStack, mReferenceFrame));
+         return QVariant();
+     }
+ 
+-- 
+2.53.0
+

@@ -1,0 +1,10 @@
+# SOURCE: cyclops — 4_Firmware/image/br2-external/package/wxwidgets/wxwidgets.hash
+# AUTHOR: engineer
+# DATE: 2026-10-18 (#195)
+# STATUS: active
+# The release archive of v3.2.11 (2026-07-07): the digest GitHub's release API publishes for the
+# asset, measured again on the download (2026-10-18).
+sha256  6a129015bce2e914e4bf61ec4411854ad962801d47e92f2eb8340adb6a90af08  wxWidgets-3.2.11.tar.bz2
+# Licence files
+sha256  e8453be21aea2b7cc9a39d5b0475190bbfa0a60605b4178377590b94d9c43eae  docs/licence.txt
+sha256  b7993225104d90ddd8024fd838faf300bea5e83d91203eab98e29512acebd69c  docs/lgpl.txt

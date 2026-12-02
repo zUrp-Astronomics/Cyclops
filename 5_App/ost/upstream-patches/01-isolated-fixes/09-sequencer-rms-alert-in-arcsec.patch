@@ -1,0 +1,55 @@
+From 2f2f32c7e7cbb1f97314785fec94306a14c1a811 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Mon, 2 Nov 2026 06:32:15 +0100
+Subject: [PATCH] sequencer: log the guiding RMS alert in arcsec, its unit
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Problem: when the guiding RMS exceeds the sequencer's threshold, the
+sequencer logs « RMS 0.33 px exceeded threshold 0.01 px »: both values
+are in arcsec. A threshold set from that line, read as pixels, is off
+by the guide camera's sampling (its arcsec per pixel).
+
+Root cause: the value compared is the guiding slave's values.rmsTotal,
+in arcsec for both slaves OST has: the guider's drifts are multiplied
+by getSampling() before its RMS (guider.cpp, the RMS of _dRAvector and
+_dDEvector), and getSampling() is 206 x pixel size / focal length, in
+arcsec per pixel (indimodule.cpp); BlindPEC's is its residual times
+_arcsecPerPx (blindpec.cpp). The threshold, guideparameters.rmsthreshold,
+is said in arcsec by its hint (sequencer.json). Only the log line says
+px.
+
+Fix: the line says arcsec for both values. Nothing else changes: the
+comparison and the values are untouched.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository), the
+part masters: a sequence with guiding and an RMS threshold of 0.01
+arcsec, which the guiding exceeds. The sequencer's log line names its
+unit arcsec (masters.reset_then_guide.logged_unit); without this patch,
+px. Proved on the base and stacked with the series.
+
+Rebased on 2579a243 without change.
+
+Lot: L1
+Depends on: none
+---
+ src/modules/sequencer/sequencer.cpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/modules/sequencer/sequencer.cpp b/src/modules/sequencer/sequencer.cpp
+index b7c25e9c..c9cf56a6 100644
+--- a/src/modules/sequencer/sequencer.cpp
++++ b/src/modules/sequencer/sequencer.cpp
+@@ -821,7 +821,7 @@ void Sequencer::onOtherModuleEvent(OST::EvType ev, QString mod, QString prp, QSt
+             double rmsThreshold = getFloat("guideparameters", "rmsthreshold");
+             if (rmsThreshold > 0.0 && rms > rmsThreshold)
+             {
+-                logInfo("RMS %1 px exceeded threshold %2 px — aborting exposure and guider",
++                logInfo("RMS %1 arcsec exceeded threshold %2 arcsec — aborting exposure and guider",
+                 {QString::number(rms, 'f', 2), QString::number(rmsThreshold, 'f', 2)});
+                 mMaxRMSDuringExposure = 0.0;
+                 mGuiderActive = false;
+-- 
+2.53.0
+

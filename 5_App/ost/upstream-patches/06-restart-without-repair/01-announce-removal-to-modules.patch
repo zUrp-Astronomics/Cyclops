@@ -1,0 +1,55 @@
+From e0d978a046a13ce1f10f6eac12970705442132ce Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Thu, 5 Nov 2026 09:55:28 +0100
+Subject: [PATCH] controller: tell the other modules when an isolated module
+ disappears
+
+Problem: when a module's worker falls, or a client unloads the module
+(MK), its removal reaches the WebSocket clients and no module. A master
+whose slave disappeared cannot know it: it waits for an answer that will
+not come, up to its delay.
+
+Root cause: broadcastIsolatedModuleRemoved() builds the dm for the clients
+alone. On the base, dm is emitted by ~Basemodule() and reaches the
+modules through Controller::onModuleEvent() and otherModuleEvent; a
+worker that dies emits nothing, and L7's controller builds the event in
+its place for the clients only.
+
+Fix: broadcastIsolatedModuleRemoved() also emits otherModuleEvent, with
+the fields onModuleEvent() gives an in-process module's dm (the module's
+name as the module and as the data). The relay to the workers that read
+the other modules' events (ModuleProcessProxy::sendOtherModuleEvent(), its
+existing message) carries it; the protocol does not change.
+
+Verification: no module reads dm before L6.5, so this patch shows only
+through it: OST's bench (5_App/ost of the Cyclops repository), the part
+slavegone, whose cases fail without it (a sequence and a planner go on
+to their delays). Proved on the base and L7.1, L7.2, L7.4, and stacked
+with the series.
+
+Rebased on 2579a243 without change.
+
+Lot: L6
+Depends on: L7.4 07-out-of-process-modules/04-isolate-every-module.patch (the isolated modules' removal, in the controller)
+---
+ src/controller.cpp | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/src/controller.cpp b/src/controller.cpp
+index 4be3d52b..4795c1cb 100644
+--- a/src/controller.cpp
++++ b/src/controller.cpp
+@@ -290,6 +290,10 @@ void Controller::broadcastIsolatedModuleRemoved(const QString &name)
+     o[name] = QJsonObject();
+     s[OST::EvToString(OST::EvType::dm)] = o;
+     wshandler->sendJsonMessage(s);
++    // The other modules too, as the destructor's dm reached them when every
++    // module lived in this process: same event, same fields as
++    // onModuleEvent() gives for an in-process module's dm.
++    emit otherModuleEvent(OST::EvType::dm, name, QString(), QString(), name, 0);
+ }
+ 
+ bool Controller::loadModule(QString lib, QString label, QString profile)
+-- 
+2.53.0
+

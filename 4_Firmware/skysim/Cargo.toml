@@ -1,0 +1,22 @@
+# SOURCE: cyclops — 4_Firmware/skysim/Cargo.toml
+# AUTHOR: engineer
+# DATE: 2026-10-19
+# STATUS: active
+#
+# The simulator of what happens after the motors (#238): a proof tool for the host bench K6, never
+# in the product, written under the rules of the core (the workshop's `plans/anneaux-noyau.md`,
+# rules 1 to 8). std only, no dependency: a seeded generator, 3×3 rotations and exact
+# Ornstein-Uhlenbeck steps are a few dozen lines each, cheaper to prove than a dependency to
+# justify.
+
+[package]
+name = "cyclops-skysim"
+version = "0.1.0"
+description = "What happens after a mount's motors: its mechanics, its geometry, and the measurements Cyclops would make of its sight"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true

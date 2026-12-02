@@ -1,0 +1,43 @@
+# SOURCE: cyclops — 4_Firmware/bench/Cargo.toml
+# AUTHOR: engineer
+# DATE: 2026-10-15
+# STATUS: active
+#
+# The measurement program of the Buildroot measurement image (`4_Firmware/image/`): on the Pi Zero
+# 2 W, it runs every compilation variant of cyclops-solve on the synthetic frames, interleaved,
+# with their timings, peak memory, temperature and CPU frequency, keeps the results on the card,
+# and serves them over http as plain text. It replaces `cyclops-hello`, the image's former http
+# "hello world", whose server it carries on.
+#
+# It has no dependency, on purpose: `std` is enough (child processes, files, `std::net`), the
+# peak memory of a pass is read by GNU time, and the image's measurement must not depend on
+# anything the variants do not share.
+
+[package]
+name = "cyclops-bench"
+version = "0.1.0"
+description = "Measures cyclops-solve's compilation variants on the Pi Zero 2 W and serves the results over http"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+build = "build.rs"
+
+[[bin]]
+name = "cyclops-bench"
+path = "src/main.rs"
+
+# The PHD2 measurement image's program (#195): the scenarios played through PHD2's JSON-RPC API,
+# the sampler, the page (src/phd2/). Std only too: its JSON is read and written by src/phd2/json.rs.
+[[bin]]
+name = "cyclops-phd2-bench"
+path = "src/phd2_main.rs"
+
+# The OST-lite measurement image's program (#499): the states played at boot, the page and the JSON,
+# OST's web front served (src/ostlite/). Std only too: its minimal WebSocket client is src/ostlite/ws.rs.
+[[bin]]
+name = "cyclops-ostlite-bench"
+path = "src/ostlite_main.rs"
+
+[lints]
+workspace = true

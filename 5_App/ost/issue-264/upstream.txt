@@ -1,0 +1,10 @@
+# The base of the patches of OST #264, read by prove.sh through ../source.sh: one `key value` per
+# line. `main` at 0.0.25+git94. The commit is taken from a git copy of OST (`bundle_path` of the
+# branch `bundle_branch` of this repository), never from OST's forge; `bundle_sha256` is the SHA-256
+# of that copy, `archive_sha256` the SHA-256 of `git archive --format=tar <commit>` (no prefix): a
+# copy or a commit that does not give them fails the proof.
+bundle_branch workshop
+bundle_path ref/ost/amont/ostserver-05aa1ef0.bundle
+bundle_sha256 8fdb4913b5ac0a30410f0d2cdd7ae3df27aa182d20b9cf964ad00b8169079cfb
+commit 05aa1ef0ba8d4b099bff054c4e8bc847061e2af8
+archive_sha256 184d603652fdcfcebc50b5872f9bc790340392971597fda61348b04c6f5e953c

@@ -1,0 +1,100 @@
+From e512ab5249593159e62bd0c74588f7bf9f3d97fb Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Mon, 2 Nov 2026 12:31:22 +0100
+Subject: [PATCH] stacker: renew the camera's BLOB subscription on a new
+ connection to indiserver
+
+Problem: with the camera's images as its input, a stacker whose
+indiserver died and was started again stays "running" and receives no
+image any more, without a word, until the module is loaded again.
+
+Root cause: the module joins the restarted indiserver by itself, on a
+new connection, and that connection starts without the camera's images:
+libindi forgets the BLOB modes it was asked for when it connects
+(BaseClient::connectServer() clears them), indiserver gives a new client
+none, and subscribeToCameraBlob() does nothing for a camera it has
+subscribed to once (mBlobSubscribedCamera, never cleared).
+
+Fix: when the camera is defined on a connection (onNewDevice(), libindi
+calling it for every device a connection defines), the subscription the
+session made is sent again from the module's thread, and logged ("Camera
+BLOB subscription renewed: ... defined again"). Not before the camera is
+defined: an enableBLOB ahead of getProperties restricts the client to
+that device in indiserver.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository), the
+pass stacker:indi: the stacker on the CCD simulator's images, one shot
+of the inspector stacked; indiserver killed, then started again as the
+front does (YA, then YK of the configuration); once the camera is
+connected again, two shots. With this patch: "Camera BLOB subscription
+renewed: CCD Simulator defined again", the two images received and
+stacked, stack size 3, the session running (trial runs 3902, 3906 and
+3909). Without it, the expectations stacker.indi.after and
+stacker.indi.renewed_logged fail, and only they (trial run 3906): the
+session still running, the module connected again and the camera too,
+and no image received, stack size 1 - libindi does not renew the
+subscription by itself. Proved on the base, stacked with the
+series, and with the other patches of L20 and L21.
+
+Rebased on 2579a243 without change.
+
+Lot: L21
+Depends on: none
+---
+ src/modules/stacker/stacker.cpp | 25 +++++++++++++++++++++++++
+ src/modules/stacker/stacker.h   |  3 +++
+ 2 files changed, 28 insertions(+)
+
+diff --git a/src/modules/stacker/stacker.cpp b/src/modules/stacker/stacker.cpp
+index 94f1cc59..23b58a17 100644
+--- a/src/modules/stacker/stacker.cpp
++++ b/src/modules/stacker/stacker.cpp
+@@ -461,6 +461,31 @@ void Stacker::stopFolderWatch()
+     }
+ }
+ 
++void Stacker::onNewDevice(INDI::BaseDevice dp)
++{
++    // On libindi's thread. A device is defined again on every new
++    // connection to indiserver - the module joins a restarted indiserver
++    // by itself - and that connection starts without the camera's
++    // images: libindi forgets the BLOB modes it was asked for at
++    // connectServer(), and indiserver gives a new client none. The
++    // session would stay "running" and receive nothing, without a word.
++    // The subscription subscribeToCameraBlob() made is sent again, from
++    // the module's thread, once the camera is defined on the new
++    // connection - not before: an enableBLOB ahead of getProperties
++    // would restrict the connection to that one device.
++    const QString device = dp.getDeviceName();
++    QMetaObject::invokeMethod(this, [this, device]()
++    {
++        if (mBlobSubscribedCamera.isEmpty() || device != mBlobSubscribedCamera)
++        {
++            return;
++        }
++        setBLOBMode(B_ALSO, device.toStdString().c_str(), nullptr);
++        enableDirectBlobAccess(device.toStdString().c_str(), nullptr);
++        logInfo("Camera BLOB subscription renewed: %1 defined again", {device});
++    }, Qt::QueuedConnection);
++}
++
+ void Stacker::subscribeToCameraBlob(const QString &camera)
+ {
+     if (mBlobSubscribedCamera == camera)
+diff --git a/src/modules/stacker/stacker.h b/src/modules/stacker/stacker.h
+index 425485a9..91b91079 100644
+--- a/src/modules/stacker/stacker.h
++++ b/src/modules/stacker/stacker.h
+@@ -60,6 +60,9 @@ class MODULE_INIT Stacker : public IndiModule
+     private:
+         void updateProperty(INDI::Property property) override;
+         void newBLOB(INDI::PropertyBlob pblob);
++        // Renews the camera BLOB subscription when the camera is defined
++        // again on a new connection to indiserver.
++        void onNewDevice(INDI::BaseDevice dp) override;
+ 
+         // actions.play/pause/stop - see onExternalEvent(). Mirrors
+         // ALS's start/pause/stop_session(): the pipeline threads
+-- 
+2.53.0
+

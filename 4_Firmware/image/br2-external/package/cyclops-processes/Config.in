@@ -1,0 +1,20 @@
+config BR2_PACKAGE_CYCLOPS_PROCESSES
+	bool "cyclops-processes"
+	depends on BR2_aarch64
+	depends on BR2_TOOLCHAIN_USES_GLIBC
+	help
+	  The supervisor and the processes of Cyclops it runs that
+	  are written in Rust: /usr/bin/cyclops-supervisor
+	  (4_Firmware/supervisor/), /usr/bin/cyclops-liaison
+	  (4_Firmware/liaison/), the only writer on the TeenAstro
+	  board's line, and /usr/bin/cyclops-collector
+	  (4_Firmware/collector/), the record of the liaison's socket.
+	  The product image, 4_Firmware/image/README.md.
+
+	  Built by the Rust compiler pinned by the workspace
+	  (4_Firmware/rust-toolchain.toml), not by Buildroot's rust
+	  package: 4_Firmware/ci/image-camera.sh installs it before
+	  make, for the camera's programs and these.
+
+comment "cyclops-processes needs an aarch64 glibc toolchain"
+	depends on !BR2_aarch64 || !BR2_TOOLCHAIN_USES_GLIBC

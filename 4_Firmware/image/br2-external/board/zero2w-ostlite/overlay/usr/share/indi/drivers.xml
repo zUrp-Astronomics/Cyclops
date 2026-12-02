@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SOURCE: cyclops — 4_Firmware/image/br2-external/board/zero2w-ostlite/overlay/usr/share/indi/drivers.xml
+  AUTHOR: engineer
+  DATE: 2026-11-08 (#499)
+  STATUS: active
+
+  The INDI drivers the OST-lite measurement image keeps: the three simulators, and no other driver.
+  Replaces INDI's own drivers.xml (every driver INDI ships), whose entries for the simulators are
+  copied here as they are. ostserver lists the drivers it can start from /usr/share/indi/*.xml
+  (src/controller.cpp, checkIndiDrivers); board/zero2w-ostlite/post-build.sh takes every other
+  driver binary and XML file out of the image.
+-->
+<driversList>
+    <devGroup group="Telescopes">
+        <device label="Telescope Simulator" manufacturer="Simulator">
+            <driver name="Telescope Simulator">indi_simulator_telescope</driver>
+            <version>1.0</version>
+        </device>
+    </devGroup>
+    <devGroup group="CCDs">
+        <device label="CCD Simulator" mdpd="true" manufacturer="Simulator">
+            <driver name="CCD Simulator">indi_simulator_ccd</driver>
+            <version>1.0</version>
+        </device>
+    </devGroup>
+    <devGroup group="Focusers">
+        <device label="Focuser Simulator" manufacturer="Simulator">
+            <driver name="Focuser Simulator">indi_simulator_focus</driver>
+            <version>1.0</version>
+        </device>
+    </devGroup>
+</driversList>

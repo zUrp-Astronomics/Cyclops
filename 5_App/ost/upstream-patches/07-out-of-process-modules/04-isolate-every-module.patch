@@ -1,0 +1,631 @@
+From 54a86614c188bda085d50c741f7f474bcb692717 Mon Sep 17 00:00:00 2001
+From: gehelem <gilles@joag.fr>
+Date: Sat, 10 Oct 2026 15:18:49 +0200
+Subject: [PATCH] Generalize isolation to every module, move crash test to
+ IndiModule, fix #235's otherModuleEvent broadcast
+
+- isModuleTypeIsolated(): every module type is isolated now, no more
+  whitelist - only "globaldatastore" is excluded (hardcoded, confirmed
+  by Gilles: it stays a simple global-values store by design, never
+  isolated).
+- GlobalDatastore mirror (ModuleWorker::start()): a real, independent
+  GlobalDatastore instance per worker, loading the same persisted
+  equipment/location/optic/server rows from the same SQLite file -
+  getGridString()/etc. are non-virtual and read `this`'s own property
+  store, no lightweight IPC proxy can substitute for the real object.
+- "crashtest" property moved from dummy.json to the shared
+  libs/indimodule.json (and its handler from Dummy::onExternalEvent to
+  IndiModule::onExternalEventIndi) - every module gets the deliberate-
+  crash trigger now, not just dummy, to test isolation against any
+  real module type.
+- Issue #235 (inter-module communication), two fixes:
+  - interModuleRequest now flows both ways through the worker socket:
+    a request originating in a worker (otherModuleSetValue() etc.) is
+    forwarded to Controller's own onInterModuleRequest(); a request
+    targeting an isolated module routes through its proxy instead of
+    the findChildren() lookup that would never find it.
+  - otherModuleEvent (the broadcast every module's onOtherModuleEvent
+    override watches, e.g. Sequencer waiting for "FocusDone" from a
+    slave) is now computed worker-side (ModuleWorker::onModuleEvent,
+    exact replica of Controller::onModuleEvent()'s own switch - a
+    different payload shape than the client-facing one, confirmed
+    live against Sequencer::onOtherModuleEvent's own data read) and
+    relayed to every isolated module's worker, not just in-process
+    ones.
+
+Confirmed live by Gilles: a crashed module no longer takes the rest of
+the server down, and a sequence with an isolated slave module now
+progresses correctly. Still open: log forwarding from an isolated
+module to the central log/WS log panel (reported broken, not yet
+investigated).
+
+Rebased on 2579a243: a conflict in libs/indimodule.cpp,
+IndiModule::onExternalEventIndi(), where the base forwards the clicks on
+the mirrored mount, focuser and camera controls (9e4d36c3, dd50a293,
+5fa54295) at the very place this commit moves the crash test to.
+Resolved by keeping both, this commit's crash test first. The lines
+this commit adds are unchanged.
+On e2f899ba: as in "Process isolation POC for dummy", the
+comment this commit writes above isModuleTypeIsolated() came after the
+destructor the base removed (c5853936): the comment is kept, without
+the destructor. The lines this commit adds are unchanged.
+---
+ libs/indimodule.cpp          |  18 +++++
+ libs/indimodule.json         |  17 +++++
+ src/controller.cpp           |  81 +++++++++++++++++++---
+ src/moduleprocessproxy.cpp   |  35 ++++++++++
+ src/moduleprocessproxy.h     |  16 +++++
+ src/modules/dummy/dummy.cpp  |  20 ++----
+ src/modules/dummy/dummy.json |  17 -----
+ src/moduleworker.cpp         | 126 +++++++++++++++++++++++++++++++++--
+ src/moduleworker.h           |  36 +++++++---
+ 9 files changed, 307 insertions(+), 59 deletions(-)
+
+diff --git a/libs/indimodule.cpp b/libs/indimodule.cpp
+index 1e9d3abc..c508df2e 100644
+--- a/libs/indimodule.cpp
++++ b/libs/indimodule.cpp
+@@ -125,6 +125,24 @@ bool IndiModule::onExternalEventIndi(OST::ExtEvent event)
+     QJsonObject p = o["p"].toObject();
+     QJsonObject e = p[event.prpkey].toObject()["e"].toObject();
+ 
++    // Issue #234 ("no fault isolation between modules") - deliberate,
++    // on-demand crash to actually observe/test the problem against any
++    // real module type, not just "dummy" (moved up from there,
++    // libs/indimodule.json's own "crashtest" property - Gilles,
++    // 2026-10-10: "remonte le dans indimodule, pour pouvoir generaliser
++    // mes tests"). Logged first so the crash is unmistakably
++    // recognizable as this trigger in journalctl/server logs, not a
++    // mystery null pointer turning up somewhere else. Remove once the
++    // fault-isolation work this issue is about makes this kind of manual
++    // reproduction unnecessary - not meant to stay permanently.
++    if (event.ev == OST::ExtEvType::SV && event.prpkey == "crashtest" && event.eltkey == "crash")
++    {
++        logWarning("%1: deliberate crash triggered (issue #234, fault-isolation testing) - about to dereference a null pointer", {getModuleName()});
++        int *deliberateNullPointer = nullptr;
++        *deliberateNullPointer = 234;
++        return true;
++    }
++
+     // giveMeMountControls() (issue #284) - forward a click on one of the
+     // mirrored mount-control properties straight to the mount's own INDI
+     // property via the native INDI client API (dp.getSwitch()/getNumber() +
+diff --git a/libs/indimodule.json b/libs/indimodule.json
+index 72937cba..0fd916fa 100644
+--- a/libs/indimodule.json
++++ b/libs/indimodule.json
+@@ -85,6 +85,23 @@
+ 
+         }
+     },
++    "crashtest": {
++        "devcat": "Fault isolation test (issue #234)",
++        "group": "",
++        "permission": 2,
++        "label": "Fault isolation test (issue #234)",
++        "order": "99",
++        "e": {
++            "crash": {
++                "type": "bool",
++                "label": "Crash this module now (deliberate null pointer dereference)",
++                "order": "99",
++                "value": false,
++                "directedit": true,
++                "autoupdate": true
++            }
++        }
++    },
+     "startup": {
+         "level1": "Indi",
+         "level2": "",
+diff --git a/src/controller.cpp b/src/controller.cpp
+index 260ea1ce..22b4402d 100644
+--- a/src/controller.cpp
++++ b/src/controller.cpp
+@@ -259,13 +259,22 @@ Controller::Controller(const QString &webroot, const QString &dbpath,
+ }
+ 
+ 
+-// Whitelist, not a global switch - issue #234 step 1 is a POC scoped to
+-// "dummy" only (see notes/NOTES-backend-module-process-isolation-design.md,
+-// local notes repo, "Déploiement par étapes"). Extend this list once the
+-// POC is confirmed working end to end against a real crash.
++// Every module type is isolated, no per-type opt-in list - Gilles,
++// 2026-10-10, confirming this once the "dummy"-only POC validated the
++// mechanism (crash containment, dm broadcast, GlobalDatastore mirror):
++// "*tous* les modules doivent être isolés sauf globaldatastore, pas
++// besoin de rendre ça paramétrable". "globaldatastore" itself never
++// actually reaches this check in practice (it's constructed directly by
++// Controller's own constructor, never through loadModule()'s normal
++// ML path) - excluded here anyway, defensively, in case that ever
++// changes. GlobalDatastore staying un-isolated is a deliberate,
++// confirmed design choice (it's meant to stay a simple store of global
++// values, not grow INDI/hardware-facing logic of its own - a crash
++// there would be structurally different and more disruptive than in any
++// regular module, see the design note's own "GlobalDatastore" section).
+ bool Controller::isModuleTypeIsolated(const QString &lowerlib) const
+ {
+-    return lowerlib == "dummy";
++    return lowerlib != "globaldatastore";
+ }
+ 
+ // Exact same empty-object shape ModuleJsonDumper() produces for an
+@@ -343,16 +352,34 @@ bool Controller::loadModule(QString lib, QString label, QString profile)
+             }
+         });
+ 
++        // Issue #235 - same slot an in-process module's own
++        // interModuleRequest signal connects to (further down this same
++        // function, for the non-isolated path) - Controller::
++        // onInterModuleRequest() doesn't need to know or care whether the
++        // request came from a worker process or a real in-process
++        // Basemodule, it's the exact same OST::ExtEvent either way.
++        connect(proxy, &ModuleProcessProxy::interModuleRequest, this, &Controller::onInterModuleRequest);
++
++        // Issue #235 - same signal an in-process module's own
++        // onOtherModuleEvent slot connects to (further down this same
++        // function): every otherModuleEvent broadcast, regardless of
++        // which module originated it (in-process or isolated), reaches
++        // this isolated module's own worker too - same as it would reach
++        // any in-process sibling. A module hearing its own broadcast this
++        // way is not new: the in-process wiring already does that too
++        // (Controller doesn't exclude the sender), onOtherModuleEvent
++        // overrides already guard against acting on their own module name.
++        connect(this, &Controller::otherModuleEvent, proxy,
++                [proxy](OST::EvType evt, QString m, QString p, QString e, QVariant data, int line)
++        {
++            proxy->sendOtherModuleEvent(evt, m, p, e, data, line);
++        });
++
+         connect(proxy, &ModuleProcessProxy::moduleEventEnvelope, this, [this](QJsonObject envelope)
+         {
+             wshandler->sendJsonMessage(envelope["clientJson"].toObject());
+             // Same profiles-LOV refresh Controller::onModuleEvent() does
+-            // for an in-process "fs" event - the only piece of that
+-            // function's own internal bookkeeping this first pass
+-            // replicates. NOT replicated yet: the otherModuleEvent
+-            // rebroadcast to sibling modules (the "qa" inter-module query
+-            // mechanism) - a known, documented gap for this POC, see
+-            // moduleprocessproxy.h's own header comment.
++            // for an in-process "fs" event.
+             if (envelope["evt"].toString() == OST::EvToString(OST::EvType::fs))
+             {
+                 QVariantMap r;
+@@ -360,6 +387,24 @@ bool Controller::loadModule(QString lib, QString label, QString profile)
+                 updateControllerData("profiles", r);
+                 updateProfilesLovs(r);
+             }
++            // Issue #235 - rebroadcast exactly like
++            // Controller::onModuleEvent() does for an in-process module's
++            // own event (same otherModuleEvent signal, already connected
++            // to every module including isolated ones - see this
++            // function's own connect() for ModuleProcessProxy::
++            // interModuleRequest just above). Confirmed needed live,
++            // 2026-10-10: a sequencer with an isolated slave focus never
++            // saw "FocusDone" without this - the payload itself was
++            // computed worker-side (ModuleWorker::onModuleEvent), not
++            // reconstructed here, same reasoning as clientJson above.
++            emit otherModuleEvent(
++                static_cast<OST::EvType>(envelope["evtInt"].toInt()),
++                envelope["otherEvtModule"].toString(),
++                envelope["otherEvtProp"].toString(),
++                envelope["otherEvtElt"].toString(),
++                envelope["otherEvtPayload"].toVariant(),
++                envelope["otherEvtLine"].toInt()
++            );
+         });
+ 
+         connect(proxy, &ModuleProcessProxy::crashed, this, [this](QString crashedName, int exitCode)
+@@ -2655,6 +2700,20 @@ void Controller::onInterModuleRequest(OST::ExtEvent event)
+ {
+     Basemodule *pSenderModule = qobject_cast<Basemodule *>(sender());
+ 
++    // Issue #235 - the target of this request (sequencer->guider
++    // "abort", etc.) is an isolated module: route over its own socket
++    // instead of the findChildren lookup below, which would never find
++    // it (it's never a QObject child of this Controller). Works the same
++    // regardless of whether the request itself came from an in-process
++    // module's signal or a worker's own interModuleRequest relay (see
++    // loadModule()'s own connect() for that) - this function doesn't
++    // need to know which.
++    if (mIsolatedModules.contains(event.mod))
++    {
++        mIsolatedModules[event.mod]->sendExternalEvent(event);
++        return;
++    }
++
+     QList<Basemodule *> modules = findChildren<Basemodule *>(event.mod, Qt::FindChildrenRecursively);
+ 
+     if (modules.size() == 0)
+diff --git a/src/moduleprocessproxy.cpp b/src/moduleprocessproxy.cpp
+index d2d9ac00..62ed304b 100644
+--- a/src/moduleprocessproxy.cpp
++++ b/src/moduleprocessproxy.cpp
+@@ -97,6 +97,24 @@ void ModuleProcessProxy::handleIncomingLine(const QByteArray &line)
+         return;
+     }
+ 
++    if (obj["cmd"].toString() == "interModuleRequest")
++    {
++        // Same field shape as sendExternalEvent()'s own outgoing
++        // message below - the worker's module called one of its own
++        // otherModule*() helpers, Controller routes it exactly like an
++        // in-process module's interModuleRequest signal would.
++        OST::ExtEvent event;
++        event.ev = OST::StrToExtEvent(obj["ev"].toString());
++        event.mod = obj["mod"].toString();
++        event.prpkey = obj["prpkey"].toString();
++        event.eltkey = obj["eltkey"].toString();
++        event.lovkey = obj["lovkey"].toString();
++        event.line = obj["line"].toInt();
++        event.data = obj["data"].toObject();
++        emit interModuleRequest(event);
++        return;
++    }
++
+     if (obj.contains("dump")) _fullDump = obj["dump"];
+     emit moduleEventEnvelope(obj);
+ }
+@@ -117,6 +135,23 @@ void ModuleProcessProxy::sendExternalEvent(const OST::ExtEvent &event)
+     _socket->write(bytes);
+ }
+ 
++void ModuleProcessProxy::sendOtherModuleEvent(OST::EvType evt, const QString &mod, const QString &prp,
++                                              const QString &elt, const QVariant &data, int line)
++{
++    if (!_socket || _socket->state() != QLocalSocket::ConnectedState) return;
++    QJsonObject obj;
++    obj["cmd"] = "otherModuleEvent";
++    obj["evt"] = static_cast<int>(evt);
++    obj["mod"] = mod;
++    obj["prp"] = prp;
++    obj["elt"] = elt;
++    obj["data"] = QJsonValue::fromVariant(data);
++    obj["line"] = line;
++    QByteArray bytes = QJsonDocument(obj).toJson(QJsonDocument::Compact);
++    bytes += '\n';
++    _socket->write(bytes);
++}
++
+ void ModuleProcessProxy::requestTerminate()
+ {
+     _terminateRequested = true;
+diff --git a/src/moduleprocessproxy.h b/src/moduleprocessproxy.h
+index ad67a04d..a0faf2c5 100644
+--- a/src/moduleprocessproxy.h
++++ b/src/moduleprocessproxy.h
+@@ -43,6 +43,13 @@ class ModuleProcessProxy : public QObject
+         QJsonValue fullDump() const { return _fullDump; }
+ 
+         void sendExternalEvent(const OST::ExtEvent &event);
++        // Issue #235 - relays a Controller::otherModuleEvent broadcast
++        // (any module's event, in-process or isolated) to this isolated
++        // module's own worker, which calls its module's
++        // onOtherModuleEvent() directly - same as an in-process module's
++        // own direct signal/slot connection to it.
++        void sendOtherModuleEvent(OST::EvType evt, const QString &mod, const QString &prp,
++                                  const QString &elt, const QVariant &data, int line);
+         // Asks the worker to exit cleanly (graceful "cmd":"terminate"
+         // message, same socket); falls back to QProcess::terminate()/
+         // kill() after a short grace period if it doesn't.
+@@ -69,6 +76,15 @@ class ModuleProcessProxy : public QObject
+         // this narrow on purpose (design note: "auto-restart ... pas
+         // activé dans cette étape, mais prévu dans la structure").
+         void crashed(QString moduleName, int exitCode);
++        // Issue #234/#235 - the worker's own module called one of
++        // Basemodule's otherModule*() helpers (otherModuleSetValue() and
++        // friends): its interModuleRequest signal fired locally inside
++        // the worker process, relayed here so Controller can route it the
++        // same way it already does for an in-process module's own
++        // interModuleRequest - connect this straight to Controller's own
++        // onInterModuleRequest(), same slot, same signature, no special
++        // casing needed on the receiving end.
++        void interModuleRequest(OST::ExtEvent event);
+ 
+     private slots:
+         void onNewConnection();
+diff --git a/src/modules/dummy/dummy.cpp b/src/modules/dummy/dummy.cpp
+index b84f7f86..dd47aac6 100644
+--- a/src/modules/dummy/dummy.cpp
++++ b/src/modules/dummy/dummy.cpp
+@@ -244,22 +244,10 @@ Dummy::~Dummy()
+  */
+ void Dummy::onExternalEvent(OST::ExtEvent event)
+ {
+-    // Issue #234 ("no fault isolation between modules") - deliberate,
+-    // on-demand crash to actually observe/demonstrate the problem
+-    // (confirm every other module and every connected client go down
+-    // with it) before any isolation work starts. Logged first so the
+-    // crash is unmistakably recognizable as this trigger in
+-    // journalctl/server logs, not a mystery null pointer turning up
+-    // somewhere else. Remove once the fault-isolation work this issue
+-    // is about makes this kind of manual reproduction unnecessary - not
+-    // meant to stay in dummy permanently.
+-    if (event.ev == OST::ExtEvType::SV && event.prpkey == "crashtest" && event.eltkey == "crash")
+-    {
+-        logWarning("Dummy: deliberate crash triggered (issue #234, fault-isolation testing) - about to dereference a null pointer");
+-        int *deliberateNullPointer = nullptr;
+-        *deliberateNullPointer = 234;
+-        return;
+-    }
++    // The "crashtest" deliberate-crash trigger moved up to
++    // IndiModule::onExternalEventIndi() (libs/indimodule.cpp) - every
++    // module gets it now, not just this one, to test fault isolation
++    // (issue #234) against any module type, not only dummy.
+ 
+     //qDebug() << "Dummy::onExternalEvent" << event.data;
+     //if (getModuleName() != e.module ) return;
+diff --git a/src/modules/dummy/dummy.json b/src/modules/dummy/dummy.json
+index 389f96bb..e87a72b0 100644
+--- a/src/modules/dummy/dummy.json
++++ b/src/modules/dummy/dummy.json
+@@ -626,23 +626,6 @@
+             }
+         }
+     },
+-    "crashtest": {
+-        "devcat": "Fault isolation test (issue #234)",
+-        "group": "",
+-        "permission": 2,
+-        "label": "Fault isolation test (issue #234)",
+-        "order": "99",
+-        "e": {
+-            "crash": {
+-                "type": "bool",
+-                "label": "Crash this module now (deliberate null pointer dereference)",
+-                "order": "99",
+-                "value": false,
+-                "directedit": true,
+-                "autoupdate": true
+-            }
+-        }
+-    },
+     "actions2": {
+         "level1": "Examples",
+         "rule":1,
+diff --git a/src/moduleworker.cpp b/src/moduleworker.cpp
+index c9ca8a5a..fc7d375f 100644
+--- a/src/moduleworker.cpp
++++ b/src/moduleworker.cpp
+@@ -43,18 +43,32 @@ bool ModuleWorker::start()
+         qCritical() << "ModuleWorker: could not instantiate module from" << lowerlib;
+         return false;
+     }
++
++    // GlobalDatastore mirror - see this class's own header comment for
++    // the full reasoning (getGridString()/etc. are non-virtual, a
++    // lightweight IPC proxy can't substitute for the real object). Same
++    // construction Controller itself uses (controller.cpp: fixed name
++    // "GlobalDatastore", label "Global data", profile "default"), reading
++    // from the same SQLite file every module's own dbInit()/loadProfile()
++    // below already does - no collision with the real instance's own
++    // in-process QSqlDatabase connection of the same name, this is a
++    // separate OS process with its own connection registry.
++    _globalDatastoreMirror = new GlobalDatastore("GlobalDatastore", "Global data", "default", QVariantMap());
++    _globalDatastoreMirror->setParent(this);
++    _globalDatastoreMirror->dbInit(_dbPath, "GlobalDatastore");
++    _globalDatastoreMirror->loadProfile("default");
++
+     _mod->setParent(this);
+     _mod->setWebroot(_webroot);
+     _mod->setMinFreePercent(_minFreePercent);
+-    // setGlobalDatastore() deliberately NOT called here - see this
+-    // class's own header comment. Equipment/device resolution on an
+-    // isolated module is a known gap in this first pass.
++    _mod->setGlobalDatastore(_globalDatastoreMirror);
+     _mod->setObjectName(_name);
+     _mod->dbInit(_dbPath, _name);
+     _mod->loadProfile(_profile);
+     _mod->updateProfilesLov();
+ 
+     connect(_mod, &Basemodule::moduleEvent, this, &ModuleWorker::onModuleEvent);
++    connect(_mod, &Basemodule::interModuleRequest, this, &ModuleWorker::onInterModuleRequest);
+ 
+     _socket = new QLocalSocket(this);
+     connect(_socket, &QLocalSocket::connected, this, &ModuleWorker::onConnected);
+@@ -114,6 +128,23 @@ void ModuleWorker::handleIncomingLine(const QByteArray &line)
+         return;
+     }
+ 
++    if (obj["cmd"].toString() == "otherModuleEvent")
++    {
++        // Issue #235 - a Controller::otherModuleEvent broadcast (any
++        // module's event, see ModuleProcessProxy::sendOtherModuleEvent())
++        // - called directly, same effect as an in-process module's own
++        // direct signal/slot connection to this method.
++        _mod->onOtherModuleEvent(
++            static_cast<OST::EvType>(obj["evt"].toInt()),
++            obj["mod"].toString(),
++            obj["prp"].toString(),
++            obj["elt"].toString(),
++            obj["data"].toVariant(),
++            obj["line"].toInt()
++        );
++        return;
++    }
++
+     if (!obj.contains("ev")) return; // not an ExtEvent - ignore unknown messages rather than crash on one
+     OST::ExtEvent event;
+     event.ev = OST::StrToExtEvent(obj["ev"].toString());
+@@ -131,6 +162,10 @@ void ModuleWorker::onModuleEvent(OST::EvType evt, QVariant data, OST::ElementBas
+ {
+     QJsonObject envelope;
+     envelope["evt"] = OST::EvToString(evt);
++    // Raw enum value too - no string->EvType parser exists in common.h
++    // (unlike StrToExtEvent for the client-facing ExtEvType), simplest to
++    // just carry the int across rather than add one only for this.
++    envelope["evtInt"] = static_cast<int>(evt);
+     envelope["module"] = _name;
+     envelope["prop"] = prp ? prp->key() : QString();
+     envelope["elt"] = elt ? elt->key() : QString();
+@@ -140,21 +175,98 @@ void ModuleWorker::onModuleEvent(OST::EvType evt, QVariant data, OST::ElementBas
+     // here, in this process, because this is the one place the live
+     // elt/prp/lov/mod pointers this call needs are actually valid.
+     // Controller only relays it, never reconstructs it.
+-    QJsonValue m = OST::ModuleJsonDumper(evt, data, elt, prp, lov, mod);
++    QJsonValue clientDump = OST::ModuleJsonDumper(evt, data, elt, prp, lov, mod);
+     // Bare dumper result, unwrapped - Controller::getModulesDump() (an
+     // "aa" envelope only) caches exactly this, same shape it would read
+     // from a live Basemodule* for an in-process module. clientJson below
+     // is the wrapped, ready-to-broadcast version for everything else.
+-    if (evt == OST::EvType::aa) envelope["dump"] = m;
++    if (evt == OST::EvType::aa) envelope["dump"] = clientDump;
+     QJsonObject wire;
+     QJsonObject inner;
+-    if (evt != OST::EvType::dm) inner[mod->getModuleName()] = m;
+-    else inner[data.toString()] = m;
++    if (evt != OST::EvType::dm) inner[mod->getModuleName()] = clientDump;
++    else inner[data.toString()] = clientDump;
+     wire[OST::EvToString(evt)] = inner;
+     envelope["clientJson"] = wire;
++
++    // Issue #235 - exact replica of Controller::onModuleEvent()'s own
++    // switch (controller.cpp), computed here because this is the one
++    // place the live elt/prp/lov/mod pointers it needs are actually
++    // valid - Controller relays the result via its existing
++    // otherModuleEvent signal (already wired to every module,
++    // isolated or not), it never reconstructs it. Deliberately
++    // DIFFERENT values than clientJson above for several event types -
++    // confirmed live, 2026-10-10, against Sequencer::onOtherModuleEvent's
++    // own `data.toJsonValue().toObject()["e"]` read: it wants the bare
++    // PropertyJsonDumper result for an "ea", not ModuleJsonDumper's
++    // {"p":{...}}-wrapped one. Keep both switches in sync by hand if
++    // either changes.
++    QString otherEvtModule = mod ? mod->getModuleName() : QString();
++    QString otherEvtProp = prp ? prp->key() : QString();
++    QString otherEvtElt = elt ? elt->key() : QString();
++    int otherEvtLine = 0;
++    QJsonValue otherEvtPayload;
++    switch (evt)
++    {
++        case OST::EvType::dm:
++            otherEvtPayload = otherEvtModule;
++            break;
++        case OST::EvType::ps:
++            otherEvtPayload = prp ? static_cast<int>(prp->state()) : 0;
++            break;
++        case OST::EvType::dp:
++            otherEvtProp = data.toString();
++            break;
++        case OST::EvType::de:
++        case OST::EvType::ee:
++        case OST::EvType::gc:
++        case OST::EvType::gu:
++        case OST::EvType::gd:
++        case OST::EvType::gr:
++        case OST::EvType::aa:
++        case OST::EvType::ev:
++        case OST::EvType::ap:
++        case OST::EvType::ea:
++        {
++            if (prp)
++            {
++                OST::PropertyJsonDumper d(evt, data, elt, prp);
++                mod->getStore()[prp->key()]->accept(&d);
++                otherEvtPayload = d.getResult();
++            }
++            break;
++        }
++        default:
++            otherEvtPayload = clientDump;
++            break;
++    }
++    if (evt == OST::EvType::gu) otherEvtLine = data.toInt();
++    envelope["otherEvtModule"] = otherEvtModule;
++    envelope["otherEvtProp"] = otherEvtProp;
++    envelope["otherEvtElt"] = otherEvtElt;
++    envelope["otherEvtLine"] = otherEvtLine;
++    envelope["otherEvtPayload"] = otherEvtPayload;
++
+     sendEnvelope(envelope);
+ }
+ 
++void ModuleWorker::onInterModuleRequest(OST::ExtEvent event)
++{
++    // Same field shape sendEnvelope()'s ExtEvent messages already use in
++    // the other direction (Controller -> worker) - ModuleProcessProxy's
++    // own handleIncomingLine() rebuilds the exact same OST::ExtEvent from
++    // this on Controller's side.
++    QJsonObject obj;
++    obj["cmd"] = "interModuleRequest";
++    obj["ev"] = OST::ExtEvToString(event.ev);
++    obj["mod"] = event.mod;
++    obj["prpkey"] = event.prpkey;
++    obj["eltkey"] = event.eltkey;
++    obj["lovkey"] = event.lovkey;
++    obj["line"] = event.line;
++    obj["data"] = event.data;
++    sendEnvelope(obj);
++}
++
+ void ModuleWorker::sendRegistration()
+ {
+     QJsonObject obj;
+diff --git a/src/moduleworker.h b/src/moduleworker.h
+index 4bab9fb6..922b7222 100644
+--- a/src/moduleworker.h
++++ b/src/moduleworker.h
+@@ -5,6 +5,7 @@
+ #include <QVariantMap>
+ #include <QJsonObject>
+ #include "basemodule.h"
++#include "globaldatastore.h"
+ 
+ /*!
+  * Worker-process side of module process isolation (issue #234, step 1 -
+@@ -26,14 +27,27 @@
+  *   sent to Controller as a ready-to-broadcast JSON envelope - Controller
+  *   does not need to reconstruct anything, it only relays.
+  *
+- * Deliberately scoped to this one POC path: setGlobalDatastore() is NOT
+- * called here (GlobalDatastore itself stays in-process, not isolated -
+- * design note's own decision). A module whose runtime behaviour actually
+- * reads GlobalDatastore (equipment/device resolution) will not have that
+- * data available yet in this first pass - a known, flagged gap, not
+- * silently swallowed. Logging from an isolated module's own
+- * logInfo()/logWarning()/etc. also does not reach the central log/WS log
+- * panel yet (same reason: out of scope for this first pass).
++ * GlobalDatastore access (equipment/device resolution): getGridString()/
++ * getGridFloat()/getGridInt() (Basemodule's own grid-read utilities,
++ * libs/basemodule.h) are NOT virtual and read the live property store of
++ * whatever object they're called on - a lightweight IPC-backed proxy
++ * cannot substitute for the real GlobalDatastore object by polymorphism
++ * here (see design note's own "Correction" for the full reasoning, this
++ * class's own .cpp for where that was first tried and abandoned).
++ * Instead this class owns a REAL, independent GlobalDatastore instance
++ * (same constructor Controller itself uses) that loads the same
++ * persisted equipment/location/optic/server rows straight from the same
++ * SQLite file every module already reads its own profile from - no IPC
++ * needed for this part at all. Known gap: it's loaded once, at startup;
++ * a change made to GlobalDatastore's data *while this module is already
++ * running* is not reflected here until the module is reloaded. It also
++ * opens its own independent INDI client connection (GlobalDatastore's
++ * own giveMeADevice("gps", ...)) - harmless overhead an INDI server is
++ * designed to handle, not something this module actually needs.
++ *
++ * Logging from an isolated module's own logInfo()/logWarning()/etc. does
++ * not reach the central log/WS log panel yet - out of scope for this
++ * pass, a separate, still-open gap.
+  *
+  * Framing: newline-delimited JSON on the QLocalSocket in both
+  * directions - QJsonDocument::toJson(Compact) never embeds a raw '\n',
+@@ -61,6 +75,11 @@ class ModuleWorker : public QObject
+         void onDisconnected();
+         void onModuleEvent(OST::EvType evt, QVariant data, OST::ElementBase *elt,
+                             OST::PropertyBase *prp, OST::LovBase *lov, Basemodule *mod);
++        // Issue #235 - this module called one of its own otherModule*()
++        // helpers (otherModuleSetValue() and friends, libs/basemodule.cpp)
++        // - relayed to Controller so it can route it to whatever module
++        // was actually targeted, in-process or isolated.
++        void onInterModuleRequest(OST::ExtEvent event);
+ 
+     private:
+         void sendEnvelope(const QJsonObject &obj);
+@@ -74,6 +93,7 @@ class ModuleWorker : public QObject
+         QString _socketPath;
+         QLocalSocket *_socket = nullptr;
+         Basemodule *_mod = nullptr;
++        GlobalDatastore *_globalDatastoreMirror = nullptr;
+         QByteArray _recvBuffer;
+ };
+ #endif

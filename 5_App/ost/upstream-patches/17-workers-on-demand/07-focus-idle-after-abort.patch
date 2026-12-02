@@ -1,0 +1,46 @@
+From 1af6313adaabd175f63d030707fff67809c75ec5 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Sun, 8 Nov 2026 21:49:33 +0100
+Subject: [PATCH] focus: report the state idle after an abort
+
+Problem: an autofocus aborted by the sequencer (it sends abortfocus at each
+stop) leaves the module's state at Busy for ever: abortfocus and SMAbort
+never call setStateEvent, and a module that looks busy cannot be rested.
+
+Fix: both set the state back to Ok, "idle" (not "ready", which the sequencer
+takes as the end of an autofocus).
+
+Verification: OST's bench, part ondemand: a focus aborted during an autofocus
+goes to rest after its delay (ondemand.abort_rests); fails without this patch.
+
+Rebased on 2579a243: the same lines, their context moved (src/modules/focus/focus.cpp, as 856fcb47 and 6f39efa4 left it).
+
+Lot: L17
+Depends on: none
+---
+ src/modules/focus/focus.cpp | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/src/modules/focus/focus.cpp b/src/modules/focus/focus.cpp
+index 4b941b9a..2f5dd134 100644
+--- a/src/modules/focus/focus.cpp
++++ b/src/modules/focus/focus.cpp
+@@ -98,6 +98,7 @@ void Focus::onExternalEvent(OST::ExtEvent event)
+                 _loopRunning = false;
+                 pMachine->submitEvent("abort");
+                 pMachine->stop();
++                setStateEvent(OST::Ok, "idle", "abort", "focus aborted");
+             }
+         }
+         if (event.eltkey == "loop" && getBool(event.prpkey, event.eltkey))
+@@ -265,6 +266,7 @@ void Focus::SMAbort()
+     pMachine->stop();
+     getEltBool("actions", "autofocus")->setValue(false, false);
+     getEltBool("actions", "abortfocus")->setValue(false, true);
++    setStateEvent(OST::Ok, "idle", "abort", "focus aborted");
+ }
+ 
+ void Focus::setupMachineConnections()
+-- 
+2.53.0
+

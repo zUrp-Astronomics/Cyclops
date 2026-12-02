@@ -1,0 +1,41 @@
+From 57a9bc561242fec34b4ff555bcaf239d884c81a4 Mon Sep 17 00:00:00 2001
+From: gehelem <gilles@joag.fr>
+Date: Sat, 10 Oct 2026 12:34:35 +0200
+Subject: [PATCH] Add Controller::logCritical(), use it for a crashed isolated
+ module
+
+Same two-overload pattern as logInfo()/logError()/logDebug() - logs
+locally (OST::LogLevel::Critical) and broadcasts to WS clients. The
+isolated-module crash handler (issue #234) now uses this instead of
+logError(): a module going down entirely is severe enough to deserve
+the frontend's most visible treatment, not blend into routine error
+chatter.
+
+Rebased on 2579a243 without change.
+On e2f899ba: Controller::logCritical(), its two overloads in
+controller.cpp and controller.h, is already in the base (563acd88,
+this commit's method cherry-picked without its call site). The
+rebase leaves them out of this commit, which keeps its call site:
+the crashed isolated module logged at the critical level.
+
+Changelog: changed
+---
+ src/controller.cpp | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/src/controller.cpp b/src/controller.cpp
+index 8640bc00..260ea1ce 100644
+--- a/src/controller.cpp
++++ b/src/controller.cpp
+@@ -364,7 +364,10 @@ bool Controller::loadModule(QString lib, QString label, QString profile)
+ 
+         connect(proxy, &ModuleProcessProxy::crashed, this, [this](QString crashedName, int exitCode)
+         {
+-            logError("Module %1 crashed (isolated worker process, exit code %2) - removed, every other module and every client connection kept running", {crashedName, QString::number(exitCode)});
++            // Critical, not just Error (Gilles, 2026-10-10): a module
++            // crashing is severe enough to deserve the frontend's most
++            // visible treatment, not blend into routine error chatter.
++            logCritical("Module %1 crashed (isolated worker process, exit code %2) - removed, every other module and every client connection kept running", {crashedName, QString::number(exitCode)});
+             ModuleProcessProxy *p = mIsolatedModules.take(crashedName);
+             QString lowerclass = p ? p->className().toLower() : QString();
+             if (!lowerclass.isEmpty())

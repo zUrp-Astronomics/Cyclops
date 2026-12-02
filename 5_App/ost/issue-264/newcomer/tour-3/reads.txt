@@ -1,0 +1,73 @@
+# files read (0 distinct, 0 Read calls)
+# files named in Bash commands (50)
+.gitignore
+.gitlab-ci.yml
+CMakeLists.txt
+buildme.sh
+documentation/content/dev/_index.fr.md
+documentation/content/dev/dev-client/client-messages.fr.md
+documentation/content/dev/dev-client/structure.fr.md
+documentation/content/dev/dev-module/_index.fr.md
+documentation/content/dev/dev-module/data.fr.md
+documentation/content/dev/dev-module/events.fr.md
+documentation/content/dev/dev-module/messages.fr.md
+documentation/content/dev/dev-module/new-module.fr.md
+documentation/content/dev/dev-module/pitfalls.fr.md
+documentation/content/dev/dev-module/properties.fr.md
+documentation/content/dev/dev-module/skeleton.fr.md
+documentation/content/dev/dev-server/_index.fr.md
+front/js/render.js
+front/js/wizard.js
+libs/basemodule.cpp
+libs/basemodule.h
+libs/basemodule.json
+libs/datastore.cpp
+libs/datastore.h
+libs/dbmanager.h
+libs/indimodule.cpp
+libs/indimodule.h
+libs/indimodule.json
+libs/model/element/common.h
+libs/model/element/elementfloat.cpp
+libs/model/element/elementfloat.h
+libs/model/element/elementtemplate.h
+libs/model/property/propertybase.cpp
+libs/model/property/propertybase.h
+libs/model/property/propertymulti.cpp
+libs/model/property/propertymulti.h
+libs/utils/elementfactory.cpp
+libs/utils/elementjsondumper.cpp
+libs/utils/elementupdate.cpp
+libs/utils/propertyfactory.cpp
+src/controller.cpp
+src/modules/dummy/dummy.cpp
+src/modules/dummy/dummy.h
+src/modules/dummy/dummy.qrc
+src/modules/meteo/meteo.cpp
+src/modules/meteo/meteo.h
+src/modules/meteo/meteo.json
+src/ost.cpp
+src/translations/ost_fr.ts
+src/version.cc.in
+src/wshandler.cpp
+# greps (0)
+# globs (0)
+# bash commands (17)
+ls -la && find . -name '*.fr.md' | head -100 && find . -name '*.fr.md' | wc -l && ls src src/modules 2>/dev/null | head -80
+cd /home/dev/ost/documentation/content/dev && wc -l dev-module/*.fr.md dev-server/*.fr.md dev-client/*.fr.md _index.fr.md; for f in _index.fr.md dev-module/_index.fr.md dev-module/new-module.fr.md dev-module/skeleton.fr.md dev-module/properties.fr.md; do echo "=== $f"; cat $f; done
+for f in dev-module/pitfalls.fr.md dev-module/messages.fr.md dev-module/events.fr.md dev-module/data.fr.md dev-server/_index.fr.md; do echo "=== $f"; cat $f; done
+cd /home/dev/ost/src/modules && ls -la dummy parkmanager blindpec meteo; cat dummy/dummy.h dummy/dummy.cpp; cd /home/dev/ost; grep -n -i 'dummy\|parkmanager\|blindpec' -r CMakeLists.txt src/controller.* src/ost.cpp .gitlab-ci.yml debian arch CI buildme.sh 2>/dev/null | head -60
+cd /home/dev/ost; cat src/modules/dummy/dummy.h; sed -n 1,140p src/modules/dummy/dummy.cpp; grep -n 'onExternalEvent' -A45 src/modules/dummy/dummy.cpp | sed -n 1,110p; cat src/modules/dummy/dummy.qrc
+cd /home/dev/ost; grep -n -i 'dummy\|meteo\|OST_RUNTIME_TARGETS\|parkmanager\|AUTORCC\|AUTOMOC\|version.cc\|Generate-version\|generate-version' CMakeLists.txt; grep -rn -il 'meteo' --include='*' . 2>/dev/null | grep -v -E '^./(documentation|front/node_modules|QtZeroConf|CHANGELOG)' | head -40; ls libs libs/* | head -80
+cd /home/dev/ost; sed -n 1,110p CMakeLists.txt; sed -n 360,385p CMakeLists.txt; sed -n 590,760p CMakeLists.txt; grep -n -i 'meteo' libs/indimodule.h front/js/wizard.js | head; grep -n 'version' -i CMakeLists.txt | head -40; grep -n 'dummy' -i .gitlab-ci.yml buildme.sh debian/* arch/* CI/* .github -r | head; cat .gitignore | head -60
+cd /home/dev/ost; cat libs/basemodule.h; grep -n 'giveMeAState\|giveMeAnActions' -A22 libs/basemodule.cpp | sed -n 1,90p; grep -n 'setStateEvent' -A25 libs/basemodule.cpp | sed -n 1,60p; grep -n 'onExternalEventRoot' -A130 libs/basemodule.cpp | sed -n 1,230p
+cd /home/dev/ost; ls libs/model libs/model/* | head -60; grep -n 'float\|Float' libs/model/*factory* | head -40; cat libs/model/elementfloat.h 2>/dev/null | head -60; grep -n 'onExternalEvent\|ExtEvent' -B2 -A30 libs/indimodule.cpp | sed -n 1,120p; cat libs/basemodule.json | head -40; cat libs/indimodule.json | head -60; grep -n 'indimodule.h' -r libs/indimodule.h; grep -n -i 'meteo' -B3 -A3 libs/indimodule.h | head -30
+cd /home/dev/ost; sed -n 196,420p libs/basemodule.cpp; cat libs/model/element/elementfloat.h libs/model/element/elementfloat.cpp; sed -n 1,140p libs/model/element/elementtemplate.h; grep -n 'float' -B2 -A30 libs/datastore.cpp | sed -n 1,160p
+cd /home/dev/ost; cat libs/model/property/propertymulti.h | sed -n 1,140p; grep -n 'setAll\|::setElt\|::setState' -A45 libs/model/property/propertymulti.cpp | sed -n 1,190p; grep -n 'setState' -A12 libs/model/property/propertybase.cpp libs/model/property/propertybase.h | sed -n 1,50p; python3 -I -c "\nimport json\nd=json.load(open('libs/indimodule.json'));print(list(d['p']))"; grep -n 'getFloat\|getEltFloat\|giveMeAnActions' -A8 libs/*.h libs/indimodule.cpp | sed -n 1,70p; cat src/modules/meteo/meteo.json | sed -n 1,60p;sed -n 1,40p src/modules/meteo/meteo.cpp
+cd /home/dev/ost/documentation/content/dev/dev-client; grep -n -i '"SV"\|"SA"\|SV\b' client-messages.fr.md | head -30; sed -n 1,90p client-messages.fr.md; grep -n -i 'float\|autoupdate\|directedit\|format' structure.fr.md | head -50; grep -n -i 'ready\|statedescription\|signals' *.fr.md | head -30; cd /home/dev/ost; grep -n '"max"\|min\b\|Min\|Max' front/js/render.js | head -30
+cd /home/dev/ost; grep -n 'class ElementTemplateNumeric' -A110 libs/model/element/elementtemplate.h | grep -v '^\S*\s*\*' | sed -n 1,120p; grep -rn 'mUseMinMax\|setMinMax\|useMinMax\|getMax\|getMin\|\bmMin\b' libs --include=*.h --include=*.cpp | grep -v stellarsolver | head -30; grep -n 'float' -i libs/utils/elementfactory* libs/utils/*visitor* 2>/dev/null | head; ls libs/utils; sed -n 133,190p documentation/content/dev/dev-client/client-messages.fr.md
+cd /home/dev/ost; sed -n 95,135p libs/utils/elementfactory.cpp; grep -n 'ElementFloat' -A22 libs/utils/elementupdate.cpp | sed -n 1,40p; grep -n 'ElementBool' -A25 libs/utils/elementupdate.cpp | sed -n 1,40p; sed -n 164,215p libs/model/property/propertymulti.cpp; cat libs/utils/propertyfactory.cpp | sed -n 1,110p; grep -n 'ElementFloat' -A24 libs/utils/elementjsondumper.cpp | sed -n 1,50p; grep -n 'OnEltEvent' -A14 libs/model/property/propertymulti.cpp | sed -n 1,40p
+cd /home/dev/ost; grep -n 'libost\|toLower\|className\|QLibrary\|dlopen\|"initialize"\|createmodule\|getModuleInfo\|QDirIterator\|eltkey\|prpkey' src/controller.cpp libs/basemodule.cpp | sed -n 1,50p; grep -n 'loadOstPropertiesFromFile' -A40 libs/datastore.cpp | sed -n 1,70p; grep -n 'virtual.*= *0' libs/indimodule.h libs/basemodule.h libs/dbmanager.h libs/datastore.h; cat src/modules/meteo/meteo.h; cat src/version.cc.in | head -30; grep -rn 'ostmeteo\|libostmeteo\|ostparkmanager' --include='*' -l . 2>/dev/null | grep -v -E 'front/node_modules|^./documentation/themes' | head; grep -n 'libost' -r debian cmake arch 2>/dev/null | head; sed -n 1,40p src/modules/meteo/meteo.cpp >/dev/null; grep -n 'parms\b' -m3 libs/basemodule.cpp; grep -n '"result"\|"focal"\|"actions"' libs/indimodule.cpp libs/basemodule.cpp | head -20; grep -n 'ExtEvent' -A12 libs/model/element/common.h | sed -n 1,40p
+cd /home/dev/ost; grep -rn 'libost\|"initialize"\|availableModuleLibs\b.*=' src libs/*.cpp --include=*.cpp --include=*.h | grep -v 'QVariantMap availableModuleLibs)\|modules/' | head -20; grep -n 'ostmeteo\|ostparkmanager' src/translations/ost_fr.ts | head; sed -n 340,395p front/js/render.js; grep -n 'format' front/js/render.js | head -20; grep -n 'void log\(Debug\|Info\|Warning\|Error\)\|logError(' libs/*.h | head; grep -n '"parms"' libs/indimodule.cpp libs/basemodule.cpp | head; grep -n 'enum State' -A8 libs/model/element/common.h; grep -n 'StateToInt' -A12 libs/model/element/common.h | head -24; grep -n 'IntToRule' -A10 libs/model/element/common.h | head -16; grep -n 'mAutoUpdate\|autoUpdate\|setAutoUpdate' libs/model/property/*.h libs/utils/propertyfactory.cpp | head; awk 'NR>=225 && /onExternalEventIndi|return (true|false)/' libs/indimodule.cpp | sed -n 1,30p; grep -n 'return true;\s*$' libs/indimodule.cpp | sed -n 1,12p; sed -n 355,420p libs/indimodule.cpp | grep -n 'return' | head
+cd /home/dev/ost; sed -n 235,300p src/controller.cpp; sed -n 915,975p src/controller.cpp; python3 -I -c "import json;d=json.load(open('src/modules/maxexposure/maxexposure.json'));print({k:list(v['e']) for k,v in d['p'].items()})"; grep -n 'maxexposure' CMakeLists.txt; grep -n 'SV\b\|"SA"\|prpkey\|eltkey' src/controller.cpp src/wshandler.cpp | head -20; grep -n 'setMetadata' -A8 libs/*.cpp | head -20; ls documentation/content/ostmodules
+# outside the tree (0):

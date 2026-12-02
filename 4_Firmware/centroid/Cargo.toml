@@ -1,0 +1,25 @@
+# SOURCE: cyclops — 4_Firmware/centroid/Cargo.toml
+# AUTHOR: engineer
+# DATE: 2026-10-19
+# STATUS: active
+#
+# The centroid without threshold of one star in a window (#277): a round Gaussian integrated over
+# each pixel, fitted by Levenberg-Marquardt to every pixel with its noise, on a sigma-clipped
+# background of the window's frame (after PHD2), with the covariance of its position, its flux,
+# its FWHM, Simonetti's SNR and its flags. A brick of the core, ring 0 (the workshop's
+# `plans/anneaux-noyau.md`), at the sensor's edge. std only: an erf, a 4 × 4 Cholesky and a
+# Levenberg-Marquardt are a few hundred lines.
+
+[package]
+name = "cyclops-centroid"
+version = "0.1.0"
+description = "The centroid without threshold of a star in a window, with its covariance, flux, FWHM, SNR and flags"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+
+[lints]
+workspace = true

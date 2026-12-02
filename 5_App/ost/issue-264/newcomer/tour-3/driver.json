@@ -1,0 +1,1 @@
+{"lib": "maxexposure", "label": "Max exposure", "module": "Maxexposure", "cmake_target": "ostmaxexposure", "param": ["parms", "focal"], "action": ["actions", "compute"], "result": ["result", "maxexposure"]}

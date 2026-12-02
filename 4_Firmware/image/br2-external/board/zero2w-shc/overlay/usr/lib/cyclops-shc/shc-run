@@ -1,0 +1,68 @@
+#!/bin/sh
+# SOURCE: cyclops — 4_Firmware/image/br2-external/board/zero2w-shc/overlay/usr/lib/cyclops-shc/shc-run
+# AUTHOR: engineer
+# DATE: 2026-10-16 (#109)
+# STATUS: active
+#
+# Runs TeenAstro's hand controller (/usr/bin/shc_cyclops_teenastro, 4_Firmware/shc_cyclops_teenastro/)
+# on the HAT, straight on the mount's hand-controller port, the Pi's UART, as on its own board — and
+# keeps it running. Started in the background by /etc/init.d/S35shc.
+#
+# 1. The HAT's devices, before the hand controller starts:
+#    - `spidev` is loaded by name: the device tree's SPI nodes (`compatible = "spidev"`) give a
+#      module alias, of:NspidevT(null)Cspidev, that the module does not declare (it declares
+#      spi:spidev), so mdev does not load it; once loaded, it binds to them by their name;
+#    - /dev/spidev0.0 (the screen) and /dev/gpiochip0 (its DC and RST, the joystick) are waited
+#      for, DEVICE_WAIT seconds at most (the SPI controller's module comes from mdev's coldplug, and
+#      its devices after it). Missing after that, it is logged and the hand controller starts all the
+#      same: it logs which device it lacks (the screen dark, or no keys) and keeps the mount's line.
+# 2. The hand controller, on /dev/ttyAMA0 (MOUNT_PORT), at 57 600 bauds (its own: the rate its .ino
+#    passes), its EEPROM in /var/lib/cyclops-shc/eeprom.bin (on the card: the root filesystem is
+#    read-write; deleted, the hand controller starts from its factory state). It identifies the
+#    mount at start; when it cannot — the mount off, or not answering — it says so and restarts
+#    itself, until the mount answers (its own code: src/main.cpp). It restarts itself too when its
+#    own code asks for a reset (a setting that needs one, a mount lost: ESP.reset()).
+# 3. Its standard output and errors go to syslog, tagged `shc` (/var/log/messages, in RAM, bounded
+#    by syslogd's rotation: /etc/default/syslogd). If the program itself ends — a crash, or the exit
+#    status 75 it gives when it cannot restart itself — this script logs its status (tag `shc-run`)
+#    and starts it again RESTART_SECONDS (2) later, without end.
+#
+# The variables are for the tests on a PC (ci/shc-run-check.sh); the card uses the defaults.
+
+PROGRAM="${PROGRAM:-/usr/bin/shc_cyclops_teenastro}"
+MOUNT_PORT="${MOUNT_PORT:-/dev/ttyAMA0}"
+EEPROM_DIR="${EEPROM_DIR:-/var/lib/cyclops-shc}"
+SPI_DEVICE="${SPI_DEVICE:-/dev/spidev0.0}"
+GPIO_CHIP="${GPIO_CHIP:-/dev/gpiochip0}"
+DEVICE_WAIT="${DEVICE_WAIT:-10}"
+RESTART_SECONDS="${RESTART_SECONDS:-2}"
+MODPROBE="${MODPROBE:-modprobe}"
+LOGGER="${LOGGER:-logger}"
+
+say() { "$LOGGER" -t shc-run "$*"; }
+
+# 1. The HAT.
+out="$("$MODPROBE" spidev 2>&1)" || say "modprobe spidev failed: $out"
+waited=0
+while { [ ! -c "$SPI_DEVICE" ] || [ ! -c "$GPIO_CHIP" ]; } && [ "$waited" -lt "$DEVICE_WAIT" ]; do
+	sleep 1
+	waited=$((waited + 1))
+done
+for dev in "$SPI_DEVICE" "$GPIO_CHIP"; do
+	if [ -c "$dev" ]; then
+		say "$dev present"
+	else
+		say "$dev missing after ${DEVICE_WAIT} s: the hand controller starts without it"
+	fi
+done
+
+# 2. and 3. The hand controller, started again whenever it ends.
+mkdir -p "$EEPROM_DIR"
+set -o pipefail
+while :; do
+	say "starting $PROGRAM on $MOUNT_PORT"
+	"$PROGRAM" --serial "$MOUNT_PORT" --eeprom "$EEPROM_DIR/eeprom.bin" 2>&1 | "$LOGGER" -t shc
+	status=$?
+	say "$PROGRAM ended with status $status, started again in ${RESTART_SECONDS} s"
+	sleep "$RESTART_SECONDS"
+done

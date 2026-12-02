@@ -1,0 +1,107 @@
+From 06a372b89095352161517ce89d1172b2c0239ef7 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Tue, 10 Nov 2026 16:27:52 +0100
+Subject: [PATCH] worker: a test hook that answers the first DU late
+
+Problem: a DU waits 1 s for each worker's answer (requestFreshDump()), and an
+answer that comes later is taken for the answer of the next DU. A worker
+held in its event loop for longer, or slow, would answer late; the bench has
+no such worker, and the fix (the next patch) needs one to be proved. A
+stopped worker does not do: once it goes on, it reads both requests at once
+and answers both together, and which answer the proxy keeps then depends on
+how the bytes are read.
+
+Fix: OST_TEST_DELAY_FIRST_DUMP_ANSWER, a test hook of the worker for OST's
+bench, never set otherwise: the worker's first answer to a DU, as of its
+request, is held until the next request (3 s at most), then sent alone; the
+next answer follows 300 ms later. The order of the answers is kept, and they
+never arrive in one read.
+
+Verification: OST's bench, part envelope (envelope.dump_late): with the hook,
+a new inspector's first DU waits its 1 s and leaves it out (null), five times
+out of five; without this patch, it is answered at once.
+
+Rebased on 2579a243 without change.
+
+Lot: L5
+Depends on: L5.3 05-core-module-boundary/03-one-versioned-envelope.patch (the worker's answer to a DU)
+---
+ src/moduleworker.cpp | 36 ++++++++++++++++++++++++++++++++++++
+ src/moduleworker.h   |  7 +++++++
+ 2 files changed, 43 insertions(+)
+
+diff --git a/src/moduleworker.cpp b/src/moduleworker.cpp
+index 4fddedca..b91c26ff 100644
+--- a/src/moduleworker.cpp
++++ b/src/moduleworker.cpp
+@@ -261,6 +261,7 @@ void ModuleWorker::handleMessage(const QJsonObject &obj)
+             // client): this one must go back only to whoever asked, never
+             // broadcast. Straight from the live _mod pointer, nothing
+             // cached.
++            if (holdDumpAnswerForTest(obj)) return;
+             sendEnvelope(dumpAnswer(OST::Envelope::RequestDump::fromJson(obj)));
+             return;
+         }
+@@ -341,6 +342,41 @@ QJsonObject ModuleWorker::dumpAnswer(const OST::Envelope::RequestDump &request)
+             nullptr, _mod)).toJson();
+ }
+ 
++// A test hook, for OST's bench (OST_TEST_DELAY_FIRST_DUMP_ANSWER): a slow
++// worker, whose answer to a DU comes after the controller has stopped waiting
++// for it. The first request's answer, as of its request, is held until the
++// next request comes (3 s at most), then sent alone; the next request is
++// answered 300 ms after it, so that the two never arrive in one read. Never
++// set otherwise.
++bool ModuleWorker::holdDumpAnswerForTest(const QJsonObject &request)
++{
++    if (_dumpAnswerReplay || !qEnvironmentVariableIsSet("OST_TEST_DELAY_FIRST_DUMP_ANSWER")) return false;
++    if (!_dumpRequestSeen)
++    {
++        _dumpRequestSeen = true;
++        _heldDumpAnswer = dumpAnswer(OST::Envelope::RequestDump::fromJson(request));
++        QTimer::singleShot(3000, this, &ModuleWorker::releaseHeldDumpAnswer);
++        return true;
++    }
++    if (_heldDumpAnswer.isEmpty()) return false;
++    releaseHeldDumpAnswer();
++    QTimer::singleShot(300, this, [this, request]()
++    {
++        _dumpAnswerReplay = true;
++        handleMessage(request);
++        _dumpAnswerReplay = false;
++    });
++    return true;
++}
++
++void ModuleWorker::releaseHeldDumpAnswer()
++{
++    if (_heldDumpAnswer.isEmpty()) return;
++    sendEnvelope(_heldDumpAnswer);
++    _heldDumpAnswer = QJsonObject();
++    if (_socket) _socket->flush();
++}
++
+ void ModuleWorker::sendFullDump()
+ {
+     onModuleEvent(OST::EvType::aa, QVariant(), nullptr, nullptr, nullptr, _mod);
+diff --git a/src/moduleworker.h b/src/moduleworker.h
+index 925f18b5..d1627a5c 100644
+--- a/src/moduleworker.h
++++ b/src/moduleworker.h
+@@ -147,6 +147,13 @@ class ModuleWorker : public QObject
+         // The answer to a DU's request: the module's dump, now.
+         QJsonObject dumpAnswer(const OST::Envelope::RequestDump &request) const;
+         void handleMessage(const QJsonObject &message);
++        // A test hook (OST_TEST_DELAY_FIRST_DUMP_ANSWER): a slow worker's
++        // answers to the DU, holdDumpAnswerForTest().
++        bool holdDumpAnswerForTest(const QJsonObject &request);
++        void releaseHeldDumpAnswer();
++        bool _dumpRequestSeen = false;
++        bool _dumpAnswerReplay = false;
++        QJsonObject _heldDumpAnswer;
+ 
+         QString _lib, _name, _label, _profile, _webroot, _dbPath;
+         int _minFreePercent;
+-- 
+2.53.0
+

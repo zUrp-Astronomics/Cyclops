@@ -1,0 +1,146 @@
+From 5ee99b6744592175c7d6ffdfd21db04154e154c2 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Mon, 9 Nov 2026 06:13:04 +0100
+Subject: [PATCH] globaldatastore: publish the time of the GPS chosen
+
+Problem: the sky has no time source without a navigator.
+
+Root cause: only a navigator publishes gpstime.
+
+Fix: gpstime (date, time, UTC offset) of the device chosen in devices.gps,
+absent until it publishes a valid time and withdrawn with the device,
+guarded as the position.
+
+Verification: part `position` of the bench, gps_time_published,
+gps_time_within_90s, no_driver_no_time. Without this patch gps_time_published fails, and no time is published
+(trial run 4672).
+
+Rebased on 2579a243 without change.
+
+Lot: L14
+Depends on: L14.2 14-sky-without-navigator/02-mount-position.patch (the hooks on libindi's thread)
+---
+ src/globaldatastore.cpp | 59 ++++++++++++++++++++++++++++++++++++++---
+ src/globaldatastore.h   |  1 +
+ 2 files changed, 57 insertions(+), 3 deletions(-)
+
+diff --git a/src/globaldatastore.cpp b/src/globaldatastore.cpp
+index 5a94cf08..b00b4761 100644
+--- a/src/globaldatastore.cpp
++++ b/src/globaldatastore.cpp
+@@ -48,6 +48,50 @@ void GlobalDatastore::readFollowed(INDI::Property property)
+             publishPosition(raValue, decValue);
+         }, Qt::QueuedConnection);
+     }
++    if (strcmp(property.getName(), "TIME_UTC") == 0
++            && property.getDeviceName() == getString("devices", "gps"))
++    {
++        INDI::PropertyText utc = property;
++        auto *when = utc.isValid() ? utc.findWidgetByName("UTC") : nullptr;
++        auto *offset = utc.isValid() ? utc.findWidgetByName("OFFSET") : nullptr;
++        if (!when || !offset)
++        {
++            logWarning("TIME_UTC update missing UTC/OFFSET widget, skipping");
++            return;
++        }
++        QDateTime moment = QDateTime::fromString(QString::fromUtf8(when->text), Qt::ISODate);
++        if (!moment.isValid()) return; // a driver that has no fix yet sends it empty
++        QDate date = moment.date();
++        QTime time = moment.time();
++        double hours = QString::fromUtf8(offset->text).toDouble();
++        QMetaObject::invokeMethod(this, [this, date, time, hours]()
++        {
++            publishGpsTime(date, time, hours);
++        }, Qt::QueuedConnection);
++    }
++}
++
++void GlobalDatastore::publishGpsTime(const QDate &date, const QTime &time, double offset)
++{
++    if (!getStore().contains("gpstime"))
++    {
++        auto *pm = new OST::PropertyMulti("gpstime", "GPS Date and time", OST::ReadOnly, "Control", "", "Control0060",
++                                          false, false);
++        auto *eltOffset = new OST::ElementFloat("offset", "UTC offset", "10", "");
++        eltOffset->setValue(offset, false);
++        pm->addElt(eltOffset);
++        auto *eltDate = new OST::ElementDate("date", "Date", "20", "");
++        eltDate->setValue(date, false);
++        pm->addElt(eltDate);
++        auto *eltTime = new OST::ElementTime("time", "Time", "30", "");
++        eltTime->setValue(time, false);
++        pm->addElt(eltTime);
++        createProperty(pm);
++        return;
++    }
++    getEltDate("gpstime", "date")->setValue(date, false);
++    getEltFloat("gpstime", "offset")->setValue(offset, false);
++    getEltTime("gpstime", "time")->setValue(time, true);
+ }
+ 
+ void GlobalDatastore::publishPosition(double ra, double dec)
+@@ -82,6 +126,9 @@ void GlobalDatastore::forgetFollowed(const QString &device)
+         if (getStore().contains("mountposition")
+                 && (device.isEmpty() || device == getString("devices", "mount")))
+             deleteOstProperty("mountposition");
++        if (getStore().contains("gpstime")
++                && (device.isEmpty() || device == getString("devices", "gps")))
++            deleteOstProperty("gpstime");
+     }, Qt::QueuedConnection);
+ }
+ 
+@@ -103,7 +150,7 @@ void GlobalDatastore::connectChosen(const QString &device)
+ 
+ bool GlobalDatastore::isChosen(const QString &device)
+ {
+-    return device == getString("devices", "mount");
++    return device == getString("devices", "mount") || device == getString("devices", "gps");
+ }
+ 
+ void GlobalDatastore::onNewProperty(INDI::Property property)
+@@ -120,7 +167,7 @@ void GlobalDatastore::onUpdateProperty(INDI::Property property)
+ 
+ void GlobalDatastore::onRemoveProperty(INDI::Property property)
+ {
+-    if (strcmp(property.getName(), "EQUATORIAL_EOD_COORD") == 0)
++    if (strcmp(property.getName(), "EQUATORIAL_EOD_COORD") == 0 || strcmp(property.getName(), "TIME_UTC") == 0)
+         forgetFollowed(property.getDeviceName());
+ }
+ 
+@@ -188,7 +235,7 @@ void GlobalDatastore::onExternalEvent(OST::ExtEvent event)
+ 
+     /* another mount chosen: what the previous one said no longer holds */
+     if (event.ev == OST::ExtEvType::SV && event.prpkey == "devices"
+-            && (event.eltkey == "mount" || event.eltkey == "equipments"))
++            && (event.eltkey == "mount" || event.eltkey == "gps" || event.eltkey == "equipments"))
+     {
+         forgetFollowed("");
+         QString mount = getString("devices", "mount");
+@@ -197,6 +244,12 @@ void GlobalDatastore::onExternalEvent(OST::ExtEvent event)
+             connectChosen(mount);
+             readFollowed(getDevice(mount.toStdString().c_str()).getProperty("EQUATORIAL_EOD_COORD", INDI_NUMBER));
+         }
++        QString gps = getString("devices", "gps");
++        if (!gps.isEmpty() && isServerConnected())
++        {
++            connectChosen(gps);
++            readFollowed(getDevice(gps.toStdString().c_str()).getProperty("TIME_UTC", INDI_TEXT));
++        }
+     }
+ }
+ void GlobalDatastore::getGPSData(void)
+diff --git a/src/globaldatastore.h b/src/globaldatastore.h
+index 75aa02e1..4e47879c 100644
+--- a/src/globaldatastore.h
++++ b/src/globaldatastore.h
+@@ -64,6 +64,7 @@ class GlobalDatastore : public IndiModule
+         bool isChosen(const QString &device);
+         void forgetFollowed(const QString &device);
+         void publishPosition(double ra, double dec);
++        void publishGpsTime(const QDate &date, const QTime &time, double offset);
+ 
+         void rebuildLov(const QString &propName);
+         void getGPSData(void);
+-- 
+2.53.0
+

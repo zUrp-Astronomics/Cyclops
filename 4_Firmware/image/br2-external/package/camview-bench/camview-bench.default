@@ -1,0 +1,22 @@
+# SOURCE: cyclops — 4_Firmware/image/br2-external/package/camview-bench/camview-bench.default
+# AUTHOR: engineer
+# DATE: 2026-10-17 (#151)
+# STATUS: active — a bench tool, throwaway (its anchors: 4_Firmware/camview-bench/src/main.rs)
+#
+# Installed as /etc/default/camview-bench, read by /usr/lib/camview-bench/camview-run (started by
+# /etc/init.d/S60camview-bench): the arguments of the live camera view (`camview-bench --help`):
+#   --exposure-us N   the exposure, µs (1 to 1 000 000: the sensor gives one frame a second);
+#   --gain G          the analogue gain (1 to 64);
+#   --listen ADDRESS  where the page is served, 0.0.0.0:808 by default;
+#   --camera ID, --stream SPEC: the camera and the stream, as cam takes them (the IMX296's raw
+#                     mode, 1456 x 1088 R10_CSI2P, by default);
+#   --db FILE, --fov DEG: the resolution of the frames, the database and the lens's field — the
+#                     IMX296 behind the 16 mm, 17.84°, its database in the image (#403); without
+#                     --db, no resolution;
+#   --save-dir DIR, --floor-mb N: where « save » and « continuous » write the frames (.cyraw and
+#                     their .txt), /data/camview, and the free space kept there, 100 MB;
+#   --set-clock       the browser's time sets the Pi's clock when they disagree (no NTP in the
+#                     field; the program runs as root).
+# The defaults below: the exposure indoors, by day. The page can change the exposure and the gain
+# until the service restarts. Changed here: `/etc/init.d/S60camview-bench restart`.
+CAMVIEW_ARGS="--exposure-us 30000 --gain 3.55 --db /usr/share/cyclops/db/imx296-16mm.t3db --fov 17.84 --save-dir /data/camview --floor-mb 100 --set-clock"

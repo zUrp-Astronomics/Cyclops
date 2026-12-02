@@ -1,0 +1,39 @@
+#!/bin/sh
+# SOURCE: cyclops — 4_Firmware/image/br2-external/package/camview-bench/camview-run
+# AUTHOR: engineer
+# DATE: 2026-10-17 (#151)
+# STATUS: active — a bench tool, throwaway (its anchors: 4_Firmware/camview-bench/src/main.rs)
+#
+# Installed as /usr/lib/camview-bench/camview-run, started in the background by
+# /etc/init.d/S60camview-bench: runs the live camera view (/usr/bin/camview-bench, which runs `cam`
+# itself) and keeps it running, lx200-run's way.
+#
+# - Its arguments: CAMVIEW_ARGS of /etc/default/camview-bench (the exposure, the gain).
+# - Its journal and its errors go to syslog, tagged `camview-bench` (/var/log/messages, in RAM,
+#   bounded by syslogd's rotation): cam's start, its first lines, its end and why — not a line per
+#   frame. If it ends, this script logs its status (tag `camview-run`) and starts it again
+#   RESTART_SECONDS (5) later, without end; the program kills, at its start, the cam an earlier run
+#   of its own left behind.
+#
+# The variables are for a test on a PC; the card uses the defaults.
+
+PROGRAM="${PROGRAM:-/usr/bin/camview-bench}"
+DEFAULTS="${DEFAULTS:-/etc/default/camview-bench}"
+RESTART_SECONDS="${RESTART_SECONDS:-5}"
+LOGGER="${LOGGER:-logger}"
+
+CAMVIEW_ARGS=""
+# shellcheck source=/dev/null
+[ -r "$DEFAULTS" ] && . "$DEFAULTS"
+
+say() { "$LOGGER" -t camview-run "$*"; }
+
+set -o pipefail
+while :; do
+	say "starting $PROGRAM $CAMVIEW_ARGS"
+	# shellcheck disable=SC2086
+	"$PROGRAM" $CAMVIEW_ARGS 2>&1 | "$LOGGER" -t camview-bench
+	status=$?
+	say "$PROGRAM ended with status $status, started again in ${RESTART_SECONDS} s"
+	sleep "$RESTART_SECONDS"
+done

@@ -1,0 +1,122 @@
+lx200/src/bin/cyclops-lx200.rs:66:32: delete - in parse_args
+lx200/src/bin/cyclops-lx200.rs:83:51: replace || with && in parse_args
+lx200/src/bin/cyclops-lx200.rs:90:48: replace > with == in parse_args
+lx200/src/bin/cyclops-lx200.rs:90:48: replace > with < in parse_args
+lx200/src/bin/cyclops-lx200.rs:90:48: replace > with >= in parse_args
+lx200/src/bin/cyclops-lx200.rs:90:62: replace - with + in parse_args
+lx200/src/bin/cyclops-lx200.rs:90:62: replace - with / in parse_args
+lx200/src/bin/cyclops-lx200.rs:106:66: replace && with || in parse_args
+lx200/src/bin/cyclops-lx200.rs:106:53: replace && with || in parse_args
+lx200/src/bin/cyclops-lx200.rs:106:59: replace >= with < in parse_args
+lx200/src/bin/cyclops-lx200.rs:106:72: replace <= with > in parse_args
+lx200/src/bin/cyclops-lx200.rs:115:40: delete - in parse_args
+lx200/src/bin/cyclops-lx200.rs:139:9: delete match arm Some("--version") in main
+lx200/src/bin/cyclops-lx200.rs:143:9: delete match arm Some("--help" | "-h" | "help") in main
+lx200/src/astro.rs:45:9: replace Equatorial::separation_arcsec -> f64 with 0.0
+lx200/src/astro.rs:45:9: replace Equatorial::separation_arcsec -> f64 with -1.0
+lx200/src/astro.rs:51:62: replace + with - in Equatorial::separation_arcsec
+lx200/src/astro.rs:51:62: replace + with * in Equatorial::separation_arcsec
+lx200/src/astro.rs:51:40: replace + with - in Equatorial::separation_arcsec
+lx200/src/astro.rs:51:40: replace + with * in Equatorial::separation_arcsec
+lx200/src/astro.rs:52:24: replace * with / in Equatorial::separation_arcsec
+lx200/src/astro.rs:52:38: replace * with + in Equatorial::separation_arcsec
+lx200/src/astro.rs:52:38: replace * with / in Equatorial::separation_arcsec
+lx200/src/astro.rs:52:52: replace * with + in Equatorial::separation_arcsec
+lx200/src/astro.rs:52:52: replace * with / in Equatorial::separation_arcsec
+lx200/src/astro.rs:53:37: replace * with / in Equatorial::separation_arcsec
+lx200/src/astro.rs:61:17: replace * with / in Equatorial::offset_arcsec
+lx200/src/astro.rs:62:44: replace * with / in Equatorial::offset_arcsec
+lx200/src/astro.rs:70:10: replace > with == in wrap180
+lx200/src/astro.rs:70:10: replace > with >= in wrap180
+lx200/src/astro.rs:70:22: replace - with + in wrap180
+lx200/src/astro.rs:70:22: replace - with / in wrap180
+lx200/src/astro.rs:84:28: replace > with >= in days_from_civil
+lx200/src/astro.rs:106:48: replace - with + in civil_from_unix
+lx200/src/astro.rs:106:48: replace - with / in civil_from_unix
+lx200/src/astro.rs:106:33: replace + with - in civil_from_unix
+lx200/src/astro.rs:106:33: replace + with * in civil_from_unix
+lx200/src/astro.rs:110:49: replace - with / in civil_from_unix
+lx200/src/astro.rs:124:70: replace - with + in gmst_deg
+lx200/src/astro.rs:124:70: replace - with / in gmst_deg
+lx200/src/astro.rs:124:78: replace * with / in gmst_deg
+lx200/src/astro.rs:124:74: replace * with / in gmst_deg
+lx200/src/astro.rs:130:5: replace lst_deg -> f64 with 0.0
+lx200/src/astro.rs:130:5: replace lst_deg -> f64 with 1.0
+lx200/src/astro.rs:130:5: replace lst_deg -> f64 with -1.0
+lx200/src/astro.rs:130:19: replace + with - in lst_deg
+lx200/src/astro.rs:130:19: replace + with * in lst_deg
+lx200/src/astro.rs:138:55: replace + with - in precession_matrix
+lx200/src/astro.rs:138:74: replace * with / in precession_matrix
+lx200/src/astro.rs:138:70: replace * with / in precession_matrix
+lx200/src/astro.rs:138:66: replace * with / in precession_matrix
+lx200/src/astro.rs:139:52: replace + with - in precession_matrix
+lx200/src/astro.rs:139:71: replace * with / in precession_matrix
+lx200/src/astro.rs:139:67: replace * with / in precession_matrix
+lx200/src/astro.rs:139:63: replace * with / in precession_matrix
+lx200/src/astro.rs:140:56: replace - with + in precession_matrix
+lx200/src/astro.rs:190:15: delete - in alt_az
+lx200/src/astro.rs:190:53: replace * with + in alt_az
+lx200/src/astro.rs:190:53: replace * with / in alt_az
+lx200/src/astro.rs:190:87: replace * with + in alt_az
+lx200/src/astro.rs:190:87: replace * with / in alt_az
+lx200/src/astro.rs:190:77: replace * with + in alt_az
+lx200/src/astro.rs:190:77: replace * with / in alt_az
+lx200/src/codec.rs:49:13: replace < with == in strtol10
+lx200/src/codec.rs:49:13: replace < with > in strtol10
+lx200/src/codec.rs:49:13: replace < with <= in strtol10
+lx200/src/codec.rs:50:11: replace += with -= in strtol10
+lx200/src/codec.rs:50:11: replace += with *= in strtol10
+lx200/src/codec.rs:53:10: replace < with <= in strtol10
+lx200/src/codec.rs:246:11: replace < with == in dms_to_double
+lx200/src/codec.rs:246:11: replace < with <= in dms_to_double
+lx200/src/codec.rs:264:43: replace || with && in double_to_hms
+lx200/src/codec.rs:264:30: replace || with && in double_to_hms
+lx200/src/codec.rs:264:23: replace != with == in double_to_hms
+lx200/src/codec.rs:264:36: replace != with == in double_to_hms
+lx200/src/codec.rs:264:49: replace != with == in double_to_hms
+lx200/src/codec.rs:323:59: replace || with && in date_to_yyyymmdd
+lx200/src/codec.rs:326:17: replace > with >= in date_to_yyyymmdd
+lx200/src/journal.rs:66:5: replace system_unix_now -> f64 with 0.0
+lx200/src/journal.rs:66:5: replace system_unix_now -> f64 with 1.0
+lx200/src/journal.rs:66:5: replace system_unix_now -> f64 with -1.0
+lx200/src/journal.rs:68:19: delete - in system_unix_now
+lx200/src/journal.rs:195:85: replace && with || in is_instant
+lx200/src/journal.rs:195:68: replace && with || in is_instant
+lx200/src/journal.rs:195:51: replace && with || in is_instant
+lx200/src/journal.rs:195:35: replace && with || in is_instant
+lx200/src/journal.rs:263:27: replace match guard more && last.way == way with false in streams
+lx200/src/journal.rs:263:32: replace && with || in streams
+lx200/src/journal.rs:263:44: replace == with != in streams
+lx200/src/server.rs:96:9: replace <impl Clock for SystemClock>::unix_now -> f64 with 0.0
+lx200/src/server.rs:96:9: replace <impl Clock for SystemClock>::unix_now -> f64 with 1.0
+lx200/src/server.rs:96:9: replace <impl Clock for SystemClock>::unix_now -> f64 with -1.0
+lx200/src/server.rs:103:10: replace < with <= in clock_unset
+lx200/src/server.rs:103:45: replace * with + in clock_unset
+lx200/src/server.rs:260:5: replace fmt_eq -> String with String::new()
+lx200/src/server.rs:260:5: replace fmt_eq -> String with "xyzzy".into()
+lx200/src/server.rs:282:9: replace Session::client -> Option<Client> with None
+lx200/src/server.rs:287:9: replace Session::high_precision -> bool with true
+lx200/src/server.rs:287:9: replace Session::high_precision -> bool with false
+lx200/src/server.rs:315:32: replace match guard !self.late_hash with true in Session::input
+lx200/src/server.rs:315:32: replace match guard !self.late_hash with false in Session::input
+lx200/src/server.rs:315:32: delete ! in Session::input
+lx200/src/server.rs:332:36: replace match guard !self.late_ack with true in Session::input
+lx200/src/server.rs:332:36: replace match guard !self.late_ack with false in Session::input
+lx200/src/server.rs:332:36: delete ! in Session::input
+lx200/src/server.rs:369:24: replace && with || in Session::position
+lx200/src/server.rs:369:27: delete ! in Session::position
+lx200/src/server.rs:419:30: replace || with && in Session::target
+lx200/src/server.rs:422:21: replace != with == in Session::target
+lx200/src/server.rs:439:38: replace || with && in Session::target_served
+lx200/src/server.rs:439:25: replace != with == in Session::target_served
+lx200/src/server.rs:439:49: replace != with == in Session::target_served
+lx200/src/server.rs:622:13: delete match arm b"hP" | b"AA" | b"AP" | b"AL" |[b'M', b'g', ..] in Session::command
+lx200/src/server.rs:553:38: replace match guard matches!(d, b'n' | b's' | b'e' | b'w') with true in Session::command
+lx200/src/server.rs:569:26: replace match guard matches!(r, b'G' | b'C' | b'M' | b'S' | b'0'..=b'4') with true in Session::command
+lx200/src/server.rs:556:21: delete match arm b's' in Session::command
+lx200/src/server.rs:575:48: replace - with + in Session::command
+lx200/src/server.rs:575:48: replace - with / in Session::command
+lx200/src/sim.rs:99:25: replace < with <= in <impl Mount for SimMount>::goto
+lx200/src/sim.rs:119:9: replace <impl Mount for SimMount>::abort -> bool with false
+lx200/src/sim.rs:140:9: replace <impl Mount for SimMount>::describe -> String with String::new()
+lx200/src/sim.rs:140:9: replace <impl Mount for SimMount>::describe -> String with "xyzzy".into()

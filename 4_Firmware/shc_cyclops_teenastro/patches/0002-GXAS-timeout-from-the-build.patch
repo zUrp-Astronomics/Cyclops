@@ -1,0 +1,37 @@
+SOURCE: cyclops — 4_Firmware/shc_cyclops_teenastro/patches/0002-GXAS-timeout-from-the-build.patch
+AUTHOR: engineer
+DATE: 2026-10-16
+STATUS: active
+
+The second of the two changes made to the hand controller's copy of TeenAstro's libraries in
+../upstream/ (commit efe66bd), permitted by ticket #100. The INDI driver's own copy of
+LX200Client was never patched; the driver left the tree with it (#364, its last state: commit
+8b1c9f1).
+
+Why. On TeenAstro's board the hand controller is alone on the line and waits 80 ms at most for the
+reply to :GXAS#, its permanent polling (LX200Client.h:29, used by LX200Client::get,
+LX200Client.cpp:183). On Cyclops it reaches the board through the liaison's relay, where a frame
+waits for the work the liaison has under way on the line, up to its session opening's 2 s delay
+(7_Docs/contrat-teenastro.md, D5; the INDI driver's relay, for which the patch was first written,
+did the same): 80 ms would expire, the late reply would be taken for the next frame's, and four
+failures make the hand controller reboot. The instance delay is set by the constructor, without a
+patch; this one is a #define without #ifndef, which only a change of the header can open.
+
+What. `#ifndef` around the #define, nothing else: upstream's 80 ms stays the default, and the build
+gives the value (../Makefile, LX200_GXAS_TIMEOUT, with its measure). Nothing else changes in
+LX200Client.
+
+diff --git a/libraries/TeenAstroLX200io/src/LX200Client.h b/libraries/TeenAstroLX200io/src/LX200Client.h
+index c13c612..b8bace7 100644
+--- a/libraries/TeenAstroLX200io/src/LX200Client.h
++++ b/libraries/TeenAstroLX200io/src/LX200Client.h
+@@ -26,7 +26,9 @@
+ #define LX200_SBUF 20
+ #define LX200_LBUF 50
+ #define LX200_DEFAULT_TIMEOUT 30   // ms
++#ifndef LX200_GXAS_TIMEOUT
+ #define LX200_GXAS_TIMEOUT   80   // ms — bulk state :GXAS# (longer to tolerate slew/focuser delay)
++#endif
+ #define LX200_FOCUSER_TIMEOUT 200  // ms — focuser binary commands pass through main unit
+ // The last star of a rigid session runs the least-squares fit before it replies.
+ // On a Teensy 3.2 that fit is software double precision and can take a few

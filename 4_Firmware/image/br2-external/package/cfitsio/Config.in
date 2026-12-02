@@ -1,0 +1,14 @@
+# SOURCE: cyclops — 4_Firmware/image/br2-external/package/cfitsio/Config.in
+# AUTHOR: engineer
+# DATE: 2026-10-15 (the product image: 2026-10-16, #101)
+# STATUS: active
+
+config BR2_PACKAGE_CFITSIO
+	bool "cfitsio"
+	select BR2_PACKAGE_ZLIB
+	help
+	  CFITSIO, NASA's library for reading and writing FITS files.
+	  Needed by INDI, StellarSolver and OST (the product image,
+	  4_Firmware/image/README.md); not in Buildroot 2026.08.
+
+	  https://heasarc.gsfc.nasa.gov/fitsio/

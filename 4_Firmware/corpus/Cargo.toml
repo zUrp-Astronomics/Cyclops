@@ -1,0 +1,36 @@
+# SOURCE: cyclops — 4_Firmware/corpus/Cargo.toml
+# AUTHOR: engineer
+# DATE: 2026-10-12 (revised 2026-10-19, #268: the JPEG decoder, from cyclops-solve)
+# STATUS: active
+
+[package]
+name = "cyclops-corpus"
+version = "0.1.0"
+description = "Solves the real-sky corpus with cyclops-solve and judges each solution against an independent reference"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+# cyclops-solve: the component under test, at its default parameters but the time bound
+# (`check::params`; `Solver::process`, on the luminance image `src/jpeg.rs` makes of each JPEG).
+cyclops-solve = { path = "../solve" }
+# image, with its JPEG decoder only (feature `jpeg`, which pulls zune-jpeg and zune-core, MIT OR
+# Apache-2.0 OR Zlib): reads the JPEG files of the real-sky corpus, the format its images come
+# in (`src/jpeg.rs`). It is here, not in cyclops-solve, because the product reads the camera's
+# frames only: a decoder of a format it never receives would be an input to prove, for nothing.
+# The crate is already in the build through tetra3 (feature `image`), at this version, without
+# codecs; only the decoder is new. Its encoder, in the same feature, writes the tests' JPEGs.
+# Licence: MIT OR Apache-2.0.
+image = { version = "=0.25.10", default-features = false, features = ["jpeg"] }
+# cyclops-stardb: the extension of a database file, and SHA-256 (`catalog::sha256_hex`) to check
+# each image against the fingerprint the manifest pins.
+cyclops-stardb = { path = "../stardb" }
+
+[[bin]]
+name = "cyclops-corpus"
+path = "src/main.rs"
+
+[lints]
+workspace = true

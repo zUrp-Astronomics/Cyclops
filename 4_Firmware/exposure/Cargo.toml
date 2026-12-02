@@ -1,0 +1,25 @@
+# SOURCE: cyclops — 4_Firmware/exposure/Cargo.toml
+# AUTHOR: engineer
+# DATE: 2026-10-19
+# STATUS: active
+#
+# A brick of the kernel (ring 0, the workshop's `plans/anneaux-noyau.md`): the adaptive exposure
+# policy — from what a measured frame held (its pose and gain, its usable stars and their SNR, its
+# saturated stars, its sky background), the pose and the gain proposed for the next frames, and a
+# state. It computes and nothing else: it never talks to a camera (ring 2 applies the proposal),
+# no I/O, no clock, no thread, no global state. std only (rule 6 of the note): what it needs is a
+# ladder of settings, a count and a few comparisons.
+
+[package]
+name = "cyclops-exposure"
+version = "0.1.0"
+description = "Adaptive exposure policy: pose and gain proposed from the stars, saturation and sky background of the frames measured"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+
+[lints]
+workspace = true

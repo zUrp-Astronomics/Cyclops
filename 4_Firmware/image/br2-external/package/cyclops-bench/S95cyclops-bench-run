@@ -1,0 +1,54 @@
+#!/bin/sh
+# SOURCE: cyclops — 4_Firmware/image/br2-external/package/cyclops-bench/S95cyclops-bench-run
+# AUTHOR: engineer
+# DATE: 2026-10-15
+# STATUS: active
+#
+# Starts the measurement at boot, in the background (cyclops-bench run): no keyboard, screen or
+# ssh needed. It waits 30 s for the boot to settle, then measures for about 10 to 30 minutes; the
+# page (S90cyclops-bench) shows its progress, then its results.
+#
+# A measurement already complete on the card is kept, and a boot measures nothing: `again` (by
+# ssh: /etc/init.d/S95cyclops-bench-run again) starts a new one, the previous one kept beside it.
+# A measurement that a reboot or a power cut interrupted is kept, marked interrupted, and the boot
+# starts a new one. Its messages go to syslog (/var/log/messages).
+
+DAEMON=/usr/bin/cyclops-bench
+PIDFILE=/var/run/cyclops-bench-run.pid
+
+# Kills the processes whose command line is exactly "$*" (busybox has no pkill): the wrapping
+# shell is in the pid file, cyclops-bench itself is its child.
+kill_command() {
+	for proc in /proc/[0-9]*; do
+		[ "$(tr '\0' ' ' <"$proc/cmdline" 2>/dev/null)" = "$* " ] && kill "${proc#/proc/}" 2>/dev/null
+	done
+	return 0
+}
+
+run() {
+	start-stop-daemon -S -q -b -m -p "$PIDFILE" -x /bin/sh -- \
+		-c "exec $DAEMON run $1 2>&1 | logger -t cyclops-bench-run" &&
+		echo OK || echo FAIL
+}
+
+case "$1" in
+start)
+	printf 'Starting the cyclops-bench measurement: '
+	run ""
+	;;
+again)
+	printf 'Starting a new cyclops-bench measurement: '
+	run --again
+	;;
+stop)
+	printf 'Stopping the cyclops-bench measurement: '
+	start-stop-daemon -K -q -p "$PIDFILE" && rm -f "$PIDFILE"
+	kill_command "$DAEMON" run
+	kill_command "$DAEMON" run --again
+	echo OK
+	;;
+*)
+	echo "Usage: $0 {start|again|stop}"
+	exit 1
+	;;
+esac

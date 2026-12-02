@@ -1,0 +1,115 @@
+# SOURCE: cyclops — 4_Firmware/Cargo.toml, the Rust workspace of the software that runs on the Pi
+# AUTHOR: engineer
+# DATE: 2026-10-11
+# STATUS: active
+# REVISED: 2026-10-17, #142: the liaison and the messages; #151: camview-bench, a bench tool;
+# 2026-10-19, #263: distortion; #274: estim; #275: law; #294: register; 2026-10-21, #304: supervisor;
+# #313: centroid (#277's crate, its calibration proved by bounds fixed in advance);
+# #310: clock_settime no longer among the liaison's system calls
+#
+# Members: `capture/`, the camera capture program that runs on the Pi; `solve/`, the
+# plate-solving component and its program, which run on the Pi; `stardb/`, the host tool that
+# generates the plate-solving databases; `corpus/`, the host tool that judges the plate solving
+# on a corpus of real skies; `fake-mount/`, the fake TeenAstro mount of the host test suites, the
+# board's own firmware compiled for the host and run as a child process; `bench/`, the measurement
+# program of the Buildroot measurement image (`image/`): it measures cyclops-solve's compilation
+# variants on the Pi Zero 2 W and serves the results over http; `lx200/`, the LX200 server Cyclops
+# serves to the apps (ports 4030 and 9999; on a simulated position for the trial E-3) and the TCP
+# spy, which run in the hand controller's image; `liaison/`, the liaison, the process that is the
+# only writer on the TeenAstro board's line, its session, the mount's state, the time, its local
+# socket (7_Docs/contrat-socket-liaison.md), tested against the fake mount; `messages/`, the common
+# crate of the messages of Cyclops's processes (the protocol, the single table of reasons, the
+# outbox that makes publishing never wait, the heartbeat), std only; `camview-bench/`, a bench
+# tool, throwaway (#151): the live camera view of the hand controller's image, on port 808 — its
+# anchors, this line and its member below among them, are listed in camview-bench/src/main.rs.
+# `distortion/`, a brick of the core (ring 0, at the sensor's edge; #263): the distortion of an
+# optic on its sensor, fitted on star pairs from several pointings and applied to a pixel before
+# the solvers, std only (tetra3 as the oracle of its tests). `estim/`, a brick of the core (ring 0;
+# #274): the hold filter — the gap and the drift, the periodic error's lines as oscillators in the
+# motor angle, the mount's response, the propagation to the instant a command acts — std only.
+# `law/`, a brick of the core (ring 0; #275): the control law of the holding — type 2 through d̂,
+# the dead zone on the feedback alone, the weighted anticipation of the periodic error, the bounds
+# of value and of step, the command period — std only.
+# `collector/` (ring 2; #280): records what the liaison's socket publishes into session record files.
+# `register/`, a brick of the core (ring 0, at the sensor's edge; #294): the relative registration
+# of a frame's stars against a fixed reference — the match through the prediction, one to one; the
+# robust fit of an affine, a similarity or a translation; the held point's displacement; the
+# frame's indicators, the mass among them — std only.
+# `supervisor/` (ring 2; #304): the supervisor — starts each of Cyclops's processes, reads the
+# heartbeat of those that beat, kills the frozen (SIGTERM, a delay, SIGKILL), restarts with a
+# bounded backoff, journals to syslog (7_Docs/contrat-superviseur.md).
+# `centroid/`, a brick of the core (ring 0, at the sensor's edge; #277, #313): the centroid without
+# threshold of one star in a window, a pixel-integrated Gaussian fitted to every pixel with its
+# noise, with its covariance, flux, FWHM, SNR and flags, std only.
+# `fiche/`, a brick of ring 1 (#352): the fiche of the mount (7_Docs/contrat-fiche.md) — its
+# format encoded, decoded and validated, the conduct of a reader before its version, the domain of
+# a term, the store of a mount's versions written atomically; it reads and writes only the files it
+# is named.
+#
+# Every Rust command runs from this directory: `rust-toolchain.toml` (the pinned compiler) and
+# `deny.toml` (the licence policy) are found from here. The checks are `ci/check.sh`.
+
+[workspace]
+members = [
+    "actuator",
+    "bench",
+    "camview-bench",
+    "capture",
+    "centroid",
+    "collector",
+    "corpus",
+    "distortion",
+    "estim",
+    "exposure",
+    "fake-mount",
+    "fiche",
+    "fusion",
+    "law",
+    "liaison",
+    "lx200",
+    "messages",
+    "pec",
+    "record",
+    "register",
+    "skysim",
+    "solve",
+    "stardb",
+    "stats",
+    "supervisor",
+]
+# Not members: patched copies of published crates (vendor/README.md). They build only with the
+# camera feature, against libcamera, which the PC checks of ci/check.sh do not have.
+exclude = ["vendor"]
+resolver = "3"
+
+# libcamera-rs 0.7.0 (crates `libcamera` and `libcamera-sys`), patched to build against the
+# libcamera of Raspberry Pi OS trixie, 0.7.2+rpt20261009-1: its headers use std::span, C++20, where
+# libcamera-sys compiles its C++ shim and reads the headers as C++17 and names libcamera::Span,
+# which those headers no longer declare; and they no longer declare the properties PixelArraySize
+# and PixelArrayOpticalBlackRectangles, which libcamera's table of properties names. And the
+# crate's table of pixel formats gives the CSI-2 packed formats the key of the unpacked ones (#145):
+# the patch corrects it, capture/tests/pixel_format_table.rs holds it. The copies,
+# their origin, the patches and how to check one against the other: vendor/README.md. Remove them
+# when a published libcamera-rs builds there.
+[patch.crates-io]
+libcamera = { path = "vendor/libcamera" }
+libcamera-sys = { path = "vendor/libcamera-sys" }
+
+[workspace.package]
+edition = "2024"
+# The repository's LICENSE is the GNU GPL v3.0, with no "or any later version" clause.
+license = "GPL-3.0-only"
+rust-version = "1.99"
+
+[workspace.lints.rust]
+# No crate of this workspace writes `unsafe`: what libcamera needs is inside libcamera-rs, the
+# fake mount reaches its C++ firmware across a process boundary, not through FFI, and the system
+# calls of the liaison (CLOCK_BOOTTIME, termios, poll) are rustix's.
+unsafe_code = "forbid"
+
+# The calibration of `centroid` (#313, centroid/tests/calibration.rs) draws 10 000 stars in each of
+# its 27 cells, each rendered by integration over its pixels and fitted: in the dev profile the
+# suite plays, about 8 minutes of CPU, measured; optimised, under one. Only that package, in the dev
+# profile (its library and its tests): the others, and every other profile, are as they were.
+[profile.dev.package.cyclops-centroid]
+opt-level = 3

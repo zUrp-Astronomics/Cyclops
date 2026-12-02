@@ -1,0 +1,23 @@
+# SOURCE: cyclops — 4_Firmware/law/Cargo.toml
+# AUTHOR: engineer
+# DATE: 2026-10-19
+# STATUS: active
+#
+# The control law of the holding (#275): u = bound(limit_Δu(M̂⁻¹[DZ(ê(t_a))/T_c − d̂ − c·v̂_PE(t_a)])),
+# type 2 through the disturbance observer's d̂, the dead zone on the feedback alone, the weighted
+# anticipation of the periodic error, the bounds of value and of step, and the command period. A
+# brick of the core, ring 0 (the workshop's `plans/anneaux-noyau.md`). Pure, total, bounded: it
+# computes and does nothing else. std only, no dependency: a 2×2 inverse, its conditioning and a
+# clamp are a few dozen lines.
+
+[package]
+name = "cyclops-law"
+version = "0.1.0"
+description = "The control law of the holding: type 2, dead zone on the feedback, weighted anticipation, bounds and command period"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true

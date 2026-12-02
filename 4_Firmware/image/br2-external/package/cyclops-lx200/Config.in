@@ -1,0 +1,23 @@
+# SOURCE: cyclops — 4_Firmware/image/br2-external/package/cyclops-lx200/Config.in
+# AUTHOR: engineer
+# DATE: 2026-10-17 (#131)
+# STATUS: active
+
+config BR2_PACKAGE_CYCLOPS_LX200
+	bool "cyclops-lx200"
+	depends on BR2_aarch64
+	depends on BR2_TOOLCHAIN_USES_GLIBC
+	help
+	  The LX200 server Cyclops serves to the apps, on ports 4030
+	  and 9999, on a simulated position (the trial E-3), and the
+	  TCP spy that journals what an app and a server say
+	  (4_Firmware/lx200/): /usr/bin/cyclops-lx200 and
+	  /usr/bin/cyclops-lx200-spy.
+
+	  Built by the Rust compiler pinned by the workspace
+	  (4_Firmware/rust-toolchain.toml), not by Buildroot's rust
+	  package: 4_Firmware/ci/image-camera.sh installs it before
+	  make, for the camera's programs and these.
+
+comment "cyclops-lx200 needs an aarch64 glibc toolchain"
+	depends on !BR2_aarch64 || !BR2_TOOLCHAIN_USES_GLIBC

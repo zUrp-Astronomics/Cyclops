@@ -1,0 +1,84 @@
+From 9751cf6a95fe4958f6b09bb7fcc11a6fb395e86e Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Thu, 12 Nov 2026 06:09:16 +0100
+Subject: [PATCH 5/9] stacker: copy the stack's result only when no frame
+ waits, or once a second
+
+Problem: with alignment on, align+stack is busy 98 % at capacity.
+
+Root cause: StackWorker copies the whole stack (mAccumulator.result(),
+~108 MB) for post-process and save after every frame, though they take
+the latest result anyway (previous patch).
+
+Fix: the result is produced when no frame waits behind this one (the last
+of a burst, or a flow the stage keeps up with), otherwise at most once a
+second; every frame is accumulated; the reset clears the timer.
+
+Verification (alignment on, capacity, with the previous patches): m42 ~3.85
+-> ~4.7 frames/s, m101 ~2.5 -> ~2.9, star ~3.8 -> ~4.65.
+---
+ src/modules/stacker/stackworker.cpp | 14 ++++++++++++++
+ src/modules/stacker/stackworker.h   |  2 ++
+ 2 files changed, 16 insertions(+)
+
+diff --git a/src/modules/stacker/stackworker.cpp b/src/modules/stacker/stackworker.cpp
+index 07c61f2..74801cb 100644
+--- a/src/modules/stacker/stackworker.cpp
++++ b/src/modules/stacker/stackworker.cpp
+@@ -1,5 +1,6 @@
+ #include "stackworker.h"
+ #include "stackerframe.h"
++#include "stackqueue.h"
+ #include "stackresetsentinel.h"
+ #include <sepframealigner.h>
+ #include <opencvframealigner.h>
+@@ -27,6 +28,7 @@ QVariant StackWorker::process(const QVariant &item)
+     {
+         mAccumulator.reset();
+         mReferenceFrame = cv::Mat();
++        mSinceResult.invalidate();  // linbench H10
+         emit stackSizeChanged(0);
+         return QVariant();
+     }
+@@ -93,6 +95,18 @@ QVariant StackWorker::process(const QVariant &item)
+ 
+     emit stackSizeChanged(mAccumulator.size());
+ 
++    // linbench H10: the stack's result is a full copy (mAccumulator.result(), ~108 MB in color at
++    // 3008 x 3008), made for post-process and save only. Under a burst, those take the latest result
++    // anyway (H4 saves every 5 s): it is produced when no frame waits behind this one (the last of a
++    // burst, or a steady flow the stage keeps up with), and otherwise once a second at most.
++    // Every frame is accumulated either way; only intermediate copies are skipped.
++    constexpr qint64 kResultPeriodMs = 1000;
++    if (input()->size() > 0 && mSinceResult.isValid() && mSinceResult.elapsed() < kResultPeriodMs)
++    {
++        return QVariant();
++    }
++    mSinceResult.restart();
++
+     StackerFrame result;
+     result.data = mAccumulator.result();
+     result.origin = frame.origin;
+diff --git a/src/modules/stacker/stackworker.h b/src/modules/stacker/stackworker.h
+index 5fa96b9..3c13b0a 100644
+--- a/src/modules/stacker/stackworker.h
++++ b/src/modules/stacker/stackworker.h
+@@ -2,6 +2,7 @@
+ #define STACKER_STACKWORKER_h_
+ 
+ #include "queueworker.h"
++#include <QElapsedTimer>
+ #include <stackaccumulator.h>
+ #include <framealigner.h>
+ 
+@@ -60,6 +61,7 @@ class StackWorker : public QueueWorker
+         QVariant process(const QVariant &item) override;
+ 
+     private:
++        QElapsedTimer mSinceResult;  // linbench H10: since the last result handed downstream
+         StackAccumulator mAccumulator;
+         cv::Mat mReferenceFrame;
+ 
+-- 
+2.53.0
+

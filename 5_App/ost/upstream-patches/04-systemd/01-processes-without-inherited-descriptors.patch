@@ -1,0 +1,124 @@
+From 2570713948aa03959d186e8e97c901b4120eecfe Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Wed, 18 Nov 2026 15:06:47 +0100
+Subject: [PATCH] Start the controller's processes without ostserver's
+ descriptors
+
+Problem: indiserver, started by ostserver (--indiserver=Y, or YA), holds
+descriptors of ostserver's that it never opened: on a real machine its
+descriptors 11 to 14 were two pairs of ostserver's Unix sockets, inherited
+at each start. indiserver outlives ostserver (it is reused as an orphan
+after ostserver's restart), and keeps them open as long as it runs. pgrep, rm, mkfifo, iw and zip, which the controller starts too, inherit the same.
+
+Root cause: QProcess closes nothing in the child by default, and ostserver
+holds descriptors without close-on-exec (libindi creates its client
+sockets without SOCK_CLOEXEC); the controller starts its processes with
+QProcess::start() or QProcess::execute() as they are. Its workers and the
+probes of the module libraries are started inheriting nothing
+(ModuleProcessProxy::inheritNothing()), its own processes are not.
+
+Fix: the controller starts indiserver, pgrep, iw and zip through
+startInheritingNothing(), which gives the QProcess the same child-process
+modifier as a worker's (every descriptor above stderr close-on-exec) before
+starting it. The FIFO is removed and made again by QFile::remove() and
+mkfifo(), with no process started for it.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository), the
+nominal run: indiserver's descriptors above 2 that ostserver holds too
+(the same socket, pipe or file, read in /proc/<pid>/fd of both) are none
+with the patch (nominal.indiserver_inherited); without it, the expectation
+fails on the sockets indiserver inherited. Proved on the base, L7.2 and
+L5.4, and stacked with the series.
+
+Rebased on 2579a243: startInheritingNothing() after the base's
+readings of the USB and serial devices (80e4dd6e and #282's); the zip of
+the webroot's export the base added (7032e649) is started the same way.
+
+Lot: L4
+Depends on: L5.4 05-core-module-boundary/04-probe-in-a-worker.patch (ModuleProcessProxy::inheritNothing(), public and static)
+---
+ src/controller.cpp | 26 ++++++++++++++++++++------
+ 1 file changed, 20 insertions(+), 6 deletions(-)
+
+diff --git a/src/controller.cpp b/src/controller.cpp
+index 30b1532a..c80b8902 100644
+--- a/src/controller.cpp
++++ b/src/controller.cpp
+@@ -15,6 +15,7 @@
+ #include <csignal>
+ #include <cstring>
+ #include <sys/statvfs.h>
++#include <sys/stat.h>
+ #include <QRegularExpression>
+ #include <QSet>
+ #include <QDir>
+@@ -1786,6 +1787,17 @@ void Controller::unpairSerialDevice(const QString &pKey)
+     // the pairing.
+     mLogger->info("unpairSerialDevice: removed pairing for " + pKey);
+ }
++// Every process the controller starts - indiserver, pgrep, iw, zip - inherits
++// nothing of ostserver but its standard channels, as a module's worker
++// does (ModuleProcessProxy::inheritNothing()): QProcess closes nothing by
++// default, and ostserver holds sockets without close-on-exec (libindi's
++// client connections among them). indiserver, which outlives ostserver,
++// would otherwise keep them open as long as it runs.
++static void startInheritingNothing(QProcess &process, const QString &program, const QStringList &arguments)
++{
++    ModuleProcessProxy::inheritNothing(&process);
++    process.start(program, arguments);
++}
+ void Controller::processFinished(int exitCode, QProcess::ExitStatus exitStatus)
+ {
+     if (exitStatus == QProcess::CrashExit)
+@@ -1850,7 +1862,7 @@ void Controller::startIndi(void)
+ 
+     // Check for an orphaned indiserver (ostserver crashed, indiserver survived)
+     QProcess pgrep;
+-    pgrep.start("pgrep", {"-x", "indiserver"});
++    startInheritingNothing(pgrep, "pgrep", {"-x", "indiserver"});
+     pgrep.waitForFinished(1000);
+     QString pidStr = pgrep.readAllStandardOutput().trimmed().split('\n').first();
+     if (!pidStr.isEmpty())
+@@ -1876,8 +1888,10 @@ void Controller::startIndi(void)
+         QThread::msleep(300);
+     }
+ 
+-    QProcess::execute("rm",    {"-f", "/tmp/ostserverIndiFIFO"});
+-    QProcess::execute("mkfifo", {"/tmp/ostserverIndiFIFO"});
++    // The FIFO made again by the calls themselves, no process started for it.
++    QFile::remove("/tmp/ostserverIndiFIFO");
++    if (::mkfifo("/tmp/ostserverIndiFIFO", 0666) != 0)
++        mLogger->warning("Cannot make indiserver's FIFO: " + QString::fromLocal8Bit(strerror(errno)));
+ 
+     _indiProcess = new QProcess(this);
+     connect(_indiProcess, &QProcess::readyReadStandardOutput, this, &Controller::processIndiOutput);
+@@ -1893,7 +1907,7 @@ void Controller::startIndi(void)
+     // driver stays down; a clean FIFO "stop" was never affected by this
+     // (indiserver only auto-restarts on an unexpected exit), only an
+     // external kill was.
+-    _indiProcess->start("indiserver", {"-f", "/tmp/ostserverIndiFIFO", "-m", "1000", "-r", "0"});
++    startInheritingNothing(*_indiProcess, "indiserver", {"-f", "/tmp/ostserverIndiFIFO", "-m", "1000", "-r", "0"});
+ 
+     if (!_indiProcess->waitForStarted(3000))
+     {
+@@ -2498,7 +2512,7 @@ void Controller::startZipExport()
+ 
+     QStringList args;
+     args << "-r" << job.outputPath << relativeItems;
+-    process->start("zip", args);
++    startInheritingNothing(*process, "zip", args);
+ 
+     publishZipJobs();
+ }
+@@ -2932,7 +2946,7 @@ void Controller::onSystemWatch()
+                     // whichever connection manager set it up. Silently empty
+                     // if iw isn't installed or the interface isn't connected.
+                     QProcess iw;
+-                    iw.start("iw", {"dev", iface, "link"});
++                    startInheritingNothing(iw, "iw", {"dev", iface, "link"});
+                     if (iw.waitForFinished(1000) && iw.exitCode() == 0)
+                     {
+                         const QString out = QString(iw.readAllStandardOutput());
+-- 
+2.53.0
+

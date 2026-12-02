@@ -1,0 +1,264 @@
+From b648bd2433ffe5357b858ddc2676578d4198f442 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Fri, 27 Nov 2026 15:00:00 +0100
+Subject: [PATCH] packaging: remove the units' drop-ins at the final removal
+
+Problem: the scripts that install ostserver write two drop-ins under
+/etc/systemd/system/: ostserver.service.d/local.conf (User=,
+WorkingDirectory=) and ostserver-indiserver.service.d/local.conf
+(User=). Nothing removes them: after "apt-get purge ostserver" both are
+still there, a configuration of systemd that names a user for units that
+no longer exist, and that the next package finds without anyone having
+written it for it.
+
+Root cause: no package declares these files, so no package manager
+removes them, and no script does: the Debian packages have no postrm
+(the prerm stops and disables the units), the Runtime RPM has no script
+at its removal, the Arch packages no post_remove. The base writes the
+first drop-in (5c23a681), and L4.6 the second, the same way.
+
+Fix: a script after the removal, on every packaging, that removes both
+local.conf, then each of their directories if it is empty: Debian's
+postrm at "purge" only (a "remove" leaves configuration, as dpkg leaves
+conffiles), one script for both packages, wired in CPack's CONTROL_EXTRA
+and copied by debian/rules for the dh build; RPM's postun, one script
+for both (cmake/cpack/rpm/postun: rpm's arguments are not dpkg's);
+Arch's post_remove in both .install files. Never while a variant is
+installed: ostserver and ostserver-complete ship the same units and
+exclude each other (Conflicts/Replaces, Obsoletes, conflicts=), so the
+variant switched from runs its removal with the other's units on disk
+(dpkg's purge of the one left in "config-files" state, rpm's postun of
+the obsoleted package), and the drop-ins are then the installed
+variant's: the script removes nothing when either unit file exists. On
+RPM that is what says the final removal, not $1, which is 0 at the
+obsoleted package's erasure too. A file of the administrator's in a
+drop-in directory (an override.conf) stays, and its directory with it;
+nothing of the user's is touched (~/.ost, ostserver.parms,
+/var/lib/osterix). systemctl daemon-reload only under systemd
+([ -d /run/systemd/system ]).
+
+Verification: OST's bench (5_App/ost of the Cyclops repository), the
+part package, package.removal: each packaging's wiring of the scripts
+read (CPack Debian, debian/rules, CPack RPM, PKGBUILD's install=), then
+each package manager's sequences played on a copy of the installed
+files, the scripts whole with their manager's arguments and in its
+order: the final removal of each variant (purge, erase at 0, pacman -R)
+leaves neither drop-in nor empty directory, a Debian remove leaves both,
+an upgrade and a switch between the variants leave the installed
+variant's, an administrator's file and the user's data stay; the
+switches on RPM and Arch in both orders. Without the patch, the removals
+leave both drop-ins and the wiring is absent. Proved on the base and
+L4.6's closure, and stacked with the series.
+
+Lot: L4
+Depends on: L4.6 04-systemd/06-indiserver-unit-package.patch (indiserver's drop-in, the second the scripts write)
+---
+ arch/ostserver-complete.install | 19 +++++++++++++++++
+ arch/ostserver.install          | 19 +++++++++++++++++
+ cmake/cpack/DebianPackage.cmake |  6 ++++--
+ cmake/cpack/RpmPackage.cmake    |  4 ++++
+ cmake/cpack/postrm              | 36 +++++++++++++++++++++++++++++++++
+ cmake/cpack/rpm/postun          | 31 ++++++++++++++++++++++++++++
+ debian/rules                    |  2 ++
+ 7 files changed, 115 insertions(+), 2 deletions(-)
+ create mode 100644 cmake/cpack/postrm
+ create mode 100644 cmake/cpack/rpm/postun
+
+diff --git a/arch/ostserver-complete.install b/arch/ostserver-complete.install
+index f89335a8..77d52d25 100644
+--- a/arch/ostserver-complete.install
++++ b/arch/ostserver-complete.install
+@@ -26,6 +26,25 @@ pre_remove() {
+     systemctl disable ostserver.service 2>/dev/null || true
+ }
+ 
++post_remove() {
++    # The drop-ins _configure writes, which pacman does not track: removed
++    # with the package, unless a variant of ostserver is still installed
++    # (its units on disk), whose drop-ins they are then. A directory goes
++    # only when empty: a file of the administrator's there stays. Nothing
++    # of the user's is touched (~/.ost, its ostserver.parms,
++    # /var/lib/osterix).
++    if [ ! -e /usr/lib/systemd/system/ostserver.service ] &&
++       [ ! -e /usr/lib/systemd/system/ostserver-indiserver.service ]; then
++        rm -f /etc/systemd/system/ostserver.service.d/local.conf
++        rm -f /etc/systemd/system/ostserver-indiserver.service.d/local.conf
++        rmdir /etc/systemd/system/ostserver.service.d 2>/dev/null || true
++        rmdir /etc/systemd/system/ostserver-indiserver.service.d 2>/dev/null || true
++        if [ -d /run/systemd/system ]; then
++            systemctl daemon-reload || true
++        fi
++    fi
++}
++
+ _configure() {
+     INSTALL_USER="${SUDO_USER:-${USER:-root}}"
+     USER_HOME=$(getent passwd "${INSTALL_USER}" | cut -d: -f6)
+diff --git a/arch/ostserver.install b/arch/ostserver.install
+index ecb09ad1..7fd05067 100644
+--- a/arch/ostserver.install
++++ b/arch/ostserver.install
+@@ -19,6 +19,25 @@ post_upgrade() {
+     _configure
+ }
+ 
++post_remove() {
++    # The drop-ins _configure writes, which pacman does not track: removed
++    # with the package, unless a variant of ostserver is still installed
++    # (its units on disk), whose drop-ins they are then. A directory goes
++    # only when empty: a file of the administrator's there stays. Nothing
++    # of the user's is touched (~/.ost, its ostserver.parms,
++    # /var/lib/osterix).
++    if [ ! -e /usr/lib/systemd/system/ostserver.service ] &&
++       [ ! -e /usr/lib/systemd/system/ostserver-indiserver.service ]; then
++        rm -f /etc/systemd/system/ostserver.service.d/local.conf
++        rm -f /etc/systemd/system/ostserver-indiserver.service.d/local.conf
++        rmdir /etc/systemd/system/ostserver.service.d 2>/dev/null || true
++        rmdir /etc/systemd/system/ostserver-indiserver.service.d 2>/dev/null || true
++        if [ -d /run/systemd/system ]; then
++            systemctl daemon-reload || true
++        fi
++    fi
++}
++
+ _configure() {
+     # Same heuristic as the Debian postinst scripts: works for the
+     # common case (a direct `sudo pacman -U ...`, or an AUR helper that
+diff --git a/cmake/cpack/DebianPackage.cmake b/cmake/cpack/DebianPackage.cmake
+index 26f05b49..fc2d5c5d 100644
+--- a/cmake/cpack/DebianPackage.cmake
++++ b/cmake/cpack/DebianPackage.cmake
+@@ -146,7 +146,8 @@ set(CPACK_DEBIAN_RUNTIME_PACKAGE_SHLIBDEPS ON)
+ set(CPACK_DEBIAN_RUNTIME_PACKAGE_DEPENDS "libqt6sql6-sqlite, gsc, avahi-daemon, zip, indi-bin (>= 2.0), polkitd | policykit-1")
+ set(CPACK_DEBIAN_RUNTIME_PACKAGE_CONTROL_EXTRA
+     "${CMAKE_CURRENT_LIST_DIR}/postinst"
+-    "${CMAKE_CURRENT_LIST_DIR}/prerm")
++    "${CMAKE_CURRENT_LIST_DIR}/prerm"
++    "${CMAKE_CURRENT_LIST_DIR}/postrm")
+ 
+ # ---------------------------------------------------------------------------
+ # ostserver-dev  (Development component)
+@@ -193,7 +194,8 @@ set(CPACK_DEBIAN_COMPLETE_PACKAGE_CONFLICTS "ostserver")
+ set(CPACK_DEBIAN_COMPLETE_PACKAGE_REPLACES  "ostserver")
+ set(CPACK_DEBIAN_COMPLETE_PACKAGE_CONTROL_EXTRA
+     "${CMAKE_CURRENT_LIST_DIR}/complete/postinst"
+-    "${CMAKE_CURRENT_LIST_DIR}/complete/prerm")
++    "${CMAKE_CURRENT_LIST_DIR}/complete/prerm"
++    "${CMAKE_CURRENT_LIST_DIR}/postrm")
+ 
+ # include(CPack) is deferred to CMakeLists.txt, after RpmPackage.cmake
+ # also had a chance to set its own CPACK_RPM_* variables (issue #230) -
+diff --git a/cmake/cpack/RpmPackage.cmake b/cmake/cpack/RpmPackage.cmake
+index 735d40f2..08134f63 100644
+--- a/cmake/cpack/RpmPackage.cmake
++++ b/cmake/cpack/RpmPackage.cmake
+@@ -54,6 +54,9 @@ set(CPACK_RPM_RUNTIME_PACKAGE_SUMMARY "Observatoire Sans Tête - headless astrop
+ set(CPACK_RPM_RUNTIME_PACKAGE_DESCRIPTION "Light and headless astrophotography automation tool.")
+ set(CPACK_RPM_RUNTIME_PACKAGE_REQUIRES "${_requires_common}")
+ set(CPACK_RPM_RUNTIME_POST_INSTALL_SCRIPT_FILE "${CMAKE_CURRENT_LIST_DIR}/rpm/post-runtime")
++# The same script for both packages: the drop-ins the post scripts write,
++# removed at the final removal (rpm/postun).
++set(CPACK_RPM_RUNTIME_POST_UNINSTALL_SCRIPT_FILE "${CMAKE_CURRENT_LIST_DIR}/rpm/postun")
+ 
+ # ---------------------------------------------------------------------------
+ # ostserver-devel (Development component)
+@@ -80,4 +83,5 @@ set(CPACK_RPM_COMPLETE_PACKAGE_REQUIRES "${_requires_common}, nginx")
+ set(CPACK_RPM_COMPLETE_PACKAGE_CONFLICTS "ostserver")
+ set(CPACK_RPM_COMPLETE_PACKAGE_OBSOLETES "ostserver")
+ set(CPACK_RPM_COMPLETE_POST_INSTALL_SCRIPT_FILE "${CMAKE_CURRENT_LIST_DIR}/rpm/post-complete")
++set(CPACK_RPM_COMPLETE_POST_UNINSTALL_SCRIPT_FILE "${CMAKE_CURRENT_LIST_DIR}/rpm/postun")
+ set(CPACK_RPM_COMPLETE_PRE_UNINSTALL_SCRIPT_FILE "${CMAKE_CURRENT_LIST_DIR}/rpm/preun-complete")
+diff --git a/cmake/cpack/postrm b/cmake/cpack/postrm
+new file mode 100644
+index 00000000..ee066fb9
+--- /dev/null
++++ b/cmake/cpack/postrm
+@@ -0,0 +1,36 @@
++#!/bin/sh
++set -e
++#
++# postrm for the "ostserver" and "ostserver-complete" packages - the same
++# script for both. Their postinst writes two drop-ins under
++# /etc/systemd/system/ that no package declares, so dpkg never removes
++# them: ostserver.service's (User=, WorkingDirectory=) and
++# ostserver-indiserver.service's (User=). They are configuration: they go
++# at the purge, and a plain "remove" leaves them, as dpkg leaves a
++# package's conffiles.
++#
++# The two packages ship the same units and conflict with each other: the
++# one replaced is left in "config-files" state, and its purge may come
++# days after the switch, with the other one installed. A variant is still
++# installed when its units are on disk, and then the drop-ins are its own:
++# they stay. A directory goes only when empty - a file of the
++# administrator's there (an override.conf) stays, and its directory with
++# it. Nothing of the user's is touched (~/.ost, its ostserver.parms,
++# /var/lib/osterix).
++
++case "$1" in
++    purge)
++        if [ ! -e /usr/lib/systemd/system/ostserver.service ] &&
++           [ ! -e /usr/lib/systemd/system/ostserver-indiserver.service ]; then
++            rm -f /etc/systemd/system/ostserver.service.d/local.conf
++            rm -f /etc/systemd/system/ostserver-indiserver.service.d/local.conf
++            rmdir /etc/systemd/system/ostserver.service.d 2>/dev/null || true
++            rmdir /etc/systemd/system/ostserver-indiserver.service.d 2>/dev/null || true
++            if [ -d /run/systemd/system ]; then
++                systemctl daemon-reload || true
++            fi
++        fi
++    ;;
++esac
++
++#DEBHELPER#
+diff --git a/cmake/cpack/rpm/postun b/cmake/cpack/rpm/postun
+new file mode 100644
+index 00000000..78c1834f
+--- /dev/null
++++ b/cmake/cpack/rpm/postun
+@@ -0,0 +1,31 @@
++#!/bin/sh
++# postun (after the erasure) for the "ostserver" and "ostserver-complete"
++# RPMs - the same script for both. Not the Debian postrm
++# (cmake/cpack/postrm): its arguments are dpkg's.
++#
++# The post scripts write two drop-ins under /etc/systemd/system/ that the
++# package does not own, so rpm never removes them: ostserver.service's
++# (User=, WorkingDirectory=) and ostserver-indiserver.service's (User=).
++# They go at the final removal, and only then. $1 alone does not say it
++# (0 at an erasure, 1 at an upgrade): ostserver-complete obsoletes
++# ostserver, which that transaction erases at 0 with the other variant
++# installed. The units say it: the two packages ship the same, a variant
++# is still installed when they are on disk - at an upgrade as at that
++# switch -, and then the drop-ins are its own: they stay. A directory
++# goes only when empty - a file of the administrator's there (an
++# override.conf) stays, and its directory with it. Nothing of the user's
++# is touched (~/.ost, its ostserver.parms, /var/lib/osterix).
++#
++# Embedded verbatim into the generated spec file, as post-runtime is: never
++# a bare percent sign followed by a word anywhere in this file.
++if [ ! -e /usr/lib/systemd/system/ostserver.service ] &&
++   [ ! -e /usr/lib/systemd/system/ostserver-indiserver.service ]; then
++    rm -f /etc/systemd/system/ostserver.service.d/local.conf
++    rm -f /etc/systemd/system/ostserver-indiserver.service.d/local.conf
++    rmdir /etc/systemd/system/ostserver.service.d 2>/dev/null || true
++    rmdir /etc/systemd/system/ostserver-indiserver.service.d 2>/dev/null || true
++    if [ -d /run/systemd/system ]; then
++        systemctl daemon-reload >/dev/null 2>&1 || true
++    fi
++fi
++exit 0
+diff --git a/debian/rules b/debian/rules
+index 160ac96e..6aecda6d 100755
+--- a/debian/rules
++++ b/debian/rules
+@@ -33,5 +33,7 @@ override_dh_shlibdeps:
+ # below, correctly, from the start.
+ execute_before_dh_installdeb:
+ 	cp cmake/cpack/postinst debian/ostserver.postinst
++	cp cmake/cpack/postrm debian/ostserver.postrm
+ 	cp cmake/cpack/complete/postinst debian/ostserver-complete.postinst
++	cp cmake/cpack/postrm debian/ostserver-complete.postrm
+ 	cp cmake/cpack/complete/prerm debian/ostserver-complete.prerm
+-- 
+2.53.0
+

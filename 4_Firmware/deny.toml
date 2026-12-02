@@ -1,0 +1,32 @@
+# SOURCE: cyclops — 4_Firmware/deny.toml, licence policy checked by cargo-deny (`ci/check.sh`)
+# AUTHOR: engineer
+# DATE: 2026-10-11
+# STATUS: active
+#
+# Cyclops's code is GPLv3: every crate the build pulls in must carry a licence compatible with
+# the GPLv3. The list below is the whole of what is accepted; a crate under any other licence
+# fails the check, and adding a licence here is a decision to write down, not a fix.
+#
+# This policy covers crates only. The star catalogue the plate-solving databases are generated from
+# is data, distributed beside the code under its own licences: see stardb/DATA-LICENCES.md.
+#
+# The graph checked is the one of the Pi build: every feature (the camera feature pulls
+# libcamera-rs), on the PC target and on the Pi target. Build-time crates (bindgen and its
+# dependencies) are checked too, although they do not end up in the binary.
+
+[graph]
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+all-features = true
+
+[licenses]
+confidence-threshold = 0.93
+# Each one is listed by the FSF as compatible with the GPLv3
+# (https://www.gnu.org/licenses/license-list.html).
+allow = [
+    "GPL-3.0-only",      # Cyclops's own crates
+    "MIT",               # Expat licence: lax, GPL-compatible
+    "Apache-2.0",        # compatible with GPLv3 (not with GPLv2)
+    "BSD-3-Clause",      # modified BSD: lax, GPL-compatible
+    "ISC",               # lax, GPL-compatible
+    "Unicode-3.0",       # Unicode data licence: lax, GPL-compatible
+]

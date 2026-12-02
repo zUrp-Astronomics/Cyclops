@@ -1,0 +1,711 @@
+From e0903320b1ccc087010d64c9972af385d9071af7 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Thu, 19 Nov 2026 12:53:09 +0100
+Subject: [PATCH] documentation: the module guide says what OST does under the
+ worker
+
+Problem: Gehelem's module guide, written when the modules ran in
+ostserver's process, says seven things OST no longer does: a module is
+loaded by the server, the server calls the event chain, the controller
+calls setWebroot(), the controller broadcasts any module's event to all
+the modules with no subscription to set up (its example HelloMaster
+receives none), the base and INDI libraries are all a module needs to
+find, requestCapture() enables the device's BLOBs without saying for how
+long, and Focus analyses its images through Solver. The contract's page
+lists them, in "Where the guide says otherwise", but an author who follows
+the guide does not read it, and writes a master that receives nothing.
+
+Root cause: the series left the guide as it was; L5.12 and L11.10 wrote
+where it no longer holds on the contract's page instead (O-095).
+
+Fix: each passage corrected where it stands, in the five languages, the
+page around it unchanged: a module loaded by ost-worker, its process,
+ostserver loading none; the server relays a write to the worker, which
+calls the chain, and a module on demand at rest is started again by it
+(an abort that finds it at rest is dropped); the worker calls setWebroot()
+after the constructor, a probe never; the events reach only the modules
+that called listenToOtherModules() in their constructor, never an lc, and
+HelloMaster's example gets that constructor; a module that calls a tool
+itself links libosttools.so too; requestCapture() enables the BLOBs for
+that capture only;
+the stars and the solving are the core's, IndiModule's findStars() and
+solveField() in ostsolverhost, which Focus calls. The section is then
+removed from the five contract pages: nothing is left for it to say. The
+page still points to the guide where the guide holds.
+
+Verification: the bench's check of the contract (module_contract_doc.py),
+which reads neither the section nor the guide, finds every member
+classified and the three libraries named on the five pages, as before; no
+heading of the section, nor any link to it, is left in OST's tree.
+
+Rebased on 2579a243: the passage on the analysis of the stars says
+what the base does: star detection, HFR and plate solving are
+IndiModule's findStars() and solveField(), in ostsolverhost, a process of
+the module's own (6ed1fb94, a8e73100, 7ad7b478), which Focus calls
+(0e3928c2); it said, on e2f899ba, that Focus extracted through its own
+StarExtractor (L13.2), which L13.2 no longer gives it.
+
+Lot: L5
+Depends on: L5.12 05-core-module-boundary/12-module-contract-documented.patch (the contract's page and its section)
+Depends on: L11.10 11-build-and-links/10-core-and-tools-documented.patch (the section's row on the building page)
+---
+ .../content/dev/dev-module/basics/building.de.md   |  2 +-
+ .../content/dev/dev-module/basics/building.en.md   |  2 +-
+ .../content/dev/dev-module/basics/building.es.md   |  2 +-
+ .../content/dev/dev-module/basics/building.fr.md   |  2 +-
+ .../content/dev/dev-module/basics/building.it.md   |  2 +-
+ .../dev/dev-module/basics/master-slave.de.md       | 10 ++++++++--
+ .../dev/dev-module/basics/master-slave.en.md       | 10 ++++++++--
+ .../dev/dev-module/basics/master-slave.es.md       | 10 ++++++++--
+ .../dev/dev-module/basics/master-slave.fr.md       | 10 ++++++++--
+ .../dev/dev-module/basics/master-slave.it.md       | 10 ++++++++--
+ .../content/dev/dev-module/basics/overview.de.md   |  6 ++++--
+ .../content/dev/dev-module/basics/overview.en.md   |  6 ++++--
+ .../content/dev/dev-module/basics/overview.es.md   |  6 ++++--
+ .../content/dev/dev-module/basics/overview.fr.md   |  6 ++++--
+ .../content/dev/dev-module/basics/overview.it.md   |  6 ++++--
+ .../content/dev/dev-module/basics/types.de.md      |  2 +-
+ .../content/dev/dev-module/basics/types.en.md      |  2 +-
+ .../content/dev/dev-module/basics/types.es.md      |  2 +-
+ .../content/dev/dev-module/basics/types.fr.md      |  2 +-
+ .../content/dev/dev-module/basics/types.it.md      |  2 +-
+ .../content/dev/dev-module/contract.de.md          | 14 --------------
+ .../content/dev/dev-module/contract.en.md          | 14 --------------
+ .../content/dev/dev-module/contract.es.md          | 14 --------------
+ .../content/dev/dev-module/contract.fr.md          | 14 --------------
+ .../content/dev/dev-module/contract.it.md          | 14 --------------
+ .../dev/dev-module/indi-modules/capture.de.md      |  4 ++--
+ .../dev/dev-module/indi-modules/capture.en.md      |  4 ++--
+ .../dev/dev-module/indi-modules/capture.es.md      |  4 ++--
+ .../dev/dev-module/indi-modules/capture.fr.md      |  4 ++--
+ .../dev/dev-module/indi-modules/capture.it.md      |  4 ++--
+ 30 files changed, 80 insertions(+), 110 deletions(-)
+
+diff --git a/documentation/content/dev/dev-module/basics/building.de.md b/documentation/content/dev/dev-module/basics/building.de.md
+index c3ae698d..bcfe814a 100644
+--- a/documentation/content/dev/dev-module/basics/building.de.md
++++ b/documentation/content/dev/dev-module/basics/building.de.md
+@@ -18,7 +18,7 @@ find_library(OST_LIBRARY_INDI NAMES libostindimodule.so PATHS /usr/lib /usr/lib/
+ 
+ `ost/ostmodules` macht genau das in `cmake_modules/FindOSTSERVER.cmake` — statt es zu erraten, ist es am einfachsten, direkt von dieser Datei auszugehen und sie zu lesen.
+ 
+-Für ein rein auf `Basemodule` basierendes Modul ist nur `OST_LIBRARY_BASE` nötig; `OST_LIBRARY_INDI` wird nur für ein `IndiModule` benötigt.
++Für ein rein auf `Basemodule` basierendes Modul ist nur `OST_LIBRARY_BASE` nötig; `OST_LIBRARY_INDI` wird nur für ein `IndiModule` benötigt. Das gilt für ein Modul, das nur ihre API aufruft, `_image` und seine Methoden eingeschlossen; ein Modul, das selbst eines der Werkzeuge von OST aufruft (ein eigenes `fileio`, `Stretch`, das Debayering, `dms`, ein Guiding-Protokoll), linkt auch `libosttools.so`, neben ihnen installiert.
+ 
+ ## Zum gemeinsamen Repository beitragen
+ 
+diff --git a/documentation/content/dev/dev-module/basics/building.en.md b/documentation/content/dev/dev-module/basics/building.en.md
+index f574d18b..501a90f2 100644
+--- a/documentation/content/dev/dev-module/basics/building.en.md
++++ b/documentation/content/dev/dev-module/basics/building.en.md
+@@ -18,7 +18,7 @@ find_library(OST_LIBRARY_INDI NAMES libostindimodule.so PATHS /usr/lib /usr/lib/
+ 
+ `ost/ostmodules` does exactly that in `cmake_modules/FindOSTSERVER.cmake` — the simplest approach is still to read that file directly rather than guess it.
+ 
+-For a purely `Basemodule` module, only `OST_LIBRARY_BASE` is needed; `OST_LIBRARY_INDI` is only required for an `IndiModule`.
++For a purely `Basemodule` module, only `OST_LIBRARY_BASE` is needed; `OST_LIBRARY_INDI` is only required for an `IndiModule`. That holds for a module that calls only their API, `_image` and its methods included; a module that calls one of OST's tools itself (a `fileio` of its own, `Stretch`, the debayer, `dms`, a guide log) also links `libosttools.so`, installed beside them.
+ 
+ ## Contributing to the shared repository
+ 
+diff --git a/documentation/content/dev/dev-module/basics/building.es.md b/documentation/content/dev/dev-module/basics/building.es.md
+index f5920de4..18c30d36 100644
+--- a/documentation/content/dev/dev-module/basics/building.es.md
++++ b/documentation/content/dev/dev-module/basics/building.es.md
+@@ -18,7 +18,7 @@ find_library(OST_LIBRARY_INDI NAMES libostindimodule.so PATHS /usr/lib /usr/lib/
+ 
+ `ost/ostmodules` hace exactamente eso en `cmake_modules/FindOSTSERVER.cmake` — partiendo de este archivo en lugar de adivinarlo, lo más simple sigue siendo leerlo directamente.
+ 
+-Para un módulo puramente `Basemodule`, solo se necesita `OST_LIBRARY_BASE`; `OST_LIBRARY_INDI` solo es necesario para un `IndiModule`.
++Para un módulo puramente `Basemodule`, solo se necesita `OST_LIBRARY_BASE`; `OST_LIBRARY_INDI` solo es necesario para un `IndiModule`. Esto vale para un módulo que solo llama a su API, `_image` y sus métodos incluidos; un módulo que llama él mismo a una de las herramientas de OST (un `fileio` propio, `Stretch`, el debayer, `dms`, un registro de guiado) enlaza también `libosttools.so`, instalada junto a ellas.
+ 
+ ## Contribuir al repositorio compartido
+ 
+diff --git a/documentation/content/dev/dev-module/basics/building.fr.md b/documentation/content/dev/dev-module/basics/building.fr.md
+index 2f25f783..9734ef1f 100644
+--- a/documentation/content/dev/dev-module/basics/building.fr.md
++++ b/documentation/content/dev/dev-module/basics/building.fr.md
+@@ -18,7 +18,7 @@ find_library(OST_LIBRARY_INDI NAMES libostindimodule.so PATHS /usr/lib /usr/lib/
+ 
+ `ost/ostmodules` fait exactement ça dans `cmake_modules/FindOSTSERVER.cmake` — en repartant de ce fichier plutôt que de le deviner, le plus simple est encore de le lire directement.
+ 
+-Pour un module purement `Basemodule`, seul `OST_LIBRARY_BASE` est nécessaire ; `OST_LIBRARY_INDI` ne l'est que pour un `IndiModule`.
++Pour un module purement `Basemodule`, seul `OST_LIBRARY_BASE` est nécessaire ; `OST_LIBRARY_INDI` ne l'est que pour un `IndiModule`. Cela vaut pour un module qui n'appelle que leur API, `_image` et ses méthodes compris ; un module qui appelle lui-même un des outils d'OST (un `fileio` à lui, `Stretch`, le débayer, `dms`, un journal de guidage) lie aussi `libosttools.so`, installée à côté d'elles.
+ 
+ ## Contribuer au dépôt partagé
+ 
+diff --git a/documentation/content/dev/dev-module/basics/building.it.md b/documentation/content/dev/dev-module/basics/building.it.md
+index e886fec4..cbd4ebd9 100644
+--- a/documentation/content/dev/dev-module/basics/building.it.md
++++ b/documentation/content/dev/dev-module/basics/building.it.md
+@@ -18,7 +18,7 @@ find_library(OST_LIBRARY_INDI NAMES libostindimodule.so PATHS /usr/lib /usr/lib/
+ 
+ `ost/ostmodules` fa esattamente questo in `cmake_modules/FindOSTSERVER.cmake` — ripartendo da questo file piuttosto che indovinarlo, il più semplice è ancora leggerlo direttamente.
+ 
+-Per un modulo puramente `Basemodule`, è necessario solo `OST_LIBRARY_BASE`; `OST_LIBRARY_INDI` serve solo per un `IndiModule`.
++Per un modulo puramente `Basemodule`, è necessario solo `OST_LIBRARY_BASE`; `OST_LIBRARY_INDI` serve solo per un `IndiModule`. Questo vale per un modulo che chiama solo la loro API, `_image` e i suoi metodi compresi; un modulo che chiama esso stesso uno degli strumenti di OST (un `fileio` suo, `Stretch`, il debayer, `dms`, un log di guida) linka anche `libosttools.so`, installata accanto a esse.
+ 
+ ## Contribuire al repository condiviso
+ 
+diff --git a/documentation/content/dev/dev-module/basics/master-slave.de.md b/documentation/content/dev/dev-module/basics/master-slave.de.md
+index 8ef2d12b..31017a2a 100644
+--- a/documentation/content/dev/dev-module/basics/master-slave.de.md
++++ b/documentation/content/dev/dev-module/basics/master-slave.de.md
+@@ -68,6 +68,12 @@ otherModuleSetValue(getString("slaves", "slavemodule"), "actions", "dowork", tru
+ ## Beobachten, was der Slave zurückmeldet
+ 
+ ```cpp
++HelloMaster::HelloMaster(...)
++    : Basemodule(...)
++{
++    listenToOtherModules();               // reçoit les événements des autres modules
++}
++
+ void HelloMaster::onOtherModuleEvent(OST::EvType ev, QString mod, QString prp, QString elt, QVariant data, int line)
+ {
+     if (mod != getString("slaves", "slavemodule")) return;
+@@ -78,6 +84,6 @@ void HelloMaster::onOtherModuleEvent(OST::EvType ev, QString mod, QString prp, Q
+ }
+ ```
+ 
+-{{% notice style="info" title="Ein Ereignis, an alle verteilt, von jedem gefiltert" %}}
+-Der Controller verteilt das Ereignis **jedes beliebigen** Moduls an **alle** geladenen Module — es gibt kein explizites Abonnement zu setzen. Es ist Aufgabe von `onOtherModuleEvent()`, selbst nach `mod` (dem Namen der interessierenden Instanz) zu filtern, wie oben.
++{{% notice style="info" title="Ein Ereignis, an die zuhörenden Module weitergeleitet, von jedem gefiltert" %}}
++Der Controller leitet das Ereignis **jedes beliebigen** Moduls nur an die Module weiter, die in ihrem Konstruktor `listenToOtherModules()` aufgerufen haben — ein Modul, das es nicht aufruft, erhält keines —, und nie eine Listenänderung (`lc`). Es ist Aufgabe von `onOtherModuleEvent()`, selbst nach `mod` (dem Namen der interessierenden Instanz) zu filtern, wie oben.
+ {{% /notice %}}
+diff --git a/documentation/content/dev/dev-module/basics/master-slave.en.md b/documentation/content/dev/dev-module/basics/master-slave.en.md
+index 52bc98cf..f1702bc8 100644
+--- a/documentation/content/dev/dev-module/basics/master-slave.en.md
++++ b/documentation/content/dev/dev-module/basics/master-slave.en.md
+@@ -68,6 +68,12 @@ otherModuleSetValue(getString("slaves", "slavemodule"), "actions", "dowork", tru
+ ## Observing what the slave reports
+ 
+ ```cpp
++HelloMaster::HelloMaster(...)
++    : Basemodule(...)
++{
++    listenToOtherModules();               // reçoit les événements des autres modules
++}
++
+ void HelloMaster::onOtherModuleEvent(OST::EvType ev, QString mod, QString prp, QString elt, QVariant data, int line)
+ {
+     if (mod != getString("slaves", "slavemodule")) return;
+@@ -78,6 +84,6 @@ void HelloMaster::onOtherModuleEvent(OST::EvType ev, QString mod, QString prp, Q
+ }
+ ```
+ 
+-{{% notice style="info" title="An event broadcast to everyone, filtered by each" %}}
+-The controller broadcasts the event of **any** module to **all** loaded modules — there is no explicit subscription to set up. It's up to `onOtherModuleEvent()` to filter itself on `mod` (the name of the instance it cares about), as above.
++{{% notice style="info" title="An event relayed to the modules that listen, filtered by each" %}}
++The controller relays the event of **any** module only to the modules that called `listenToOtherModules()` in their constructor — a module that does not call it receives none —, and never a list change (`lc`). It's up to `onOtherModuleEvent()` to filter itself on `mod` (the name of the instance it cares about), as above.
+ {{% /notice %}}
+diff --git a/documentation/content/dev/dev-module/basics/master-slave.es.md b/documentation/content/dev/dev-module/basics/master-slave.es.md
+index cd8e2655..9f395360 100644
+--- a/documentation/content/dev/dev-module/basics/master-slave.es.md
++++ b/documentation/content/dev/dev-module/basics/master-slave.es.md
+@@ -68,6 +68,12 @@ otherModuleSetValue(getString("slaves", "slavemodule"), "actions", "dowork", tru
+ ## Observar lo que reporta el esclavo
+ 
+ ```cpp
++HelloMaster::HelloMaster(...)
++    : Basemodule(...)
++{
++    listenToOtherModules();               // reçoit les événements des autres modules
++}
++
+ void HelloMaster::onOtherModuleEvent(OST::EvType ev, QString mod, QString prp, QString elt, QVariant data, int line)
+ {
+     if (mod != getString("slaves", "slavemodule")) return;
+@@ -78,6 +84,6 @@ void HelloMaster::onOtherModuleEvent(OST::EvType ev, QString mod, QString prp, Q
+ }
+ ```
+ 
+-{{% notice style="info" title="Un evento difundido a todos, filtrado por cada uno" %}}
+-El controlador difunde el evento de **cualquier** módulo a **todos** los módulos cargados — no existe ninguna suscripción explícita que hacer. Le corresponde a `onOtherModuleEvent()` filtrar él mismo por `mod` (el nombre de la instancia que le interesa), como arriba.
++{{% notice style="info" title="Un evento transmitido a los módulos que escuchan, filtrado por cada uno" %}}
++El controlador transmite el evento de **cualquier** módulo solo a los módulos que llamaron a `listenToOtherModules()` en su constructor — un módulo que no lo llama no recibe ninguno —, y nunca un cambio de lista (`lc`). Le corresponde a `onOtherModuleEvent()` filtrar él mismo por `mod` (el nombre de la instancia que le interesa), como arriba.
+ {{% /notice %}}
+diff --git a/documentation/content/dev/dev-module/basics/master-slave.fr.md b/documentation/content/dev/dev-module/basics/master-slave.fr.md
+index fac3a72e..a6477526 100644
+--- a/documentation/content/dev/dev-module/basics/master-slave.fr.md
++++ b/documentation/content/dev/dev-module/basics/master-slave.fr.md
+@@ -68,6 +68,12 @@ otherModuleSetValue(getString("slaves", "slavemodule"), "actions", "dowork", tru
+ ## Observer ce que l'esclave rapporte
+ 
+ ```cpp
++HelloMaster::HelloMaster(...)
++    : Basemodule(...)
++{
++    listenToOtherModules();               // reçoit les événements des autres modules
++}
++
+ void HelloMaster::onOtherModuleEvent(OST::EvType ev, QString mod, QString prp, QString elt, QVariant data, int line)
+ {
+     if (mod != getString("slaves", "slavemodule")) return;
+@@ -78,6 +84,6 @@ void HelloMaster::onOtherModuleEvent(OST::EvType ev, QString mod, QString prp, Q
+ }
+ ```
+ 
+-{{% notice style="info" title="Un événement diffusé à tous, filtré par chacun" %}}
+-Le contrôleur diffuse l'événement de **n'importe quel** module à **tous** les modules chargés — il n'existe aucun abonnement explicite à faire. C'est à `onOtherModuleEvent()` de filtrer lui-même sur `mod` (le nom de l'instance qui l'intéresse), comme ci-dessus.
++{{% notice style="info" title="Un événement relayé aux modules qui écoutent, filtré par chacun" %}}
++Le contrôleur relaie l'événement de **n'importe quel** module aux seuls modules qui ont appelé `listenToOtherModules()` dans leur constructeur — un module qui ne l'appelle pas n'en reçoit aucun —, et jamais un changement de liste (`lc`). C'est à `onOtherModuleEvent()` de filtrer lui-même sur `mod` (le nom de l'instance qui l'intéresse), comme ci-dessus.
+ {{% /notice %}}
+diff --git a/documentation/content/dev/dev-module/basics/master-slave.it.md b/documentation/content/dev/dev-module/basics/master-slave.it.md
+index dfe57cbc..013230ff 100644
+--- a/documentation/content/dev/dev-module/basics/master-slave.it.md
++++ b/documentation/content/dev/dev-module/basics/master-slave.it.md
+@@ -68,6 +68,12 @@ otherModuleSetValue(getString("slaves", "slavemodule"), "actions", "dowork", tru
+ ## Osservare ciò che lo slave riporta
+ 
+ ```cpp
++HelloMaster::HelloMaster(...)
++    : Basemodule(...)
++{
++    listenToOtherModules();               // reçoit les événements des autres modules
++}
++
+ void HelloMaster::onOtherModuleEvent(OST::EvType ev, QString mod, QString prp, QString elt, QVariant data, int line)
+ {
+     if (mod != getString("slaves", "slavemodule")) return;
+@@ -78,6 +84,6 @@ void HelloMaster::onOtherModuleEvent(OST::EvType ev, QString mod, QString prp, Q
+ }
+ ```
+ 
+-{{% notice style="info" title="Un evento diffuso a tutti, filtrato da ciascuno" %}}
+-Il controller diffonde l'evento di **qualsiasi** modulo a **tutti** i moduli caricati — non esiste alcuna sottoscrizione esplicita da fare. Sta a `onOtherModuleEvent()` filtrare da solo su `mod` (il nome dell'istanza di interesse), come sopra.
++{{% notice style="info" title="Un evento inoltrato ai moduli che ascoltano, filtrato da ciascuno" %}}
++Il controller inoltra l'evento di **qualsiasi** modulo solo ai moduli che hanno chiamato `listenToOtherModules()` nel loro costruttore — un modulo che non la chiama non ne riceve nessuno —, e mai un cambio di lista (`lc`). Sta a `onOtherModuleEvent()` filtrare da solo su `mod` (il nome dell'istanza di interesse), come sopra.
+ {{% /notice %}}
+diff --git a/documentation/content/dev/dev-module/basics/overview.de.md b/documentation/content/dev/dev-module/basics/overview.de.md
+index 9a52245a..9b84fc97 100644
+--- a/documentation/content/dev/dev-module/basics/overview.de.md
++++ b/documentation/content/dev/dev-module/basics/overview.de.md
+@@ -4,7 +4,7 @@ weight: 10
+ description: "Basemodule vs. IndiModule, das Tripel .h/.cpp/.json, die Funktion initialize(), die Ereigniskette"
+ ---
+ 
+-Ein OST-Modul ist eine shared library (`.so`), die dynamisch vom Server geladen wird und strukturierte Daten (**Properties**, die **Elemente** enthalten) bereitstellt und auf Schreibzugriffe von Clients reagiert.
++Ein OST-Modul ist eine shared library (`.so`), die dynamisch von `ost-worker` geladen wird (einem eigenen Prozess für jedes Modul, den der Server startet; der Server selbst lädt keine Modulbibliothek) und strukturierte Daten (**Properties**, die **Elemente** enthalten) bereitstellt und auf Schreibzugriffe von Clients reagiert.
+ 
+ ## Zwei Basisklassen
+ 
+@@ -74,7 +74,7 @@ setMetadata("thisGithash", QString::fromStdString(Version::GIT_SHA1));
+ 
+ ## Die Ereigniskette
+ 
+-Wenn ein Client einen Wert schreibt (oder eine Aktion auslöst), ruft der Server in dieser Reihenfolge drei virtuelle Methoden auf — nie direkt, immer über einen finalen Einstiegspunkt, den der Modulentwickler niemals berührt oder überschreibt:
++Wenn ein Client einen Wert schreibt (oder eine Aktion auslöst), leitet der Server den Schreibzugriff an den Prozess des Moduls weiter, seinen Worker (`ost-worker`), der in dieser Reihenfolge drei virtuelle Methoden aufruft — nie direkt, immer über einen finalen Einstiegspunkt, den der Modulentwickler niemals berührt oder überschreibt:
+ 
+ ```
+ onExternalEventRoot()     (final — jamais surchargé)
+@@ -84,6 +84,8 @@ onExternalEventRoot()     (final — jamais surchargé)
+   → onExternalEvent()        (le module répond ici, s'il a besoin de réagir)
+ ```
+ 
++Ein Modul *auf Abruf*, das ruht, dessen Prozess also beendet ist, nachdem es eine Weile nichts getan hat ([Der Vertrag eines Moduls]({{% relref "../contract.de.md" %}})), wird durch den Schreibzugriff wieder gestartet, der wartet, bis das Modul zurück ist; ein Abbruch (`actions.abort*`, `actions.stop`), der es ruhend und ohne wartenden Schreibzugriff antrifft, wird verworfen: es gibt nichts abzubrechen.
++
+ `onExternalEventBase()` wendet den geschriebenen Wert bereits von sich aus auf den Datastore an, wenn das Element (oder seine Property) `autoupdate:true` hat — in diesem Fall hat `onExternalEvent()` oft überhaupt nichts zu tun, oder muss nur den angewendeten Wert erneut lesen, um zu reagieren. Siehe [Auf einen Schreibzugriff reagieren]({{% relref "editing.de.md" %}}) für Details und eine häufige Falle.
+ 
+ Ein Modul, das keine eigene Aktion zu verarbeiten hat (wie das obige Beispiel `hello`), muss schlicht nichts überschreiben: die leere Standardimplementierung von `onExternalEvent()` reicht aus.
+diff --git a/documentation/content/dev/dev-module/basics/overview.en.md b/documentation/content/dev/dev-module/basics/overview.en.md
+index 72f7914a..dfa0d36f 100644
+--- a/documentation/content/dev/dev-module/basics/overview.en.md
++++ b/documentation/content/dev/dev-module/basics/overview.en.md
+@@ -4,7 +4,7 @@ weight: 10
+ description: "Basemodule vs IndiModule, the .h/.cpp/.json triplet, the initialize() function, the event chain"
+ ---
+ 
+-An OST module is a shared library (`.so`), dynamically loaded by the server, that exposes structured data (**properties**, containing **elements**) and reacts to writes sent by clients.
++An OST module is a shared library (`.so`), dynamically loaded by `ost-worker` (a process of its own for each module, which the server starts; the server itself loads no module library), that exposes structured data (**properties**, containing **elements**) and reacts to writes sent by clients.
+ 
+ ## Two base classes
+ 
+@@ -74,7 +74,7 @@ setMetadata("thisGithash", QString::fromStdString(Version::GIT_SHA1));
+ 
+ ## The event chain
+ 
+-When a client writes a value (or triggers an action), the server calls, in this order, three virtual methods — never directly, always through a final entry point that a module developer never touches or overrides:
++When a client writes a value (or triggers an action), the server relays the write to the module's process, its worker (`ost-worker`), which calls, in this order, three virtual methods — never directly, always through a final entry point that a module developer never touches or overrides:
+ 
+ ```
+ onExternalEventRoot()     (final — jamais surchargé)
+@@ -84,6 +84,8 @@ onExternalEventRoot()     (final — jamais surchargé)
+   → onExternalEvent()        (le module répond ici, s'il a besoin de réagir)
+ ```
+ 
++A module *on demand* at rest, its process ended after it did nothing for a while ([The contract of a module]({{% relref "../contract.en.md" %}})), is started again by the write, which waits until the module is back; an abort (`actions.abort*`, `actions.stop`) that finds it at rest with no write waiting is dropped: there is nothing to abort.
++
+ `onExternalEventBase()` already applies the written value to the datastore by itself if the element (or its property) has `autoupdate:true` — in that case, `onExternalEvent()` often has nothing to do at all, or just needs to re-read the applied value in order to react. See [Reacting to a write]({{% relref "editing.en.md" %}}) for the details and a common pitfall.
+ 
+ A module with no action of its own to handle (like the `hello` example above) simply has nothing to override: the default empty implementation of `onExternalEvent()` is enough.
+diff --git a/documentation/content/dev/dev-module/basics/overview.es.md b/documentation/content/dev/dev-module/basics/overview.es.md
+index ad0ab8c0..9bb6e5c2 100644
+--- a/documentation/content/dev/dev-module/basics/overview.es.md
++++ b/documentation/content/dev/dev-module/basics/overview.es.md
+@@ -4,7 +4,7 @@ weight: 10
+ description: "Basemodule vs IndiModule, el trío .h/.cpp/.json, la función initialize(), la cadena de eventos"
+ ---
+ 
+-Un módulo OST es una biblioteca compartida (`.so`), cargada dinámicamente por el servidor, que expone datos estructurados (**propiedades**, que contienen **elementos**) y reacciona a las escrituras enviadas por los clientes.
++Un módulo OST es una biblioteca compartida (`.so`), cargada dinámicamente por `ost-worker` (un proceso propio para cada módulo, que el servidor arranca; el servidor mismo no carga ninguna biblioteca de módulo), que expone datos estructurados (**propiedades**, que contienen **elementos**) y reacciona a las escrituras enviadas por los clientes.
+ 
+ ## Dos clases base
+ 
+@@ -74,7 +74,7 @@ setMetadata("thisGithash", QString::fromStdString(Version::GIT_SHA1));
+ 
+ ## La cadena de eventos
+ 
+-Cuando un cliente escribe un valor (o dispara una acción), el servidor llama, en este orden, a tres métodos virtuales — nunca directamente, siempre a través de un punto de entrada final que el desarrollador del módulo no toca ni sobrecarga nunca:
++Cuando un cliente escribe un valor (o dispara una acción), el servidor transmite la escritura al proceso del módulo, su worker (`ost-worker`), que llama, en este orden, a tres métodos virtuales — nunca directamente, siempre a través de un punto de entrada final que el desarrollador del módulo no toca ni sobrecarga nunca:
+ 
+ ```
+ onExternalEventRoot()     (final — nunca sobrecargado)
+@@ -84,6 +84,8 @@ onExternalEventRoot()     (final — nunca sobrecargado)
+   → onExternalEvent()        (el módulo responde aquí, si necesita reaccionar)
+ ```
+ 
++Un módulo *a demanda* en reposo, cuyo proceso terminó tras no hacer nada durante un tiempo ([El contrato de un módulo]({{% relref "../contract.es.md" %}})), vuelve a iniciarse con la escritura, que espera hasta que el módulo esté de vuelta; una cancelación (`actions.abort*`, `actions.stop`) que lo encuentra en reposo sin ninguna escritura en espera se descarta: no hay nada que cancelar.
++
+ `onExternalEventBase()` ya aplica por sí sola el valor escrito al datastore si el elemento (o su propiedad) tiene `autoupdate:true` — en ese caso, `onExternalEvent()` a menudo no tiene nada que hacer, o solo necesita releer el valor aplicado para reaccionar. Ver [Reaccionar a una escritura]({{% relref "editing.es.md" %}}) para el detalle y una trampa frecuente.
+ 
+ Un módulo que no tiene ninguna acción propia que gestionar (como el ejemplo `hello` anterior) simplemente no tiene nada que sobrecargar: la implementación vacía por defecto de `onExternalEvent()` es suficiente.
+diff --git a/documentation/content/dev/dev-module/basics/overview.fr.md b/documentation/content/dev/dev-module/basics/overview.fr.md
+index 0e4d8d5f..ee8b45dc 100644
+--- a/documentation/content/dev/dev-module/basics/overview.fr.md
++++ b/documentation/content/dev/dev-module/basics/overview.fr.md
+@@ -4,7 +4,7 @@ weight: 10
+ description: "Basemodule vs IndiModule, le triplet .h/.cpp/.json, la fonction initialize(), la chaîne d'événements"
+ ---
+ 
+-Un module OST est une bibliothèque partagée (`.so`), chargée dynamiquement par le serveur, qui expose des données structurées (des **propriétés**, contenant des **éléments**) et réagit aux écritures envoyées par les clients.
++Un module OST est une bibliothèque partagée (`.so`), chargée dynamiquement par `ost-worker` (un processus à lui pour chaque module, que le serveur démarre ; le serveur lui-même ne charge aucune bibliothèque de module), qui expose des données structurées (des **propriétés**, contenant des **éléments**) et réagit aux écritures envoyées par les clients.
+ 
+ ## Deux classes de base
+ 
+@@ -74,7 +74,7 @@ setMetadata("thisGithash", QString::fromStdString(Version::GIT_SHA1));
+ 
+ ## La chaîne d'événements
+ 
+-Quand un client écrit une valeur (ou déclenche une action), le serveur appelle, dans cet ordre, trois méthodes virtuelles — jamais directement, toujours via un point d'entrée final que le développeur de module ne touche ni ne surcharge jamais :
++Quand un client écrit une valeur (ou déclenche une action), le serveur relaie l'écriture au processus du module, son worker (`ost-worker`), qui appelle, dans cet ordre, trois méthodes virtuelles — jamais directement, toujours via un point d'entrée final que le développeur de module ne touche ni ne surcharge jamais :
+ 
+ ```
+ onExternalEventRoot()     (final — jamais surchargé)
+@@ -84,6 +84,8 @@ onExternalEventRoot()     (final — jamais surchargé)
+   → onExternalEvent()        (le module répond ici, s'il a besoin de réagir)
+ ```
+ 
++Un module *à la demande* au repos, son processus terminé après n'avoir rien fait pendant un moment ([Le contrat d'un module]({{% relref "../contract.fr.md" %}})), est redémarré par l'écriture, qui attend que le module soit de retour ; un abandon (`actions.abort*`, `actions.stop`) qui le trouve au repos sans écriture en attente est écarté : il n'y a rien à abandonner.
++
+ `onExternalEventBase()` applique déjà seule la valeur écrite au datastore si l'élément (ou sa propriété) a `autoupdate:true` — dans ce cas, `onExternalEvent()` n'a souvent rien à faire du tout, ou juste à relire la valeur appliquée pour réagir. Voir [Réagir à une écriture]({{% relref "editing.fr.md" %}}) pour le détail et un piège fréquent.
+ 
+ Un module qui n'a aucune action propre à gérer (comme l'exemple `hello` ci-dessus) n'a tout simplement rien à surcharger : l'implémentation vide par défaut de `onExternalEvent()` suffit.
+diff --git a/documentation/content/dev/dev-module/basics/overview.it.md b/documentation/content/dev/dev-module/basics/overview.it.md
+index 01be564c..b1a83c2a 100644
+--- a/documentation/content/dev/dev-module/basics/overview.it.md
++++ b/documentation/content/dev/dev-module/basics/overview.it.md
+@@ -4,7 +4,7 @@ weight: 10
+ description: "Basemodule vs IndiModule, la tripletta .h/.cpp/.json, la funzione initialize(), la catena di eventi"
+ ---
+ 
+-Un modulo OST è una libreria condivisa (`.so`), caricata dinamicamente dal server, che espone dati strutturati (delle **proprietà**, contenenti degli **elementi**) e reagisce alle scritture inviate dai client.
++Un modulo OST è una libreria condivisa (`.so`), caricata dinamicamente da `ost-worker` (un processo suo per ogni modulo, che il server avvia; il server stesso non carica alcuna libreria di modulo), che espone dati strutturati (delle **proprietà**, contenenti degli **elementi**) e reagisce alle scritture inviate dai client.
+ 
+ ## Due classi di base
+ 
+@@ -74,7 +74,7 @@ setMetadata("thisGithash", QString::fromStdString(Version::GIT_SHA1));
+ 
+ ## La catena di eventi
+ 
+-Quando un client scrive un valore (o attiva un'azione), il server chiama, in questo ordine, tre metodi virtuali — mai direttamente, sempre tramite un punto di ingresso finale che lo sviluppatore del modulo non tocca né sovrascrive mai:
++Quando un client scrive un valore (o attiva un'azione), il server inoltra la scrittura al processo del modulo, il suo worker (`ost-worker`), che chiama, in questo ordine, tre metodi virtuali — mai direttamente, sempre tramite un punto di ingresso finale che lo sviluppatore del modulo non tocca né sovrascrive mai:
+ 
+ ```
+ onExternalEventRoot()     (final — jamais surchargé)
+@@ -84,6 +84,8 @@ onExternalEventRoot()     (final — jamais surchargé)
+   → onExternalEvent()        (le module répond ici, s'il a besoin de réagir)
+ ```
+ 
++Un modulo *su richiesta* a riposo, il cui processo è terminato dopo non aver fatto nulla per un po' ([Il contratto di un modulo]({{% relref "../contract.it.md" %}})), viene riavviato dalla scrittura, che attende che il modulo sia di ritorno; un annullamento (`actions.abort*`, `actions.stop`) che lo trova a riposo senza scritture in attesa viene scartato: non c'è nulla da annullare.
++
+ `onExternalEventBase()` applica già da sola il valore scritto al datastore se l'elemento (o la sua proprietà) ha `autoupdate:true` — in questo caso, `onExternalEvent()` spesso non ha nulla da fare, o solo da rileggere il valore applicato per reagire. Vedi [Reagire a una scrittura]({{% relref "editing.it.md" %}}) per il dettaglio e un'insidia frequente.
+ 
+ Un modulo che non ha alcuna azione propria da gestire (come l'esempio `hello` sopra) semplicemente non ha nulla da sovrascrivere: l'implementazione vuota predefinita di `onExternalEvent()` è sufficiente.
+diff --git a/documentation/content/dev/dev-module/basics/types.de.md b/documentation/content/dev/dev-module/basics/types.de.md
+index ad3b1e71..c8303f29 100644
+--- a/documentation/content/dev/dev-module/basics/types.de.md
++++ b/documentation/content/dev/dev-module/basics/types.de.md
+@@ -27,7 +27,7 @@ getEltImg("display", "photo")->setValue(data, true);
+ ```
+ 
+ {{% notice style="warning" title="getWebroot() ist im Konstruktor noch nicht definiert" %}}
+-Der Controller ruft `setWebroot()` auf einem Modul **erst nach** der Rückkehr aus dessen Konstruktor auf. Jeder Code, der eine vom Webroot abhängige Datei schreibt, muss daher auf die nächste Iteration der Ereignisschleife verschoben werden:
++Der Worker des Moduls (`ost-worker`) ruft `setWebroot()` auf einem Modul **erst nach** der Rückkehr aus dessen Konstruktor auf, und die Sonde, die ein Modul nur konstruiert, um die Beschreibung seiner Bibliothek zu lesen, ruft es nie auf. Jeder Code, der eine vom Webroot abhängige Datei schreibt, muss daher auf die nächste Iteration der Ereignisschleife verschoben werden:
+ 
+ ```cpp
+ QTimer::singleShot(0, this, [this]() {
+diff --git a/documentation/content/dev/dev-module/basics/types.en.md b/documentation/content/dev/dev-module/basics/types.en.md
+index e85eafa0..fdb54cf8 100644
+--- a/documentation/content/dev/dev-module/basics/types.en.md
++++ b/documentation/content/dev/dev-module/basics/types.en.md
+@@ -27,7 +27,7 @@ getEltImg("display", "photo")->setValue(data, true);
+ ```
+ 
+ {{% notice style="warning" title="getWebroot() isn't defined yet inside the constructor" %}}
+-The controller only calls `setWebroot()` on a module **after** its constructor has returned. Any code that writes a file depending on the webroot must therefore be deferred to the next iteration of the event loop:
++The module's worker (`ost-worker`) only calls `setWebroot()` on a module **after** its constructor has returned, and the probe, which constructs a module only to read its library's description, never calls it. Any code that writes a file depending on the webroot must therefore be deferred to the next iteration of the event loop:
+ 
+ ```cpp
+ QTimer::singleShot(0, this, [this]() {
+diff --git a/documentation/content/dev/dev-module/basics/types.es.md b/documentation/content/dev/dev-module/basics/types.es.md
+index c23331f2..40217cff 100644
+--- a/documentation/content/dev/dev-module/basics/types.es.md
++++ b/documentation/content/dev/dev-module/basics/types.es.md
+@@ -27,7 +27,7 @@ getEltImg("display", "photo")->setValue(data, true);
+ ```
+ 
+ {{% notice style="warning" title="getWebroot() todavía no está definido en el constructor" %}}
+-El controlador solo llama a `setWebroot()` sobre un módulo **después** de que su constructor retorne. Todo código que escriba un archivo que dependa del webroot debe por tanto diferirse a la siguiente iteración del bucle de eventos:
++El worker del módulo (`ost-worker`) solo llama a `setWebroot()` sobre un módulo **después** de que su constructor retorne, y la sonda, que construye un módulo solo para leer la descripción de su biblioteca, nunca lo llama. Todo código que escriba un archivo que dependa del webroot debe por tanto diferirse a la siguiente iteración del bucle de eventos:
+ 
+ ```cpp
+ QTimer::singleShot(0, this, [this]() {
+diff --git a/documentation/content/dev/dev-module/basics/types.fr.md b/documentation/content/dev/dev-module/basics/types.fr.md
+index 7c3497e6..9cfffeb8 100644
+--- a/documentation/content/dev/dev-module/basics/types.fr.md
++++ b/documentation/content/dev/dev-module/basics/types.fr.md
+@@ -27,7 +27,7 @@ getEltImg("display", "photo")->setValue(data, true);
+ ```
+ 
+ {{% notice style="warning" title="getWebroot() n'est pas encore défini dans le constructeur" %}}
+-Le contrôleur n'appelle `setWebroot()` sur un module **qu'après** le retour de son constructeur. Tout code qui écrit un fichier dépendant du webroot doit donc être différé à l'itération suivante de la boucle d'événements :
++Le worker du module (`ost-worker`) n'appelle `setWebroot()` sur un module **qu'après** le retour de son constructeur, et la sonde, qui ne construit un module que pour lire la description de sa bibliothèque, ne l'appelle jamais. Tout code qui écrit un fichier dépendant du webroot doit donc être différé à l'itération suivante de la boucle d'événements :
+ 
+ ```cpp
+ QTimer::singleShot(0, this, [this]() {
+diff --git a/documentation/content/dev/dev-module/basics/types.it.md b/documentation/content/dev/dev-module/basics/types.it.md
+index e41150f1..5a861bbc 100644
+--- a/documentation/content/dev/dev-module/basics/types.it.md
++++ b/documentation/content/dev/dev-module/basics/types.it.md
+@@ -27,7 +27,7 @@ getEltImg("display", "photo")->setValue(data, true);
+ ```
+ 
+ {{% notice style="warning" title="getWebroot() non è ancora definito nel costruttore" %}}
+-Il controller chiama `setWebroot()` su un modulo solo **dopo** il ritorno del suo costruttore. Qualsiasi codice che scriva un file dipendente dal webroot deve quindi essere differito all'iterazione successiva del ciclo di eventi:
++Il worker del modulo (`ost-worker`) chiama `setWebroot()` su un modulo solo **dopo** il ritorno del suo costruttore, e la sonda, che costruisce un modulo solo per leggere la descrizione della sua libreria, non lo chiama mai. Qualsiasi codice che scriva un file dipendente dal webroot deve quindi essere differito all'iterazione successiva del ciclo di eventi:
+ 
+ ```cpp
+ QTimer::singleShot(0, this, [this]() {
+diff --git a/documentation/content/dev/dev-module/contract.de.md b/documentation/content/dev/dev-module/contract.de.md
+index db425cdd..cd8dbb47 100644
+--- a/documentation/content/dev/dev-module/contract.de.md
++++ b/documentation/content/dev/dev-module/contract.de.md
+@@ -222,17 +222,3 @@ Ein interner Member ist kein Versprechen: er kann sich ohne Vorankündigung änd
+ - Versioniert ist der Umschlag zwischen ostserver und `ost-worker` ([seine Seite]({{% relref "../dev-worker/_index.de.md" %}})), der diese beiden Programme bindet, nicht die Bibliothek eines Moduls. Die Beschreibungen der Bibliotheken werden neu gelesen, wenn sich die Version von OST ändert; das ist ein Cache, keine Prüfung.
+ 
+ Die Regel bindet also diejenigen, die diese Klassen ändern: nichts im Code setzt sie durch, noch sagt es dem Autor eines Moduls, dass sie gebrochen wurde.
+-
+-## Wo der Leitfaden etwas anderes sagt
+-
+-Der Leitfaden wurde geschrieben, als die Module im Prozess von ostserver liefen. Diese Zeilen sagen nicht mehr, was OST tut:
+-
+-| Seite | Der Leitfaden sagt | OST tut |
+-|---|---|---|
+-| [Anatomie eines Moduls]({{% relref "basics/overview.de.md" %}}), ihr erster Absatz | ein Modul ist eine Bibliothek, « die dynamisch vom Server geladen wird » | sie wird von `ost-worker` geladen, in einem eigenen Prozess für jedes Modul; ostserver lädt keine Modulbibliothek |
+-| [Anatomie eines Moduls]({{% relref "basics/overview.de.md" %}}), « Die Ereigniskette » | wenn ein Client einen Wert schreibt, « ruft der Server » die drei Methoden der Reihe nach auf | ostserver leitet den Befehl an den Worker des Moduls weiter, der `onExternalEventRoot()` aufruft; die Kette selbst ist unverändert. Für ein ruhendes Modul wird der Befehl bis zu seiner Rückkehr behalten |
+-| [Der Typenkatalog]({{% relref "basics/types.de.md" %}}), der Kasten zu `getWebroot()` | « Der Controller ruft `setWebroot()` » erst nach dem Konstruktor auf | der Worker ruft es auf, nach dem Konstruktor: der Rat gilt. Eine Sonde ruft es nie auf |
+-| [Master/Slave-Beziehung]({{% relref "basics/master-slave.de.md" %}}), ihr letzter Kasten | « Der Controller verteilt das Ereignis jedes beliebigen Moduls an alle geladenen Module — es gibt kein explizites Abonnement zu setzen » | die Ereignisse erreichen nur die Module, die `listenToOtherModules()` aufgerufen haben, und nie eine Listenänderung (`lc`); das Beispiel `HelloMaster` würde keines erhalten |
+-| [Das eigene Modul bauen und integrieren]({{% relref "basics/building.de.md" %}}), « Für sich allein arbeiten » | `libostbasemodule.so` und `libostindimodule.so` sind alles, was ein Modul finden muss | sie sind es, für ein Modul, das nur die API aufruft, `_image` eingeschlossen; ein Modul, das selbst ein Werkzeug aufruft, linkt auch `libosttools.so` (oben, der Kern und seine Werkzeuge) |
+-| [Ein Bild aufnehmen]({{% relref "indi-modules/capture.de.md" %}}), « Die Aufnahme anfordern » | `requestCapture()` aktiviert den Empfang der BLOBs des Devices (`setBLOBMode(B_ALSO, ...)`) | ja, nur für diese Aufnahme: der Empfang schließt sich, wenn ihr Bild ankommt oder ihre Belichtung fehlschlägt, und die Bilder der Aufnahmen anderer Module erreichen das Modul nicht |
+-| [Ein Bild aufnehmen]({{% relref "indi-modules/capture.de.md" %}}), der Kasten zu `ImgStats()` | das `Focus`-Modul des Core analysiert seine Bilder « über seine eigene Instanz der Klasse `Solver` (`libs/solver.cpp`) » | es extrahiert seine Sterne mit `StarExtractor` (`libs/starextractor.cpp`, auf SEP); `Solver` ist nicht mehr in der Basisbibliothek, sondern in einer statischen Bibliothek des Builds von OST, die OST nicht installiert |
+diff --git a/documentation/content/dev/dev-module/contract.en.md b/documentation/content/dev/dev-module/contract.en.md
+index b4b6da12..b78640b7 100644
+--- a/documentation/content/dev/dev-module/contract.en.md
++++ b/documentation/content/dev/dev-module/contract.en.md
+@@ -222,17 +222,3 @@ An internal member is not a promise: it may change or go without notice. Calling
+ - What is versioned is the envelope between ostserver and `ost-worker` ([its page]({{% relref "../dev-worker/_index.en.md" %}})), which binds those two programs, not a module's library. The descriptions of the libraries are read again when OST's version changes; that is a cache, not a check.
+ 
+ The rule therefore binds those who change these classes: nothing in the code enforces it, nor tells a module's author that it was broken.
+-
+-## Where the guide says otherwise
+-
+-The guide was written when the modules ran in ostserver's process. These lines no longer say what OST does:
+-
+-| Page | The guide says | OST does |
+-|---|---|---|
+-| [Anatomy of a module]({{% relref "basics/overview.en.md" %}}), its first paragraph | a module is a library « dynamically loaded by the server » | it is loaded by `ost-worker`, in a process of its own for each module; ostserver loads no module library |
+-| [Anatomy of a module]({{% relref "basics/overview.en.md" %}}), « The event chain » | when a client writes a value, « the server calls » the three methods in order | ostserver relays the order to the module's worker, which calls `onExternalEventRoot()`; the chain itself is unchanged. To a module at rest, the order is kept until it is back |
+-| [The type catalog]({{% relref "basics/types.en.md" %}}), the box on `getWebroot()` | « The controller only calls `setWebroot()` » after the constructor | the worker calls it, after the constructor: the advice holds. A probe never calls it |
+-| [Master/slave relationship]({{% relref "basics/master-slave.en.md" %}}), its last box | « The controller broadcasts the event of any module to all loaded modules — there is no explicit subscription to set up » | the events reach only the modules that called `listenToOtherModules()`, and never a list change (`lc`); the example `HelloMaster` would receive none |
+-| [Building and integrating your module]({{% relref "basics/building.en.md" %}}), « Working on your own » | `libostbasemodule.so` and `libostindimodule.so` are all a module needs to find | they are, for a module that calls only the API, `_image` included; one that calls a tool itself links `libosttools.so` too (above, the core and its tools) |
+-| [Capturing an image]({{% relref "indi-modules/capture.en.md" %}}), « Requesting the capture » | `requestCapture()` enables the reception of the device's BLOBs (`setBLOBMode(B_ALSO, ...)`) | it does, for that capture only: the reception closes when its image arrives or its exposure fails, and the images of other modules' captures do not reach the module |
+-| [Capturing an image]({{% relref "indi-modules/capture.en.md" %}}), the box on `ImgStats()` | the core `Focus` module analyses its images « through its own instance of the `Solver` class (`libs/solver.cpp`) » | it extracts its stars with `StarExtractor` (`libs/starextractor.cpp`, on SEP); `Solver` is no longer in the base library, but in a static library of OST's build, which OST does not install |
+diff --git a/documentation/content/dev/dev-module/contract.es.md b/documentation/content/dev/dev-module/contract.es.md
+index 45a67e85..6d037196 100644
+--- a/documentation/content/dev/dev-module/contract.es.md
++++ b/documentation/content/dev/dev-module/contract.es.md
+@@ -222,17 +222,3 @@ Un miembro interno no es una promesa: puede cambiar o desaparecer sin aviso. Lla
+ - Lo que está versionado es el sobre entre ostserver y `ost-worker` ([su página]({{% relref "../dev-worker/_index.es.md" %}})), que une esos dos programas, no la biblioteca de un módulo. Las descripciones de las bibliotecas se releen cuando cambia la versión de OST; es una caché, no una comprobación.
+ 
+ La regla obliga, pues, a quienes cambian estas clases: nada en el código la hace cumplir, ni dice al autor de un módulo que se ha roto.
+-
+-## Donde la guía dice otra cosa
+-
+-La guía se escribió cuando los módulos se ejecutaban en el proceso de ostserver. Estas líneas ya no dicen lo que hace OST:
+-
+-| Página | La guía dice | OST hace |
+-|---|---|---|
+-| [Anatomía de un módulo]({{% relref "basics/overview.es.md" %}}), su primer párrafo | un módulo es una biblioteca « cargada dinámicamente por el servidor » | la carga `ost-worker`, en un proceso propio para cada módulo; ostserver no carga ninguna biblioteca de módulo |
+-| [Anatomía de un módulo]({{% relref "basics/overview.es.md" %}}), « La cadena de eventos » | cuando un cliente escribe un valor, « el servidor llama » a los tres métodos en orden | ostserver transmite la orden al worker del módulo, que llama a `onExternalEventRoot()`; la cadena misma no cambia. Para un módulo en reposo, la orden se guarda hasta su vuelta |
+-| [El catálogo de tipos]({{% relref "basics/types.es.md" %}}), el recuadro sobre `getWebroot()` | « El controlador solo llama a `setWebroot()` » después del constructor | lo llama el worker, después del constructor: el consejo se mantiene. Una sonda nunca lo llama |
+-| [Relación maestro/esclavo]({{% relref "basics/master-slave.es.md" %}}), su último recuadro | « El controlador difunde el evento de cualquier módulo a todos los módulos cargados — no existe ninguna suscripción explícita que hacer » | los eventos solo llegan a los módulos que llamaron a `listenToOtherModules()`, y nunca un cambio de lista (`lc`); el ejemplo `HelloMaster` no recibiría ninguno |
+-| [Compilar e integrar su módulo]({{% relref "basics/building.es.md" %}}), « Trabajar por su cuenta » | `libostbasemodule.so` y `libostindimodule.so` son todo lo que un módulo necesita encontrar | lo son, para un módulo que solo llama a la API, `_image` incluido; un módulo que llama él mismo a una herramienta enlaza también `libosttools.so` (más arriba, el núcleo y sus herramientas) |
+-| [Capturar una imagen]({{% relref "indi-modules/capture.es.md" %}}), « Solicitar la captura » | `requestCapture()` activa la recepción de los BLOBs del device (`setBLOBMode(B_ALSO, ...)`) | sí, solo para esa captura: la recepción se cierra cuando llega su imagen o falla su exposición, y las imágenes de las capturas de otros módulos no llegan al módulo |
+-| [Capturar una imagen]({{% relref "indi-modules/capture.es.md" %}}), el recuadro sobre `ImgStats()` | el módulo `Focus` del core analiza sus imágenes « mediante su propia instancia de la clase `Solver` (`libs/solver.cpp`) » | extrae sus estrellas con `StarExtractor` (`libs/starextractor.cpp`, sobre SEP); `Solver` ya no está en la biblioteca base, sino en una biblioteca estática de la compilación de OST, que OST no instala |
+diff --git a/documentation/content/dev/dev-module/contract.fr.md b/documentation/content/dev/dev-module/contract.fr.md
+index bfc7bfbe..d5b24fb0 100644
+--- a/documentation/content/dev/dev-module/contract.fr.md
++++ b/documentation/content/dev/dev-module/contract.fr.md
+@@ -222,17 +222,3 @@ Un membre interne n'est pas une promesse : il peut changer ou disparaître sans
+ - Ce qui est versionné, c'est l'enveloppe entre ostserver et `ost-worker` ([sa page]({{% relref "../dev-worker/_index.fr.md" %}})), qui lie ces deux programmes, pas la bibliothèque d'un module. Les descriptions des bibliothèques sont relues quand la version d'OST change ; c'est un cache, pas une vérification.
+ 
+ La règle lie donc ceux qui changent ces classes : rien dans le code ne la fait respecter, ni ne dit à l'auteur d'un module qu'elle a été rompue.
+-
+-## Là où le guide dit autre chose
+-
+-Le guide a été écrit quand les modules tournaient dans le processus d'ostserver. Ces lignes ne disent plus ce que fait OST :
+-
+-| Page | Le guide dit | OST fait |
+-|---|---|---|
+-| [Anatomie d'un module]({{% relref "basics/overview.fr.md" %}}), son premier paragraphe | un module est une bibliothèque « chargée dynamiquement par le serveur » | elle est chargée par `ost-worker`, dans un processus à lui pour chaque module ; ostserver ne charge aucune bibliothèque de module |
+-| [Anatomie d'un module]({{% relref "basics/overview.fr.md" %}}), « La chaîne d'événements » | quand un client écrit une valeur, « le serveur appelle » les trois méthodes dans l'ordre | ostserver relaie l'ordre au worker du module, qui appelle `onExternalEventRoot()` ; la chaîne elle-même est inchangée. Pour un module au repos, l'ordre est gardé jusqu'à son retour |
+-| [Le catalogue des types]({{% relref "basics/types.fr.md" %}}), l'encadré sur `getWebroot()` | « Le contrôleur n'appelle `setWebroot()` » qu'après le constructeur | le worker l'appelle, après le constructeur : le conseil tient. Une sonde ne l'appelle jamais |
+-| [Relation maître/esclave]({{% relref "basics/master-slave.fr.md" %}}), son dernier encadré | « Le contrôleur diffuse l'événement de n'importe quel module à tous les modules chargés — il n'existe aucun abonnement explicite à faire » | les événements n'atteignent que les modules qui ont appelé `listenToOtherModules()`, et jamais un changement de liste (`lc`) ; l'exemple `HelloMaster` n'en recevrait aucun |
+-| [Builder et intégrer son module]({{% relref "basics/building.fr.md" %}}), « Travailler dans son coin » | `libostbasemodule.so` et `libostindimodule.so` sont tout ce qu'un module a besoin de trouver | elles le sont, pour un module qui n'appelle que l'API, `_image` compris ; un module qui appelle lui-même un outil lie aussi `libosttools.so` (ci-dessus, le cœur et ses outils) |
+-| [Capturer une image]({{% relref "indi-modules/capture.fr.md" %}}), « Demander la capture » | `requestCapture()` active la réception des BLOBs du device (`setBLOBMode(B_ALSO, ...)`) | oui, pour cette capture seulement : la réception se ferme quand son image arrive ou que sa pose échoue, et les images des captures des autres modules n'atteignent pas le module |
+-| [Capturer une image]({{% relref "indi-modules/capture.fr.md" %}}), l'encadré sur `ImgStats()` | le module `Focus` du core analyse ses images « via sa propre instance de la classe `Solver` (`libs/solver.cpp`) » | il extrait ses étoiles avec `StarExtractor` (`libs/starextractor.cpp`, sur SEP) ; `Solver` n'est plus dans la bibliothèque de base, mais dans une bibliothèque statique de la construction d'OST, qu'OST n'installe pas |
+diff --git a/documentation/content/dev/dev-module/contract.it.md b/documentation/content/dev/dev-module/contract.it.md
+index 605ed384..52e44b9e 100644
+--- a/documentation/content/dev/dev-module/contract.it.md
++++ b/documentation/content/dev/dev-module/contract.it.md
+@@ -222,17 +222,3 @@ Un membro interno non è una promessa: può cambiare o sparire senza preavviso.
+ - Ciò che è versionato è la busta tra ostserver e `ost-worker` ([la sua pagina]({{% relref "../dev-worker/_index.it.md" %}})), che lega quei due programmi, non la libreria di un modulo. Le descrizioni delle librerie vengono rilette quando la versione di OST cambia; è una cache, non una verifica.
+ 
+ La regola vincola quindi chi cambia queste classi: nulla nel codice la fa rispettare, né dice all'autore di un modulo che è stata infranta.
+-
+-## Dove la guida dice altro
+-
+-La guida è stata scritta quando i moduli giravano nel processo di ostserver. Queste righe non dicono più ciò che fa OST:
+-
+-| Pagina | La guida dice | OST fa |
+-|---|---|---|
+-| [Anatomia di un modulo]({{% relref "basics/overview.it.md" %}}), il suo primo paragrafo | un modulo è una libreria « caricata dinamicamente dal server » | è caricata da `ost-worker`, in un processo suo per ogni modulo; ostserver non carica alcuna libreria di modulo |
+-| [Anatomia di un modulo]({{% relref "basics/overview.it.md" %}}), « La catena di eventi » | quando un client scrive un valore, « il server chiama » i tre metodi in ordine | ostserver inoltra l'ordine al worker del modulo, che chiama `onExternalEventRoot()`; la catena stessa è invariata. Per un modulo a riposo, l'ordine è tenuto fino al suo ritorno |
+-| [Il catalogo dei tipi]({{% relref "basics/types.it.md" %}}), il riquadro su `getWebroot()` | « Il controller chiama `setWebroot()` » solo dopo il costruttore | lo chiama il worker, dopo il costruttore: il consiglio vale. Una sonda non lo chiama mai |
+-| [Relazione master/slave]({{% relref "basics/master-slave.it.md" %}}), il suo ultimo riquadro | « Il controller diffonde l'evento di qualsiasi modulo a tutti i moduli caricati — non esiste alcuna sottoscrizione esplicita da fare » | gli eventi raggiungono solo i moduli che hanno chiamato `listenToOtherModules()`, e mai un cambio di lista (`lc`); l'esempio `HelloMaster` non ne riceverebbe nessuno |
+-| [Build e integrare il proprio modulo]({{% relref "basics/building.it.md" %}}), « Lavorare per proprio conto » | `libostbasemodule.so` e `libostindimodule.so` sono tutto ciò che un modulo deve trovare | lo sono, per un modulo che chiama solo l'API, `_image` compreso; un modulo che chiama esso stesso uno strumento linka anche `libosttools.so` (sopra, il nucleo e i suoi strumenti) |
+-| [Catturare un'immagine]({{% relref "indi-modules/capture.it.md" %}}), « Richiedere la capture » | `requestCapture()` attiva la ricezione dei BLOB del device (`setBLOBMode(B_ALSO, ...)`) | sì, solo per quella cattura: la ricezione si chiude quando la sua immagine arriva o la sua posa fallisce, e le immagini delle catture degli altri moduli non raggiungono il modulo |
+-| [Catturare un'immagine]({{% relref "indi-modules/capture.it.md" %}}), il riquadro su `ImgStats()` | il modulo `Focus` del core analizza le sue immagini « tramite la propria istanza della classe `Solver` (`libs/solver.cpp`) » | estrae le sue stelle con `StarExtractor` (`libs/starextractor.cpp`, su SEP); `Solver` non è più nella libreria di base, ma in una libreria statica della compilazione di OST, che OST non installa |
+diff --git a/documentation/content/dev/dev-module/indi-modules/capture.de.md b/documentation/content/dev/dev-module/indi-modules/capture.de.md
+index ffaffad9..6fe9d8f5 100644
+--- a/documentation/content/dev/dev-module/indi-modules/capture.de.md
++++ b/documentation/content/dev/dev-module/indi-modules/capture.de.md
+@@ -34,7 +34,7 @@ void HelloIndiCapture::onExternalEvent(OST::ExtEvent event)
+ }
+ ```
+ 
+-`requestCapture(device, exposition, gain, offset)` sendet die Anfrage an das Device; `shot` und `actions` sind zwei klassische, in JSON deklarierte Properties (siehe [Das kleinste Modul]({{% relref "../basics/hello.de.md" %}})), nichts INDI-Spezifisches in ihrer Deklaration. `requestCapture()` aktiviert bereits selbst den Empfang der BLOBs auf diesem Device (`setBLOBMode(B_ALSO, ...)`) — es ist nicht nötig, das vorher selbst aufzurufen.
++`requestCapture(device, exposition, gain, offset)` sendet die Anfrage an das Device; `shot` und `actions` sind zwei klassische, in JSON deklarierte Properties (siehe [Das kleinste Modul]({{% relref "../basics/hello.de.md" %}})), nichts INDI-Spezifisches in ihrer Deklaration. `requestCapture()` aktiviert bereits selbst den Empfang der BLOBs auf diesem Device (`setBLOBMode(B_ALSO, ...)`) — es ist nicht nötig, das vorher selbst aufzurufen. Es tut dies nur für diese Aufnahme: der Empfang schließt sich wieder, wenn ihr Bild ankommt oder ihre Belichtung fehlschlägt, und die Bilder der Aufnahmen anderer Module erreichen das Modul nicht.
+ 
+ ## Das BLOB empfangen
+ 
+@@ -86,5 +86,5 @@ void HelloIndiCapture::refreshPreview()
+ {{% notice style="warning" title="ImgStats() liefert nur Pixelstatistiken, keinen HFR und keine Sternzählung" %}}
+ `ImgStats()` befüllt nur die Felder von `OST::ImgData`, die sich direkt aus den rohen Pixeln berechnen lassen: `min`/`max`/`mean`/`stddev`/`median` pro Kanal, `histogram`, Abmessungen. Die Felder `HFRavg`, `HFRavgDev` und `starsCount` existieren zwar in der Struktur, aber `ImgStats()` lässt sie auf null.
+ 
+-Jede weiterführende Bildanalyse (Sternerkennung, HFR, Plate Solving...) ist ein fachliches Thema, das jedem Modul selbst zukommt und nicht in den Rahmen dieses Frameworks fällt — es ist nicht Aufgabe dieser Dokumentation, das zu behandeln. Als Inspiration für eine reale Implementierung siehe zum Beispiel das `Focus`-Modul des Core (`src/modules/focus/focus.cpp`), das dies über seine eigene Instanz der Klasse `Solver` (`libs/solver.cpp`) handhabt.
++Sternerkennung, HFR und Plate Solving gehören zum Core: `findStars()` und `solveField()` von `IndiModule` führen sie in `ostsolverhost` aus, einem eigenen Prozess des Moduls, der beim ersten Aufruf gestartet und nach seiner Antwort beendet wird, und liefern ihre Ergebnisse in `_solver` und das gelesene Bild in `mAnalysisImage`, über die Signale `starsFound`, `starsFindFailed`, `fieldSolved` und `fieldSolveFailed` ([Der Vertrag eines Moduls]({{% relref "../contract.de.md" %}}) ordnet sie ein). Als reale Implementierung siehe zum Beispiel das `Focus`-Modul des Core (`src/modules/focus/focus.cpp`), das seine Sterne über `findStars()` extrahiert.
+ {{% /notice %}}
+diff --git a/documentation/content/dev/dev-module/indi-modules/capture.en.md b/documentation/content/dev/dev-module/indi-modules/capture.en.md
+index 41d04f17..e7b63a12 100644
+--- a/documentation/content/dev/dev-module/indi-modules/capture.en.md
++++ b/documentation/content/dev/dev-module/indi-modules/capture.en.md
+@@ -34,7 +34,7 @@ void HelloIndiCapture::onExternalEvent(OST::ExtEvent event)
+ }
+ ```
+ 
+-`requestCapture(device, exposure, gain, offset)` sends the request to the device; `shot` and `actions` are two ordinary properties declared in JSON (see [The smallest module]({{% relref "../basics/hello.en.md" %}})), nothing INDI-specific in their declaration. `requestCapture()` already enables BLOB reception on this device itself (`setBLOBMode(B_ALSO, ...)`) — no need to call it yourself beforehand.
++`requestCapture(device, exposure, gain, offset)` sends the request to the device; `shot` and `actions` are two ordinary properties declared in JSON (see [The smallest module]({{% relref "../basics/hello.en.md" %}})), nothing INDI-specific in their declaration. `requestCapture()` already enables BLOB reception on this device itself (`setBLOBMode(B_ALSO, ...)`) — no need to call it yourself beforehand. It does so for this capture only: the reception closes again when its image arrives or its exposure fails, and the images of other modules' captures do not reach the module.
+ 
+ ## Receiving the BLOB
+ 
+@@ -86,5 +86,5 @@ void HelloIndiCapture::refreshPreview()
+ {{% notice style="warning" title="ImgStats() only gives pixel statistics, not HFR or star count" %}}
+ `ImgStats()` only fills the fields of `OST::ImgData` that can be computed directly from raw pixels: `min`/`max`/`mean`/`stddev`/`median` per channel, `histogram`, dimensions. The `HFRavg`, `HFRavgDev` and `starsCount` fields do exist in the struct, but `ImgStats()` leaves them at zero.
+ 
+-Any more advanced image analysis (star detection, HFR, plate solving...) is a business-specific topic, specific to each module, that falls outside this framework's scope — covering it isn't this documentation's job. For inspiration from a real implementation, see for example the core `Focus` module (`src/modules/focus/focus.cpp`), which handles this through its own instance of the `Solver` class (`libs/solver.cpp`).
++Star detection, HFR and plate solving are the core's: `IndiModule`'s `findStars()` and `solveField()` run them in `ostsolverhost`, a process of the module's own started at the first call and ended after its answer, and give their results in `_solver` and the frame they read in `mAnalysisImage`, on the signals `starsFound`, `starsFindFailed`, `fieldSolved` and `fieldSolveFailed` ([The contract of a module]({{% relref "../contract.en.md" %}}) classifies them). For a real implementation, see for example the core `Focus` module (`src/modules/focus/focus.cpp`), which extracts its stars through `findStars()`.
+ {{% /notice %}}
+diff --git a/documentation/content/dev/dev-module/indi-modules/capture.es.md b/documentation/content/dev/dev-module/indi-modules/capture.es.md
+index e998e7ea..d266c7b9 100644
+--- a/documentation/content/dev/dev-module/indi-modules/capture.es.md
++++ b/documentation/content/dev/dev-module/indi-modules/capture.es.md
+@@ -34,7 +34,7 @@ void HelloIndiCapture::onExternalEvent(OST::ExtEvent event)
+ }
+ ```
+ 
+-`requestCapture(device, exposición, gain, offset)` envía la solicitud al device; `shot` y `actions` son dos propiedades clásicas declaradas en JSON (ver [El módulo más pequeño]({{% relref "../basics/hello.es.md" %}})), nada específico de INDI en su declaración. `requestCapture()` ya activa por sí misma la recepción de BLOBs en ese device (`setBLOBMode(B_ALSO, ...)`) — no es necesario llamarlo uno mismo antes.
++`requestCapture(device, exposición, gain, offset)` envía la solicitud al device; `shot` y `actions` son dos propiedades clásicas declaradas en JSON (ver [El módulo más pequeño]({{% relref "../basics/hello.es.md" %}})), nada específico de INDI en su declaración. `requestCapture()` ya activa por sí misma la recepción de BLOBs en ese device (`setBLOBMode(B_ALSO, ...)`) — no es necesario llamarlo uno mismo antes. Lo hace solo para esa captura: la recepción se cierra de nuevo cuando llega su imagen o falla su exposición, y las imágenes de las capturas de otros módulos no llegan al módulo.
+ 
+ ## Recibir el BLOB
+ 
+@@ -86,5 +86,5 @@ void HelloIndiCapture::refreshPreview()
+ {{% notice style="warning" title="ImgStats() solo da estadísticas de píxeles, no el HFR ni el conteo de estrellas" %}}
+ `ImgStats()` solo llena los campos de `OST::ImgData` que se calculan directamente a partir de los píxeles brutos: `min`/`max`/`mean`/`stddev`/`median` por canal, `histogram`, dimensiones. Los campos `HFRavg`, `HFRavgDev` y `starsCount` existen efectivamente en la estructura, pero `ImgStats()` los deja en cero.
+ 
+-Todo análisis de imagen más avanzado (detección de estrellas, HFR, plate solving...) es un asunto de negocio, propio de cada módulo, que no entra en el alcance de este framework — no es el papel de esta documentación cubrirlo. Para inspirarse en una implementación real, ver por ejemplo el módulo `Focus` del core (`src/modules/focus/focus.cpp`), que gestiona esto mediante su propia instancia de la clase `Solver` (`libs/solver.cpp`).
++La detección de estrellas, el HFR y el plate solving son del core: `findStars()` y `solveField()` de `IndiModule` los hacen en `ostsolverhost`, un proceso propio del módulo iniciado en la primera llamada y terminado tras su respuesta, y dan sus resultados en `_solver` y la imagen que leyeron en `mAnalysisImage`, con las señales `starsFound`, `starsFindFailed`, `fieldSolved` y `fieldSolveFailed` ([El contrato de un módulo]({{% relref "../contract.es.md" %}}) los clasifica). Para una implementación real, ver por ejemplo el módulo `Focus` del core (`src/modules/focus/focus.cpp`), que extrae sus estrellas mediante `findStars()`.
+ {{% /notice %}}
+diff --git a/documentation/content/dev/dev-module/indi-modules/capture.fr.md b/documentation/content/dev/dev-module/indi-modules/capture.fr.md
+index 90162cc3..a2d2f200 100644
+--- a/documentation/content/dev/dev-module/indi-modules/capture.fr.md
++++ b/documentation/content/dev/dev-module/indi-modules/capture.fr.md
+@@ -34,7 +34,7 @@ void HelloIndiCapture::onExternalEvent(OST::ExtEvent event)
+ }
+ ```
+ 
+-`requestCapture(device, exposition, gain, offset)` envoie la demande au device ; `shot` et `actions` sont deux propriétés classiques déclarées en JSON (voir [Le plus petit module]({{% relref "../basics/hello.fr.md" %}})), rien de spécifique à INDI dans leur déclaration. `requestCapture()` active déjà lui-même la réception des BLOBs sur ce device (`setBLOBMode(B_ALSO, ...)`) — inutile de l'appeler soi-même avant.
++`requestCapture(device, exposition, gain, offset)` envoie la demande au device ; `shot` et `actions` sont deux propriétés classiques déclarées en JSON (voir [Le plus petit module]({{% relref "../basics/hello.fr.md" %}})), rien de spécifique à INDI dans leur déclaration. `requestCapture()` active déjà lui-même la réception des BLOBs sur ce device (`setBLOBMode(B_ALSO, ...)`) — inutile de l'appeler soi-même avant. Il le fait pour cette capture seulement : la réception se referme quand son image arrive ou que sa pose échoue, et les images des captures des autres modules n'atteignent pas le module.
+ 
+ ## Recevoir le BLOB
+ 
+@@ -86,5 +86,5 @@ void HelloIndiCapture::refreshPreview()
+ {{% notice style="warning" title="ImgStats() ne donne que des statistiques de pixels, pas le HFR ni le comptage d'étoiles" %}}
+ `ImgStats()` remplit uniquement les champs de `OST::ImgData` qui se calculent directement à partir des pixels bruts : `min`/`max`/`mean`/`stddev`/`median` par canal, `histogram`, dimensions. Les champs `HFRavg`, `HFRavgDev` et `starsCount` existent bien dans la structure, mais `ImgStats()` les laisse à zéro.
+ 
+-Toute analyse d'image plus poussée (détection d'étoiles, HFR, plate solving...) est un sujet métier, propre à chaque module, qui n'entre pas dans le périmètre de ce framework — ce n'est pas le rôle de cette documentation de le couvrir. Pour s'inspirer d'une implémentation réelle, voir par exemple le module `Focus` du core (`src/modules/focus/focus.cpp`), qui gère ça via sa propre instance de la classe `Solver` (`libs/solver.cpp`).
++La détection d'étoiles, le HFR et le plate solving sont du core : `findStars()` et `solveField()` d'`IndiModule` les font dans `ostsolverhost`, un processus propre au module lancé au premier appel et terminé après sa réponse, et donnent leurs résultats dans `_solver` et l'image qu'ils ont lue dans `mAnalysisImage`, sur les signaux `starsFound`, `starsFindFailed`, `fieldSolved` et `fieldSolveFailed` ([Le contrat d'un module]({{% relref "../contract.fr.md" %}}) les classe). Pour une implémentation réelle, voir par exemple le module `Focus` du core (`src/modules/focus/focus.cpp`), qui extrait ses étoiles par `findStars()`.
+ {{% /notice %}}
+diff --git a/documentation/content/dev/dev-module/indi-modules/capture.it.md b/documentation/content/dev/dev-module/indi-modules/capture.it.md
+index 14845e6f..d99508be 100644
+--- a/documentation/content/dev/dev-module/indi-modules/capture.it.md
++++ b/documentation/content/dev/dev-module/indi-modules/capture.it.md
+@@ -34,7 +34,7 @@ void HelloIndiCapture::onExternalEvent(OST::ExtEvent event)
+ }
+ ```
+ 
+-`requestCapture(device, esposizione, gain, offset)` invia la richiesta al device; `shot` e `actions` sono due proprietà classiche dichiarate in JSON (vedi [Il modulo più piccolo]({{% relref "../basics/hello.it.md" %}})), nulla di specifico a INDI nella loro dichiarazione. `requestCapture()` attiva già da sola la ricezione dei BLOB su questo device (`setBLOBMode(B_ALSO, ...)`) — inutile chiamarla da soli prima.
++`requestCapture(device, esposizione, gain, offset)` invia la richiesta al device; `shot` e `actions` sono due proprietà classiche dichiarate in JSON (vedi [Il modulo più piccolo]({{% relref "../basics/hello.it.md" %}})), nulla di specifico a INDI nella loro dichiarazione. `requestCapture()` attiva già da sola la ricezione dei BLOB su questo device (`setBLOBMode(B_ALSO, ...)`) — inutile chiamarla da soli prima. Lo fa solo per quella cattura: la ricezione si richiude quando la sua immagine arriva o la sua posa fallisce, e le immagini delle catture degli altri moduli non raggiungono il modulo.
+ 
+ ## Ricevere il BLOB
+ 
+@@ -86,5 +86,5 @@ void HelloIndiCapture::refreshPreview()
+ {{% notice style="warning" title="ImgStats() dà solo statistiche sui pixel, non l'HFR né il conteggio delle stelle" %}}
+ `ImgStats()` riempie solo i campi di `OST::ImgData` che si calcolano direttamente dai pixel grezzi: `min`/`max`/`mean`/`stddev`/`median` per canale, `histogram`, dimensioni. I campi `HFRavg`, `HFRavgDev` e `starsCount` esistono bene nella struttura, ma `ImgStats()` li lascia a zero.
+ 
+-Qualsiasi analisi d'immagine più avanzata (rilevamento di stelle, HFR, plate solving...) è un argomento di business, proprio a ciascun modulo, che non entra nel perimetro di questo framework — non è compito di questa documentazione coprirlo. Per ispirarsi a un'implementazione reale, vedi per esempio il modulo `Focus` del core (`src/modules/focus/focus.cpp`), che gestisce ciò tramite la propria istanza della classe `Solver` (`libs/solver.cpp`).
++Il rilevamento di stelle, l'HFR e il plate solving sono del core: `findStars()` e `solveField()` di `IndiModule` li eseguono in `ostsolverhost`, un processo proprio del modulo avviato alla prima chiamata e terminato dopo la sua risposta, e danno i loro risultati in `_solver` e l'immagine letta in `mAnalysisImage`, con i segnali `starsFound`, `starsFindFailed`, `fieldSolved` e `fieldSolveFailed` ([Il contratto di un modulo]({{% relref "../contract.it.md" %}}) li classifica). Per un'implementazione reale, vedi per esempio il modulo `Focus` del core (`src/modules/focus/focus.cpp`), che estrae le sue stelle tramite `findStars()`.
+ {{% /notice %}}
+-- 
+2.53.0
+

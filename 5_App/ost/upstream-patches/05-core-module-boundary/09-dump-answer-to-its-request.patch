@@ -1,0 +1,187 @@
+From 9040e85c4c756e0c1ff378d9dfc7925bc1d27513 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Tue, 10 Nov 2026 16:28:51 +0100
+Subject: [PATCH] worker: a DU takes only the answer to its own request
+
+Problem: the proxy keeps whatever dumpAnswer arrives while a DU waits
+(_pendingDumpResult), its own request's or not. An answer that comes after
+its DU stopped waiting (1 s) is taken by the next DU: that DU gives the
+module as it was at the earlier request, older than a value set in between.
+
+Root cause: a request and its answer are not tied.
+
+Fix: each requestDump carries an id, which the worker gives back in its
+dumpAnswer (DumpAnswer::answering()); the proxy takes only the answer whose
+id is the one it waits for, and ignores a late one. The DU stays synchronous
+and bounded to 1 s. The envelope's version becomes 2: a worker without the id
+would have every answer ignored.
+
+Verification: OST's bench, part envelope (envelope.dump_fresh): a worker
+whose first answer comes late (the previous patch's hook), alone, during the
+next DU and before that DU's own answer, an exposure set between the two DUs;
+the second DU gives the exposure set, five times out of five. Without this
+patch it gives the exposure of the first request, five times out of five.
+
+Rebased on 2579a243 without change.
+
+Lot: L5
+Depends on: L5.3 05-core-module-boundary/03-one-versioned-envelope.patch (requestDump, dumpAnswer)
+---
+ src/moduleenvelope.cpp     | 10 +++++++---
+ src/moduleenvelope.h       | 10 +++++++---
+ src/moduleprocessproxy.cpp | 18 ++++++++++++++----
+ src/moduleprocessproxy.h   |  3 +++
+ 4 files changed, 31 insertions(+), 10 deletions(-)
+
+diff --git a/src/moduleenvelope.cpp b/src/moduleenvelope.cpp
+index d3caab4a..13b50151 100644
+--- a/src/moduleenvelope.cpp
++++ b/src/moduleenvelope.cpp
+@@ -352,19 +352,21 @@ QJsonObject RequestDump::toJson() const
+ {
+     QJsonObject o;
+     o[CMD] = CMD_REQUEST_DUMP;
++    o["id"] = id;
+     return o;
+ }
+ 
+ RequestDump RequestDump::fromJson(const QJsonObject &message)
+ {
+-    Q_UNUSED(message);
+-    return RequestDump();
++    RequestDump r;
++    r.id = message["id"].toInt();
++    return r;
+ }
+ 
+ DumpAnswer DumpAnswer::answering(const RequestDump &request, const QJsonValue &dump)
+ {
+-    Q_UNUSED(request);
+     DumpAnswer a;
++    a.id = request.id;
+     a.dump = dump;
+     return a;
+ }
+@@ -373,6 +375,7 @@ QJsonObject DumpAnswer::toJson() const
+ {
+     QJsonObject o;
+     o[CMD] = CMD_DUMP_ANSWER;
++    o["id"] = id;
+     o["dump"] = dump;
+     return o;
+ }
+@@ -380,6 +383,7 @@ QJsonObject DumpAnswer::toJson() const
+ DumpAnswer DumpAnswer::fromJson(const QJsonObject &message)
+ {
+     DumpAnswer a;
++    a.id = message["id"].toInt();
+     a.dump = message["dump"];
+     return a;
+ }
+diff --git a/src/moduleenvelope.h b/src/moduleenvelope.h
+index 2bba018f..e42341ef 100644
+--- a/src/moduleenvelope.h
++++ b/src/moduleenvelope.h
+@@ -31,8 +31,9 @@ namespace Envelope
+ // The version of the envelope this build speaks. A worker announces its own
+ // at its registration; ostserver refuses a worker of another version
+ // (ModuleProcessProxy): it is not registered, and nothing restarts it.
+-// Raised when a message, a field or its meaning changes.
+-static const int VERSION = 1;
++// Raised when a message, a field or its meaning changes: 2, the id of a
++// RequestDump, which its DumpAnswer gives back.
++static const int VERSION = 2;
+ 
+ // What a message is, from its own fields.
+ enum class Kind
+@@ -182,9 +183,11 @@ struct Log
+ };
+ 
+ // ostserver to the worker: the module's dump now, for a client's DU.
+-// Answered by DumpAnswer.
++// Answered by DumpAnswer, which gives back its id: a DU waits for its own
++// answer only, never for one that came late to the one before.
+ struct RequestDump
+ {
++    int id = 0;
+     QJsonObject toJson() const;
+     static RequestDump fromJson(const QJsonObject &message);
+ };
+@@ -192,6 +195,7 @@ struct RequestDump
+ // The worker to ostserver: the module's dump, answering RequestDump.
+ struct DumpAnswer
+ {
++    int id = 0;
+     QJsonValue dump;
+     // The answer to `request`, carrying `dump`.
+     static DumpAnswer answering(const RequestDump &request, const QJsonValue &dump);
+diff --git a/src/moduleprocessproxy.cpp b/src/moduleprocessproxy.cpp
+index 3c178387..84d084aa 100644
+--- a/src/moduleprocessproxy.cpp
++++ b/src/moduleprocessproxy.cpp
+@@ -368,13 +368,19 @@ void ModuleProcessProxy::handleMessage(const QJsonObject &obj)
+             return;
+ 
+         case OST::Envelope::Kind::DumpAnswer:
++        {
+             // Issue #234 - answer to this proxy's own requestFreshDump(),
+             // never broadcast (unlike the worker's spontaneous "aa" announce
+             // on connection, a module event below - that one really is
+-            // new-module news for every client).
+-            _pendingDumpResult = OST::Envelope::DumpAnswer::fromJson(obj).dump;
+-            if (_pendingDumpLoop) _pendingDumpLoop->quit();
++            // new-module news for every client). Only the answer to the
++            // request in flight: a slow worker's answer to a DU that stopped
++            // waiting for it is older than what the next DU asks for.
++            const OST::Envelope::DumpAnswer answer = OST::Envelope::DumpAnswer::fromJson(obj);
++            if (!_pendingDumpLoop || answer.id != _pendingDumpId) return;
++            _pendingDumpResult = answer.dump;
++            _pendingDumpLoop->quit();
+             return;
++        }
+ 
+         case OST::Envelope::Kind::GridQuery:
+         {
+@@ -456,13 +462,16 @@ QJsonValue ModuleProcessProxy::requestFreshDump()
+     // No worker to ask: its last dump, unchanged by nothing while no process runs.
+     if (_rest != RestState::Awake) return _lastDump;
+     if (!_socket || _socket->state() != QLocalSocket::ConnectedState) return QJsonValue();
+-    _socket->write(OST::Envelope::frame(OST::Envelope::RequestDump().toJson()));
++    OST::Envelope::RequestDump request;
++    request.id = ++_lastDumpRequestId;
++    _socket->write(OST::Envelope::frame(request.toJson()));
+ 
+     // Inside the nested loop below, this proxy's worker may fall: the controller
+     // deletes it (deleteLater() does run in that loop, not after).
+     const QPointer<ModuleProcessProxy> alive(this);
+     QEventLoop loop;
+     _pendingDumpLoop = &loop;
++    _pendingDumpId = request.id;
+     _pendingDumpResult = QJsonValue();
+     // Safety bound only - the worker answers inline, as soon as it
+     // processes this message, no real work in between. Never expected
+@@ -473,6 +482,7 @@ QJsonValue ModuleProcessProxy::requestFreshDump()
+     loop.exec();
+     if (!alive) return QJsonValue();
+     _pendingDumpLoop = nullptr;
++    _pendingDumpId = 0;
+     return _pendingDumpResult;
+ }
+ 
+diff --git a/src/moduleprocessproxy.h b/src/moduleprocessproxy.h
+index 6c953ce4..17c4d4af 100644
+--- a/src/moduleprocessproxy.h
++++ b/src/moduleprocessproxy.h
+@@ -221,6 +221,9 @@ class ModuleProcessProxy : public QObject
+         // one in flight at a time, always true in practice (a DU is
+         // handled synchronously, never reentered before it returns).
+         QEventLoop *_pendingDumpLoop = nullptr;
++        // The id of the last request, and of the one waited for (0: none).
++        int _lastDumpRequestId = 0;
++        int _pendingDumpId = 0;
+         QJsonValue _pendingDumpResult;
+ };
+ #endif
+-- 
+2.53.0
+

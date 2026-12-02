@@ -1,0 +1,75 @@
+# files read (23 distinct, 24 Read calls)
+CMakeLists.txt
+README.md
+documentation/content/dev/dev-module/_index.en.md
+documentation/content/dev/dev-module/data.en.md
+documentation/content/dev/dev-module/events.en.md
+documentation/content/dev/dev-module/new-module.en.md
+documentation/content/dev/dev-module/pitfalls.en.md
+documentation/content/dev/dev-module/properties.en.md
+documentation/content/dev/dev-module/skeleton.en.md
+libs/README.md
+libs/basemodule.cpp
+libs/basemodule.h
+libs/basemodule.json
+libs/model/element/elementtemplate.h
+libs/model/property/propertymulti.cpp
+libs/utils/elementfactory.cpp
+libs/utils/elementupdate.cpp
+libs/utils/propertyfactory.cpp
+src/modules/dummy/dummy.h
+src/modules/meteo/meteo.cpp
+src/modules/meteo/meteo.h
+src/modules/meteo/meteo.json
+src/modules/meteo/meteo.qrc
+# files named in Bash commands (30)
+CHANGELOG.md
+CMakeLists.txt
+README.md
+documentation/content/dev/dev-client/client-messages.en.md
+documentation/content/dev/dev-client/server-messages.en.md
+documentation/content/dev/dev-client/structure.en.md
+documentation/content/ostmodules/_index.en.md
+front/js/render.js
+libs/basemodule.cpp
+libs/datastore.cpp
+libs/datastore.h
+libs/indimodule.cpp
+libs/indimodule.h
+libs/indimodule.json
+libs/model/element/common.h
+libs/model/element/elementbase.h
+libs/model/element/elementfloat.h
+libs/model/element/elementtemplate.h
+libs/model/property/propertybase.h
+libs/model/property/propertymulti.cpp
+libs/model/property/propertymulti.h
+libs/utils/elementjsondumper.cpp
+src/controller.cpp
+src/logger.h
+src/modules/dummy/dummy.cpp
+src/modules/dummy/dummy.json
+src/modules/monitor/monitor.h
+src/modules/parkmanager/parkmanager.h
+src/modules/sequencer/sequencer.cpp
+src/translations/ost_en.ts
+# greps (0)
+# globs (0)
+# bash commands (16)
+ls -la && find . -type f -not -path './.git/*' | wc -l && find . -maxdepth 3 -not -path './.git*' | head -150
+find . -type f \( -iname '*.md' -o -iname '*.txt' -o -iname '*.rst' -o -iname '*.adoc' -o -iname 'README*' \) -not -path './.git/*' | grep -v -i 'external' | head -100
+ls -la src/modules src/modules/dummy src/modules/*/ 2>/dev/null | head -200; ls .github/* ; find documentation/content -type f -iname '*en.md' | wc -l; find documentation/content -type d; grep -rli 'new module\|nouveau module\|createmodule\|create a module\|add a module' --include='*' -I . --exclude-dir=node_modules --exclude-dir=lib --exclude-dir=themes --exclude-dir=QtZeroConf --exclude-dir=stellarsolver 2>/dev/null | head -30
+grep -n -i 'dummy\|maxexposure\|meteo\|inspector\|add_library\|add_subdirectory\|^option\|OST_ALLMODULES\|foreach' CMakeLists.txt | head -120
+cd /home/dev/ost/documentation/content/dev && find . -type f | sort | xargs wc -l
+cd /home/dev/ost && grep -n 'giveMeAState\|giveMeAParms\|giveMeAnActions\|releaseActions\|setStateEvent' -r libs src --include=*.cpp --include=*.h | grep -v 'src/modules/\(guider\|focus\|sequencer\|blindpec\|polar\|navigator\|inspector\|allsky\|planner\|parkmanager\|stacker\)' ; grep -n '"actions"\|"parms"\|"signals"' -r libs/*.cpp libs/*.json libs/model | head -30
+sed -n 1,70p src/modules/dummy/dummy.cpp; echo ------; sed -n 825,925p libs/basemodule.cpp; echo ------; sed -n 1615,1650p libs/indimodule.cpp; echo -----; grep -n 'onExternalEventRoot\|onExternalEventBase\|onExternalEventIndi' libs/*.cpp; ls libs/model libs/model/*
+grep -n '"actions"\|"result\|"e": *{' src/modules/dummy/dummy.json | head -20; grep -n -A12 '"jobparms"' src/modules/dummy/dummy.json; grep -n -B2 -A14 'class ElementFloat\|class ElementInt\|class ElementTemplate\|setValue' libs/model/element/elementtemplate.h 2>/dev/null | head -120; ls libs/model/element | head -40
+sed -n 50,75p libs/indimodule.cpp; sed -n 180,240p libs/indimodule.cpp; grep -n 'getFloat\|getEltFloat\|getEltBool\|loadOstPropertiesFromFile' libs/*.h; grep -n 'float\|"rule"\|autoupdate\|directedit\|"permission"\|hasprofile\|"min"\|"max"\|"format"\|"step"\|"value"' libs/model/*.cpp libs/*.cpp | head -60; sed -n 70,110p src/modules/dummy/dummy.cpp; grep -n '"ruleactions"\|"actions"' -A6 src/modules/dummy/dummy.json | head -30
+ls libs/model/* libs/utils; grep -rln 'ElementFloat' libs src --include=*.cpp --include=*.h | head -30; sed -n 60,150p libs/model/property/propertymulti.cpp; python3 -I -c "\nimport json\nd=json.load(open('libs/indimodule.json'))\nprint(list(d['p'].keys()), list(d.get('globallov',{}).keys()))\n"; grep -n 'loadOstPropertiesFromFile' libs/*.cpp src/*.cpp | head; grep -rIl --exclude-dir=node_modules --exclude-dir=themes --exclude-dir=QtZeroConf --exclude-dir=stellarsolver --exclude-dir=celestial-data -e 'ostmeteo' -e 'ostmonitor' -e 'libostmeteo' . | head -30; grep -n 'AUTOMOC\|AUTORCC\|AUTOUIC\|CMAKE_CXX_STANDARD\|include_directories\|CMAKE_BINARY_DIR\|CMAKE_CURRENT_BINARY_DIR' CMakeLists.txt | head -40; grep -n 'libost\|toLower\|initialize\|QLibrary\|"description"' src/controller.cpp | head -40
+sed -n 370,450p libs/datastore.cpp; sed -n 235,300p src/controller.cpp; sed -n 915,1000p src/controller.cpp; grep -n 'isNull\|setNull' -r libs src --include=*.cpp --include=*.h | head -30; grep -n -i 'float\|"SV"\|"SA"' documentation/content/dev/dev-client/client-messages.en.md | head -30; grep -n 'float\|format\|"null\|autoupdate\|rule' documentation/content/dev/dev-client/structure.en.md | head -50; grep -n 'meteo\|monitor' CMakeLists.txt | sed -n 1,30p; grep -c . src/translations/ost_en.ts; grep -n 'libost\|\.so' debian/* arch/* cmake/cpack/* | head -20
+sed -n 60,135p libs/utils/elementjsondumper.cpp; sed -n 250,300p libs/model/element/elementbase.h; grep -n 'mIsNull\|mNullable' libs/model/element/*.h; sed -n 25,50p src/modules/sequencer/sequencer.cpp; grep -n -i 'nullable\|null' documentation/content/dev/dev-client/structure.en.md documentation/content/dev/dev-client/server-messages.en.md documentation/content/dev/dev-module/*.en.md | head -20; grep -n 'nullable\|=== null\|== null\|\.nullable' front/js/render.js | head -20; sed -n 135,190p documentation/content/dev/dev-client/client-messages.en.md; grep -n 'OneOfMany\|AtMostOne\|Any' libs/model/element/common.h libs/model/property/propertymulti.h | head; grep -n 'IntToRule' -A8 libs/model/element/common.h | head -30; grep -n 'typedef\|class ElementFloat\|ElementTemplateNumeric<' libs/model/element/elementfloat.h; grep -n '#include' libs/indimodule.h | head -30; sed -n 1,25p CHANGELOG.md; grep -n 'Meteo\|meteo' -i documentation/content/ostmodules/_index.en.md README.md | head
+grep -n 'getBool\|void log\|logInfo\|logWarning\|logError' libs/datastore.h libs/model/property/*.h libs/logger.h src/logger.h 2>/dev/null | head -20; grep -rn 'void logWarning\|void logInfo\|void logError' libs --include=*.h | head; grep -n 'mAutoUpdate\|autoUpdate\|void setState\|mState' libs/model/property/propertybase.h libs/model/property/propertymulti.h | head; grep -n 'StateToInt' -A8 libs/model/element/common.h | head -24; grep -n '\.format\|el_.min\|el_.max\|\.step\|sprintf\|printf' front/js/render.js | head -20; grep -n '"format"' -r src/modules --include=*.json | head -8; grep -rn '"result"\|"results"' libs/*.cpp src/controller.cpp | head; grep -n 'Ok\b\|Busy\|Error\b\|Idle' libs/model/element/common.h | head
+grep -n 'formatScalar' -A14 front/js/render.js | sed -n 1,30p; grep -rn 'getEltFloat\|setElt' libs/datastore.h libs/model/property/propertymulti.h | head; grep -n 'protected\|public\|private' libs/datastore.h | head; grep -n 'onExternalEvent' src/modules/monitor/monitor.h src/modules/parkmanager/parkmanager.h; grep -n 'ExtEvType' libs/model/element/common.h | head -5; which g++ clang++ python3
+python3 -I -c "\nimport json, xml.dom.minidom as x\nd=json.load(open('src/modules/maxexposure/maxexposure.json'))\nprint({k:list(v['e']) for k,v in d['p'].items()})\nx.parse('src/modules/maxexposure/maxexposure.qrc'); print('qrc ok')\n"; grep -n 'maxexposure' CMakeLists.txt; ls -la src/modules/maxexposure
+grep -n 'mUseMinMax\b.*=\|T mMin\|T mMax' libs/model/element/elementtemplate.h; grep -n 'OnEltEvent' -A12 libs/model/property/propertymulti.cpp | head -30; ls documentation/content/dev/dev-server/
+# outside the tree (0):

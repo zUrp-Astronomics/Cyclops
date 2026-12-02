@@ -1,0 +1,31 @@
+# SOURCE: cyclops — 4_Firmware/stardb/Cargo.toml
+# AUTHOR: engineer
+# DATE: 2026-10-11
+# STATUS: active
+
+[package]
+name = "cyclops-stardb"
+version = "0.1.0"
+description = "Generates and checks the tetra3 plate-solving databases of Cyclops, from the pinned Gaia catalogue"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+# tetra3 (tetra3rs): the plate solver Cyclops is built on. This crate only uses its database
+# generator (`SolverDatabase::generate_from_gaia`) and its database format; writing a generator by
+# hand would make a database the solver was not written for. Pinned exactly: a database records
+# the version that generated it, and another version may generate other bytes.
+# Licence: MIT AND Apache-2.0.
+tetra3 = { version = "=0.14.0", default-features = false }
+# sha2: SHA-256, to pin the catalogue file and to fingerprint each database. The standard library
+# has no hash a third party can recompute with `sha256sum`. Licence: MIT OR Apache-2.0.
+sha2 = "0.10"
+
+[[bin]]
+name = "cyclops-stardb"
+path = "src/main.rs"
+
+[lints]
+workspace = true

@@ -1,0 +1,84 @@
+From 0d72ee4cf8435eaa2b92dddb9304d3211ec3807a Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Tue, 24 Nov 2026 14:30:00 +0100
+Subject: [PATCH] packaging: ostserver.service as Type=notify, its watchdog, a
+ backoff, OOMPolicy=continue
+
+Problem: ostserver.service is Type=simple, Restart=on-failure with a fixed
+RestartSec=5: the unit is "active" from the fork, before ostserver serves
+anyone; an ostserver whose loop is frozen stays "active" for good; one
+that falls at every start is started again every 5 s; and under the
+default OOMPolicy=stop, a worker the kernel kills for the memory stops the
+whole unit, where the controller would have restarted that worker.
+
+Fix: Type=notify, ostserver's READY=1 and WATCHDOG=1 (L4.8), with
+NotifyAccess=all: ExecStart= runs ostserver through /bin/sh and xargs
+(ostserver.parms, one option per line, comments and empty lines skipped,
+kept as it is), the shell is the main process, and systemd accepts no
+message from another under NotifyAccess=main, the default; ostserver
+keeps NOTIFY_SOCKET from the processes it starts. TimeoutStartSec=120,
+the start with a library whose probe hangs (30 s) and the rest of it
+covered; WatchdogSec=30; RestartSec=5 then 10, 20 and 40 s
+(RestartSteps=3, RestartMaxDelaySec=40, systemd 254; an older systemd
+ignores both and keeps 5 s); OOMPolicy=continue. The drop-in the
+packages' scripts write (User=, WorkingDirectory=) is unchanged, and
+indiserver's unit with it: ostserver's restart does not touch it.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository), the part
+package: the unit's lines as the packages install it; the part notify:
+ostserver started by this unit's ExecStart= line, the notifications from
+a process that is not the shell's. Under systemd, the procedure of the
+lot L4's README on a real machine.
+
+Lot: L4
+Depends on: L4.6 04-systemd/06-indiserver-unit-package.patch (ostserver.service as the lot ships it)
+Depends on: L4.8 04-systemd/08-ready-and-watchdog.patch (READY=1 and WATCHDOG=1)
+---
+ ostserver.service | 23 +++++++++++++++++++++++
+ 1 file changed, 23 insertions(+)
+
+diff --git a/ostserver.service b/ostserver.service
+index 773f8a43..fe905a0f 100644
+--- a/ostserver.service
++++ b/ostserver.service
+@@ -20,6 +20,20 @@ Wants=ostserver-indiserver.service
+ After=network.target ostserver-indiserver.service
+ 
+ [Service]
++# ostserver tells systemd once it serves its clients (READY=1, from its
++# event loop's first turn), then feeds the watchdog from that loop
++# (WATCHDOG=1): a loop held past WatchdogSec= gets ostserver ended and
++# restarted. NotifyAccess=all: ExecStart= runs ostserver through /bin/sh and
++# xargs, whose shell is the main process, and systemd refuses a message
++# from another process under NotifyAccess=main, the default; ostserver
++# keeps NOTIFY_SOCKET from the processes it starts.
++Type=notify
++NotifyAccess=all
++# From the start to READY=1: the probes of the module libraries, 30 s for
++# one whose probe hangs, and the start of indiserver's unit and of the
++# configuration.
++TimeoutStartSec=120
++WatchdogSec=30
+ Environment=QT_QPA_PLATFORM=offscreen
+ # OST_INDI_UNIT and OST_INDI_FIFO: indiserver's unit, which ostserver drives
+ # instead of starting indiserver itself, whatever --indiserver says.
+@@ -27,7 +41,16 @@ EnvironmentFile=/usr/share/ostserver/ostserver-indiserver.env
+ WorkingDirectory=/home/ostserver/.ost
+ ExecStart=/bin/sh -c 'grep -v "^[[:space:]]*#" "$HOME/.ost/ostserver.parms" 2>/dev/null | grep -v "^[[:space:]]*$" | xargs -d "\n" /usr/bin/ostserver'
+ Restart=on-failure
++# 5 s, then 10, 20 and 40 s at each fall after it (systemd 254 and later;
++# an older systemd ignores RestartSteps= and RestartMaxDelaySec=, and waits
++# 5 s each time).
+ RestartSec=5
++RestartSteps=3
++RestartMaxDelaySec=40
++# A worker the kernel kills for the memory leaves the unit running: the
++# controller restarts the worker that fell. The default, stop, stops the
++# whole unit.
++OOMPolicy=continue
+ User=ostserver
+ 
+ [Install]
+-- 
+2.53.0
+

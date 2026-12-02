@@ -1,0 +1,23 @@
+CYCLOPS-STARDB-RECORD 1
+tetra3=0.14.0
+catalog_package=gaia-catalog
+catalog_version=0.1.2
+catalog_sdist_sha256=ef13382c378c3c239197aba3555f0b3fc164fdfae036f3448dd90ead54ac5673
+catalog_file=gaia_merged.bin
+catalog_file_sha256=95ba872e71d56cab92d706320d1e1533956fa108bc93f6b1383345ef0095faca
+min_fov_deg=20
+max_fov_deg=24
+star_max_magnitude=auto
+pattern_max_error=0.001
+lattice_field_oversampling=10
+patterns_per_lattice_field=50
+verification_stars_per_fov=150
+multiscale_step=1.5
+epoch_proper_motion_year=2025
+catalog_nside=16
+stars=13861
+patterns=37660
+star_max_magnitude_applied=6.6142273
+database_bytes=1462884
+database_sha256=b959c17284ffdb9d32a4497d9b33966e163fb3812ac7c639347ea5265b10edd7
+end=ok

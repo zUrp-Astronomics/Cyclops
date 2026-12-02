@@ -1,0 +1,1232 @@
+From 20c93b9477b29565884cb3817612cb2e583feb2a Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Mon, 16 Nov 2026 21:45:37 +0100
+Subject: [PATCH] doc: the contract of a module
+
+Problem: the module guide of documentation/content/dev/dev-module/ shows
+how to write a module; it does not say what binds a module and the core:
+the states a module goes through, what the core guarantees and does not,
+what breaks the framework, which members of its base classes are API and
+which are internal, and what a change to them may break. And it describes
+modules loaded in ostserver's process, where each now runs in a worker of
+its own: a module's author has only the code to learn what changed.
+
+Fix: documentation/content/dev/dev-module/contract.<language>.md, in the
+five languages of OST's documentation, beside the guide, which it points to
+instead of repeating it, and the envelope's page (dev-worker/), which it
+links: what a module sees (its start in order, what it receives and emits),
+its states (the probe, the load in a worker, the rest, the wake, the fall,
+the restart, the refusal, the removal) and what it sees of each, what the
+core guarantees and does not (a frozen worker is not seen; a fall sends
+nothing to INDI), what breaks the framework and what falls (a getProperty()
+on a missing key, setStateEvent() without signals, a client's rights kept by
+its peer's address), each public and protected member of Datastore,
+DBManager, Basemodule and IndiModule classified API or internal with its
+reason, the version policy and that the code has no mechanism for it yet,
+and the six places where the guide no longer says what OST does. The guide
+itself is not changed.
+
+Verification: OST's bench, tests/module_contract_doc.py, played by bench.sh
+after the series: the members are read from the four headers as the series
+leaves them, and each must be classified on the page in each language, which
+must link the envelope's page. Without this patch, no page; a member without
+its row, a row without its status, a member a later patch adds to a header
+without classifying it, each fails it.
+
+Rebased on 2579a243: the base adds nineteen members to IndiModule
+(findStars(), solveField(), releaseSolver(), _solver, mAnalysisImage,
+currentImage(), their four signals, the mirrors of the mount's, the
+focuser's and the camera's controls: 6ed1fb94, a8e73100, 7ad7b478,
+03256253, 9e4d36c3, dd50a293, 5fa54295, 856fcb47, c34cead6); each is
+classified on the page, in the five languages, and mImageMutex is held by
+currentImage() too (03256253). The page counts ten modules under
+QCoreApplication and seven that report their state, the module the base
+added, dofassistant (71099784), among them (L16.2, L17.3).
+followDeviceConnection() and mConnectedDevices leave the page with L2.6,
+retired at the move.
+
+Lot: L5
+Depends on: L5.4 05-core-module-boundary/04-probe-in-a-worker.patch (the probe)
+Depends on: L5.10 05-core-module-boundary/10-envelope-documented.patch (the envelope's page)
+Depends on: L6.7 06-restart-without-repair/07-restart-fallen-worker.patch (the restart)
+Depends on: L10.3 10-module-event-relay/03-events-only-to-listeners.patch (the events only to the modules that listen)
+Depends on: L16.1 16-thin-worker-host/01-worker-host.patch (ost-worker)
+Depends on: L17.4 17-workers-on-demand/04-rest-and-wake.patch (the rest and the wake)
+Depends on: L2.7 02-module-indi-client/07-images-only-through-own-captures.patch (a capture's own images)
+Depends on: L13.2 13-extract-without-solving/02-sep-star-extractor.patch (StarExtractor)
+---
+ .../content/dev/dev-module/contract.de.md     | 226 ++++++++++++++++++
+ .../content/dev/dev-module/contract.en.md     | 226 ++++++++++++++++++
+ .../content/dev/dev-module/contract.es.md     | 226 ++++++++++++++++++
+ .../content/dev/dev-module/contract.fr.md     | 226 ++++++++++++++++++
+ .../content/dev/dev-module/contract.it.md     | 226 ++++++++++++++++++
+ 5 files changed, 1130 insertions(+)
+ create mode 100644 documentation/content/dev/dev-module/contract.de.md
+ create mode 100644 documentation/content/dev/dev-module/contract.en.md
+ create mode 100644 documentation/content/dev/dev-module/contract.es.md
+ create mode 100644 documentation/content/dev/dev-module/contract.fr.md
+ create mode 100644 documentation/content/dev/dev-module/contract.it.md
+
+diff --git a/documentation/content/dev/dev-module/contract.de.md b/documentation/content/dev/dev-module/contract.de.md
+new file mode 100644
+index 00000000..67d94185
+--- /dev/null
++++ b/documentation/content/dev/dev-module/contract.de.md
+@@ -0,0 +1,226 @@
++---
++title: Der Vertrag eines Moduls
++weight: 40
++description: "Was ein Modul und den Kern von OST bindet: was ein Modul sieht, die Zustände, die es durchläuft, was der Kern garantiert und was nicht, was das Framework bricht, was API ist, die Versionspolitik"
++---
++
++Die vorigen Kapitel zeigen, **wie man ein Modul schreibt**. Diese Seite sagt, **was ein Modul und den Kern von OST bindet**, so wie OST es heute betreibt: jedes Modul in einem eigenen Prozess, seinem **Worker**. Sie wiederholt den Leitfaden nicht: wo der Leitfaden etwas bereits sagt, verweist diese Seite darauf und ergänzt, was der Worker ändert. Was ostserver und ein Worker einander sagen, der **Umschlag**, ist auf [seiner eigenen Seite]({{% relref "../dev-worker/_index.de.md" %}}) beschrieben und wird hier nicht wiederholt.
++
++Die Einordnung der Member (API oder intern, unten) ist eine erste, aufgeschrieben, damit sie diskutiert werden kann: die Maintainer von OST können jeden Member verschieben.
++
++---
++
++## Was ein Modul für den Kern ist
++
++- **Eine Bibliothek** `libost<name>.so`, von ostserver in den Bibliothekspfaden von Qt gefunden, die `initialize` mit C-Bindung und der Signatur des Leitfadens exportiert ([Anatomie eines Moduls]({{% relref "basics/overview.de.md" %}})). Ihr Worker lädt `libost`, gefolgt vom Bibliotheksnamen des Moduls in Kleinbuchstaben.
++- **Ein Prozess pro Modul**, `ost-worker`, neben ostserver installiert: ostserver startet ihn für jedes Modul, das er lädt, und lädt selbst keine Modulbibliothek. Ohne `ost-worker` lädt kein Modul, und das Protokoll nennt den gesuchten Pfad. Nur der GlobalDatastore bleibt im Prozess von ostserver.
++- **Die Anwendung dieses Prozesses** ist eine `QCoreApplication` für zehn der Module von OST, die nichts zeichnen, und eine `QGuiApplication` für jede andere Bibliothek, ein Modul außerhalb des Baums von OST eingeschlossen.
++
++## Was ein Modul sieht
++
++### Sein Start, der Reihe nach
++
++1. `initialize(name, label, profile, availableModuleLibs)`: der Konstruktor läuft. `availableModuleLibs` ist in einem Worker **leer**. Der Webroot ist noch nicht gesetzt ([Der Typenkatalog]({{% relref "basics/types.de.md" %}}) sagt, warum man verschiebt, was von ihm abhängt), und die Datenbank des Moduls ist noch nicht geöffnet.
++2. Der Worker setzt den Webroot, die Schwelle des freien Speichers und den GlobalDatastore, dann öffnet er die Datenbank.
++3. `loadProfile(profile)`: das Profil, mit dem es geladen wurde. Bei der Rückkehr aus einer Ruhe werden danach die Werte, die es hinterlassen hatte, über diesem Profil wiederhergestellt (unten, die Ruhe).
++4. Der Worker verbindet sich mit den Signalen des Moduls. **Was das Modul vorher gesendet hat** — die Ereignisse und Protokolle seines Konstruktors, die des Ladens des Profils — **erreicht niemanden**: sein Zustand erreicht die Seiten über seine Ankündigung (Schritt 6).
++5. `onAfterInit()`, der erste Moment des Moduls, in dem alles gesetzt ist. Ein `IndiModule` verbindet sich dort mit INDI, wenn sein Profil es verlangt.
++6. Sobald mit ostserver verbunden: seine Registrierung, was es seit Schritt 4 gesagt hat, in der Reihenfolge, in der es es gesagt hat, dann sein vollständiger Dump, der es den Seiten ankündigt.
++
++### Was es empfängt
++
++- **Die Befehle**: das Schreiben einer Seite und die Anfrage eines anderen Moduls (`otherModuleSetValue()` und die anderen), jeweils an `onExternalEventRoot()` übergeben, dann durch die Kette aus [Anatomie eines Moduls]({{% relref "basics/overview.de.md" %}}), unverändert. Der Worker übergibt sie einzeln, in der Reihenfolge ihres Eintreffens.
++- **Die Ereignisse der anderen Module**, in `onOtherModuleEvent()`, **nur wenn das Modul `listenToOtherModules()`** in seinem Konstruktor aufgerufen hat: sonst empfängt es keines. Eine Listenänderung (`lc`) eines anderen Moduls erreicht es nie.
++- **Eine Antwort `nt`**, in `onOtherModuleEvent()`, wenn eine Anfrage, die es gesendet hat, kein Ziel hat: das genannte Modul fehlt, startet gerade oder ist aus seiner Ruhe nicht zurückgekehrt. Es empfängt sie, ob es zuhört oder nicht.
++- **Eine Abfrage** (`QY`), in `onModuleQuery()`; ihre Antwort ist ein Ereignis `qa` des Moduls, das das fragende Modul in `onOtherModuleEvent()` empfängt, wenn es zuhört.
++
++### Was es sendet
++
++- **Die Ereignisse seiner Properties**: jede Änderung eines Elements oder einer Property, von seinem Worker an die Seiten gesendet, und an die Module, die zuhören.
++- **Seine Protokolle** (`logInfo()` und die anderen): an das Protokoll von ostserver und an die Seiten.
++- **Seine Anfragen** an andere Module: `otherModuleSetValue()`, `otherModuleCreateLine()`, `otherModuleRequestPropertyDump()`, `otherModuleRequestProfileLoad()`, `otherModuleQuery()`. Jede wird von ostserver an den Worker ihres Ziels geleitet.
++- **Seine Lesezugriffe auf den GlobalDatastore** über `mGlobalDatastore`: nur die drei Lesezugriffe über einen Schlüssel, `getGridString()`, `getGridFloat()` und `getGridInt()` mit einer Schlüsselspalte und einem Schlüsselwert, erreichen den GlobalDatastore von ostserver. Jeder **blockiert das Modul bis zu 1 s**, während es auf die Antwort wartet.
++
++### Seine Properties und sein Profil
++
++Was der Leitfaden sagt, gilt ([Die Profile]({{% relref "basics/profiles.de.md" %}}), und die Seiten davor). Der Worker fügt dies hinzu: ostserver behält das aktuelle Profil des Moduls, das, mit dem es geladen wurde, dann jedes geladene (`PL`) oder gespeicherte (`PS`). Das Speichern einer Konfiguration (`CS`) speichert dieses Profil für das Modul.
++
++## Die Zustände eines Moduls
++
++| Zustand | Was geschieht | Was das Modul davon sieht | Was es davon nicht sieht |
++|---|---|---|---|
++| **Die Sonde** | Beim Start von ostserver und bei jedem `MR`, für jede neue oder geänderte Bibliothek: `ost-worker` lädt sie in einem eigenen Prozess, erzeugt ihr Modul, um seine Beschreibung zu lesen, sendet sie und endet. Höchstens 30 s | Sein Konstruktor läuft, mit dem Namen seiner Bibliothek als Name und Bezeichnung, einem leeren Profil, einem leeren `availableModuleLibs` | Kein Webroot, keine Datenbank, kein `loadProfile()`, kein `onAfterInit()`. Es wird nie zerstört: der Prozess endet ohne seinen Destruktor |
++| **Das Laden in einem Worker** | Ein `ML`, eine Konfiguration (`CL`), ein Neustart, ein Wecken: ostserver startet seinen Worker | Sein Start, oben | Kein Ereignis eines anderen Moduls vor seiner Registrierung |
++| **In Betrieb** | Sein Worker leitet seine Befehle und seine Ereignisse weiter | Die Befehle, der Reihe nach; die Ereignisse der anderen Module, wenn es zuhört | — |
++| **Die Ruhe** | Für ein Modul, das *auf Abruf* markiert ist (durch seine Konfiguration oder sein `ML`), nachdem es während der Ruheverzögerung nichts getan hat (`--restdelay`, standardmäßig 60 s): ostserver bittet es zu ruhen. Es nimmt nur an, wenn sein Zustand weder `Busy` noch `Error` ist und es während dieser Verzögerung keinen Befehl empfangen und seinen Zustand nicht geändert hat; sonst wird es später erneut gefragt. Es nimmt an, indem es seinen vollständigen Dump und seine Werte sendet, dann endet sein Prozess | Nichts vor seinem Ende: sein Destruktor läuft | Seine letzten Worte: was es nach der Annahme sagt, liest niemand. Während es ruht, gibt ein `DU` seinen letzten Dump, ein Befehl weckt es, ein Abbruch (`actions.abort*`, `actions.stop`) oder die Dump-Anfrage einer Property (`DP`) wird verworfen |
++| **Das Wecken** | Ein Befehl für ein ruhendes Modul: ostserver startet seinen Worker wieder und behält den Befehl, und die folgenden, bis das Modul sie ausführen kann | Ein neuer Prozess, sein Start von neuem, mit `resumingFromRest()` wahr. Über seinem Profil wiederhergestellt: die Werte seines Profils, wie sie waren, und die der Properties, die eine Seite schreibt und die kein Profil behält (nicht schreibgeschützt, ohne Gitter) | Der Rest seines Zustands: seine Member, seine Gitter außerhalb seines Profils, seine INDI-Verbindung, die neu ist. Seine Befehle kommen nach seinem `ready`: sofort für ein `Basemodule`, sobald seine INDI-Geräte zurück sind für ein `IndiModule`, höchstens 10 s. Ein Wecken, das länger als 30 s dauert, zählt als Absturz |
++| **Der Absturz** | Sein Prozess endet, ohne dass man ihn darum gebeten hätte (ein Absturz, ein eigenes Beenden) | Nichts: kein Destruktor, kein letztes Wort | — Die Seiten und die anderen Module erhalten sein Verschwinden (`dm`); die Anfrage eines Masters, die ostserver noch für es hielt, erhält `nt` |
++| **Der Neustart** | Nach einem Absturz lädt ostserver es allein wieder, auf seinem aktuellen Profil, nach 1 s, dann 2, 4, 8, 16 s, wenn es wieder abstürzt. Sein sechster Absturz in Folge legt es beiseite: nichts startet es neu, bis es wieder geladen wird. Ein Absturz zählt in Folge, außer der Worker war seit 60 s registriert | Ein neuer Prozess und sein Start, auf seinem aktuellen Profil | Seine nicht gespeicherten Werte: ein Absturz verliert sie, anders als eine Ruhe. Während der Neustartverzögerung fehlt das Modul: der Befehl einer Seite an es wird als unbekanntes Modul abgelehnt, die Anfrage eines Masters erhält `nt` |
++| **Die Ablehnung** | Ein Worker, der eine andere Version des Umschlags spricht ([die Version und die Ablehnung]({{% relref "../dev-worker/_index.de.md" %}})): nicht registriert, zum Beenden aufgefordert, nie neu gestartet. Eine Sonde einer anderen Version: die Bibliothek wird nicht gelesen | Sein Prozess endet | Seine Befehle: als Fehler protokolliert, nicht zugestellt |
++| **Das Entfernen** | `MK`: ostserver bittet seinen Worker zu enden und beendet ihn nach 2 s, wenn er es nicht getan hat | Sein Destruktor läuft, wenn er innerhalb von 2 s endet | — Die Seiten und die anderen Module erhalten sein Verschwinden (`dm`); eine Anfrage, die auf es wartete, erhält `nt` |
++
++## Was der Kern garantiert
++
++- **Der Absturz eines Moduls reißt weder ostserver noch ein anderes Modul mit**: jedes Modul ist ein eigener Prozess. ostserver protokolliert ihn als kritisch, entfernt es aus den Listen der geladenen Module und Familien und startet es neu (oben).
++- **Eine Bibliothek, deren Konstruktor abstürzt oder nie zurückkehrt, reißt ostserver nicht mit**: ihre Sonde ist ein eigener Prozess, auf 30 s begrenzt. Die Bibliothek wird nicht veröffentlicht, und das Protokoll sagt warum, als Fehler.
++- **Die anderen werden benachrichtigt**, wenn ein Modul verschwindet, durch ein `dm` bei einem Absturz und bei einem Entfernen; die Anfrage eines Masters ohne Ziel erhält `nt`.
++- **Die Befehle werden der Reihe nach zugestellt**, die während eines Weckens behaltenen eingeschlossen.
++- **Was ein Modul vor seiner Verbindung mit ostserver sagt, wird behalten** und nach der Verbindung gesendet, der Reihe nach: bis zu 10 000 Nachrichten, danach werden die folgenden mit einer Warnung verworfen.
++- **Ein `DU` liest den Zustand jedes Moduls frisch**, bei seinem Worker, nie aus einer Kopie; ein ruhendes Modul gibt seinen letzten Dump.
++- **Der Umschlag ist versioniert**, und ein Worker einer anderen Version wird abgelehnt, deutlich ([der Umschlag]({{% relref "../dev-worker/_index.de.md" %}})).
++
++## Was der Kern nicht garantiert
++
++- **Ein eingefrorener Worker wird nicht gesehen.** Nur das Ende seines Prozesses zählt als Absturz: ein lebender Worker, dessen Ereignisschleife blockiert ist, wird weder neu gestartet noch gemeldet. Er beantwortet keinen `DU` innerhalb von 1 s (das Modul wird dann in diesem `DU` als `null` angegeben), und seine Befehle warten.
++- **Ein Absturz sendet nichts an INDI**: eine Belichtung, eine Bewegung, die Einstellungen, die das Modul gegeben hatte, laufen weiter wie sie waren. ostserver weiß nicht, welche Befehle das Modul gesendet hatte.
++- **Ein Absturz verliert die nicht gespeicherten Werte**: das neu gestartete Modul beginnt mit seinem aktuellen Profil. Nur eine Ruhe behält sie.
++- **Der Befehl einer Seite an ein Modul, dessen Worker noch nicht verbunden ist, wird verworfen**, ohne ein Wort.
++- **Die Befehle werden während eines Lesezugriffs auf den GlobalDatastore nicht serialisiert**: das Modul wartet auf die Antwort in einer eigenen Ereignisschleife, bis zu 1 s, in der ihm sein nächster Befehl zugestellt werden kann.
++- **Ein Modul, das den anderen Modulen zuhört, ruht nie**, auch wenn es auf Abruf markiert ist: es würde ihre Ereignisse während seiner Abwesenheit verpassen. Ebenso wenig ein Modul, das nie `declareReportsItsState()` aufruft, noch eines, das in `Busy` oder `Error` belassen wird. Das Protokoll sagt es, wenn ein solches Modul auf Abruf markiert ist.
++- **Eine Sonde führt den Konstruktor aus**, bei jedem Start, bei dem die Bibliothek neu oder geändert ist, und bei jedem `MR`: was der Konstruktor tut (sich mit INDI verbinden, eine Datei schreiben), tut er auch dort.
++
++## Was das Framework bricht
++
++| Was das Modul tut | Was folgt | Was abstürzt |
++|---|---|---|
++| `getProperty()` auf einen Schlüssel, den sein Speicher nicht enthält | Der Fehlgriff wird als Warnung protokolliert, und der Speicher behält unter diesem Schlüssel einen Eintrag ohne Property. Der nächste Durchlauf des ganzen Speichers — der `DU` einer Seite, das Speichern eines Profils (`PS`), eine Ruhe — dereferenziert ihn | **Der Worker** (SIGSEGV); ostserver läuft weiter, und das Modul wird neu gestartet. Einen Schlüssel zuerst mit `getStore().contains()` prüfen |
++| `setStateEvent()` auf einem Modul ohne seine Property `signals` (weder `giveMeAState()` noch `defineMeAs*()`) | `getProperty("signals")` greift fehl (oben), und der Aufruf schreibt durch das, was es zurückgegeben hat | **Der Worker** (SIGSEGV), sofort. Im Konstruktor aufgerufen, stürzt auch seine Sonde ab: die Bibliothek wird nicht gelesen |
++| Zwei Seiten, oder eine Seite und ein anderer Client, von derselben Adresse geöffnet, von denen eine geschlossen wird | ostserver hält die Rechte eines Clients über die Adresse seines Gegenübers und entfernt sie, wenn irgendein Client dieser Adresse geht. Die Befehle des anderen außer `DU` werden dann abgelehnt (« Client not granted for updates », nur an diesen Client gesendet, in keinem Protokoll) | **Nichts**: eine Ablehnung. Das Modul erhält die abgelehnten Befehle nie |
++| Eine Belichtung, die ohne `sendModNewNumber()` (oder `requestCapture()`, das es aufruft) gestartet wird, zum Beispiel direkt durch `sendNewNumber()` | Der Empfang der Bilder einer Kamera öffnet sich nur durch `sendModNewNumber()` auf `CCD_EXPOSURE`, für diese Aufnahme, und schließt sich, wenn ihr Bild ankommt oder ihre Belichtung fehlschlägt | **Nichts**: das Bild erreicht das Modul nie |
++| `onOtherModuleEvent()` überschrieben ohne `listenToOtherModules()` | ostserver leitet kein Ereignis eines anderen Moduls an seinen Worker weiter | **Nichts**: die Überschreibung wird nie aufgerufen (außer für `nt`) |
++| Eine Überschreibung von `onAfterInit()` oder `updateProperty()` in einem `IndiModule`, die nicht zuerst die von `IndiModule` aufruft | Die eigene Arbeit von `IndiModule` wird übersprungen: die Verbindung beim Start (`startup`), die Gerätelisten bei einer Verbindung, das Schließen des Empfangs einer Aufnahme | **Nichts**: Geräte fehlen in seinen Listen, Bilder anderer Aufnahmen |
++| Die Ereignisschleife länger als 1 s blockiert (eine lange Berechnung in einem Handler) | Ein `DU` wartet 1 s auf den Dump des Moduls und gibt das Modul dann als `null` an; seine Befehle warten | **Nichts**, aber eine Seite, die den Eintrag des Moduls als Objekt liest, trifft auf `null` |
++| Ein in `Error` belassener Zustand | `isBusy()` ist in `Error` wahr wie in `Busy` | **Nichts**: ein Modul auf Abruf ruht nie |
++| Ein Aufruf von `saveOstPropertiesToFile()`, `sendDump()`, `requestProfile()` oder `setProfile()` | In den Headern deklariert, nirgends definiert: die Bibliothek des Moduls lässt sich bauen, und sein Worker lädt sie, ohne ihre Symbole aufzulösen | **Der Worker**, beim Aufruf: « symbol lookup error », Exit-Code 127 |
++| `findGridRow()`, `getGridSize()` oder ein `getGrid*()` über einen Index auf `mGlobalDatastore` | In einem Worker leitet `mGlobalDatastore` nur die drei Lesezugriffe über einen Schlüssel weiter; die anderen lesen eine leere lokale Kopie | **Nichts**: `-1`, `0` oder leere Werte, ohne ein Wort |
++
++## API, und was intern ist
++
++**Die Regel**: ein öffentlicher oder geschützter Member von `Basemodule`, von `IndiModule` oder der beiden Klassen, von denen `Basemodule` abgeleitet ist, `DBManager` und `Datastore`, ist **API**, wenn ein Modul von OST ihn aufruft oder überschreibt, oder wenn der Leitfaden ihn als Erweiterungspunkt lehrt; sonst ist er **intern**. Wo der Leitfaden einen Member anders behandelt als diese Regel, sagt seine Zeile es, und warum. Was diese Klassen von libindi (`INDI::BaseClient`) und von Qt (`QObject`) erben, wird nicht eingeordnet: OST versioniert es nicht. Die eigenen Überschreibungen von `INDI::BaseClient` durch `IndiModule`, in seinem Header deklariert, werden es.
++
++Ein interner Member ist kein Versprechen: er kann sich ohne Vorankündigung ändern oder verschwinden. Ihn aus einem Modul aufzurufen, bindet das Modul an den Code von OST, wie er ist.
++
++| Member | Klasse | Status | Warum |
++|---|---|---|---|
++| `Datastore()`, `~Datastore()` | `Datastore` | intern | durch die von `Basemodule` erzeugt und zerstört; kein Modul nennt sie |
++| `getModuleName()` | `Datastore`, `DBManager`, `Basemodule` | API | Module rufen ihn auf, der Leitfaden lehrt ihn (die Konvention des Webroots); aufzurufen, nicht zu überschreiben: jede Nachricht des Moduls ist an ihn gebunden |
++| `OnModuleEvent()` | `Datastore` | intern | leer, von nichts aufgerufen |
++| `setMetadata()` | `Datastore` | API | Module rufen ihn auf; der Leitfaden lehrt ihn ([Anatomie eines Moduls]({{% relref "basics/overview.de.md" %}})) |
++| `getMetadata()`, `getAllMetadata()` | `Datastore` | intern | von der Beschreibung und dem Dump gelesen, von keinem Modul |
++| `getStore()` | `Datastore` | API | Module rufen ihn auf; der Leitfaden prüft eine Property mit ihm; die sichere Prüfung eines Schlüssels (Was das Framework bricht) |
++| `getGlobLovs()`, `getGlovString()`, `createGlobLov()` | `Datastore` | intern | die eigenen Listen des Frameworks (Profile, Geräte); ein Modul deklariert seine Listen in JSON (`globallov`) |
++| `getProperty()` | `Datastore` | API | Module rufen ihn auf, der Leitfaden lehrt ihn; ein fehlender Schlüssel bricht das Modul (Was das Framework bricht) |
++| `getEltBase()` | `Datastore` | intern | kein Modul ruft ihn auf, der Leitfaden lehrt ihn nicht: die typisierten Zugriffsmethoden sind die API |
++| `getEltString()`, `getEltInt()`, `getEltFloat()`, `getEltBool()`, `getEltLight()`, `getEltImg()`, `getEltVideo()`, `getEltPrg()`, `getEltDate()`, `getEltTime()`, `getEltDateTime()` | `Datastore` | API | Module rufen sie auf; der Katalog der Zugriffsmethoden des Leitfadens |
++| `getString()`, `getInt()`, `getFloat()`, `getBool()`, `getDate()`, `getTime()` | `Datastore` | API | Module rufen sie auf; der Katalog der Zugriffsmethoden des Leitfadens |
++| `createProperty()`, `deleteOstProperty()` | `Datastore` | API | Module erzeugen und entfernen damit Properties; der Leitfaden lehrt `createProperty()` |
++| `loadOstPropertiesFromFile()` | `Datastore` | API | der Konstruktor jedes Moduls; der Leitfaden |
++| `saveOstPropertiesToFile()` | `Datastore` | intern | deklariert, nirgends definiert |
++| `getProfile()` | `Datastore` | intern | kein Modul ruft ihn auf; ein Profil wird durch `PS` und `PL` gespeichert und geladen |
++| `logDebug()`, `logInfo()`, `logWarning()`, `logError()`, `logCritical()` | `Datastore` | API | Module rufen sie auf |
++| `logSignal`, `datastoreEvent` | `Datastore` | intern | Signale, die das Framework verbindet; ein Modul sendet über seine Protokolle und seine Elemente |
++| `DBManager()`, `~DBManager()` | `DBManager` | intern | durch die von `Basemodule` erzeugt und zerstört |
++| `dbInit()` | `DBManager` | intern | der Worker öffnet die Datenbank des Moduls nach seinem Konstruktor |
++| `getDbProfile()` | `DBManager` | API | der Sequencer liest damit das gespeicherte Profil eines anderen Moduls |
++| `setDbProfile()`, `getDbProfiles()` | `DBManager` | intern | `saveProfile()` und die Listen der Profile |
++| `searchCatalog()` | `DBManager` | API | der Navigator ruft ihn auf |
++| `populateCatalog()` | `DBManager` | intern | kein Modul ruft ihn auf |
++| `getDbConfiguration()`, `getDbConfigurations()`, `saveDbConfiguration()`, `deleteDbConfiguration()`, `getDbOnDemandModules()`, `getGrants()`, `getIndiConfiguration()`, `getIndiConfigurations()`, `saveIndiConfiguration()`, `deleteIndiConfiguration()`, `getDbModuleLibs()`, `setDbModuleLib()`, `deleteDbModuleLib()` | `DBManager` | intern | die eigene Datenbankarbeit von ostserver; ein Modul erbt sie nur, weil `Basemodule` von `DBManager` abgeleitet ist |
++| `dbEvent` | `DBManager` | intern | ein Signal, das nichts sendet |
++| `Basemodule()` | `Basemodule` | API | der Basiskonstruktor jedes Moduls; der Leitfaden |
++| `~Basemodule()` | `Basemodule` | intern | läuft bei einem Entfernen und einer Ruhe, nie bei einem Absturz |
++| `setWebroot()`, `setMinFreePercent()`, `setGlobalDatastore()` | `Basemodule` | intern | der Worker setzt sie nach dem Konstruktor |
++| `getWebroot()`, `getMinFreePercent()` | `Basemodule` | API | Module rufen sie auf; der Leitfaden lehrt `getWebroot()` |
++| `saveProfile()`, `loadProfile()`, `updateProfilesLov()`, `restoreValues()` | `Basemodule` | intern | `PS`, `PL`, der Start und das Wecken des Workers; ein Master lädt das Profil eines anderen mit `otherModuleRequestProfileLoad()` |
++| `getCurrentProfile()` | `Basemodule` | API | der Sequencer ruft ihn auf |
++| `getCurrentProfileChanged()` | `Basemodule` | intern | vom Worker bei einer Ruhe gelesen |
++| `sendDump()` | `Basemodule` | intern | deklariert, nirgends definiert; das `sendDump()` einer Property ist ein anderer Member |
++| `killMe()` | `Basemodule` | intern | `MK` eines Moduls im Prozess von ostserver, wo nur der GlobalDatastore bleibt |
++| `getModuleInfo()` | `Basemodule` | intern | die Sonde liest damit die Beschreibung |
++| `getAvailableModuleLibs()` | `Basemodule` | intern | kein Modul ruft ihn auf; in einem Worker leer |
++| `getModuleLabel()` | `Basemodule` | intern | kein Modul ruft ihn auf |
++| `getClassName()` | `Basemodule` | API | der Sequencer ruft ihn auf |
++| `getHelpContent()` | `Basemodule` | intern | von nichts aufgerufen |
++| `declareFamily()` | `Basemodule` | API | der Leitfaden lehrt ihn ([Master/Slave-Beziehung]({{% relref "basics/master-slave.de.md" %}})); die Module von OST deklarieren ihre über `defineMeAs*()` |
++| `getFamilies()`, `hasFamily()` | `Basemodule` | intern | von der Registrierung des Workers gelesen |
++| `listenToOtherModules()` | `Basemodule` | API | der Monitor, der Planer und der Sequencer rufen ihn auf: ohne ihn kein Ereignis eines anderen Moduls |
++| `declareReportsItsState()` | `Basemodule` | API | sieben Module rufen ihn auf: ohne ihn ruht das Modul nie |
++| `listensToOtherModules()`, `reportsItsState()`, `isBusy()` | `Basemodule` | intern | vom Worker gelesen |
++| `readyForOrders()` | `Basemodule`, `IndiModule` | intern | virtuell, von keinem Modul überschrieben; der von `IndiModule` wartet auf seine Geräte |
++| `setResumingFromRest()`, `resumingFromRest()` | `Basemodule` | intern | der Worker setzt es, `IndiModule` liest es |
++| `onAfterInit()` | `Basemodule`, `IndiModule` | API | von drei Modulen überschrieben; die Überschreibung eines `IndiModule` ruft `IndiModule::onAfterInit()` auf |
++| `moduleStatusRequest`, `moduleStatusAnswer`, `loadOtherModule` | `Basemodule` | intern | Signale, die nichts verbindet |
++| `moduleEvent`, `interModuleRequest` | `Basemodule` | intern | Signale, die der Worker weiterleitet; ein Modul sendet über seine Elemente und `otherModule*()` |
++| `onDatastoreEvent()` | `Basemodule` | intern | der eigene Slot von `Basemodule` |
++| `onExternalEventRoot()` | `Basemodule` | intern | final; der Worker ruft ihn mit jedem Befehl auf; der Leitfaden sagt, ihn nie aufzurufen noch zu überschreiben |
++| `onExternalEventBase()` | `Basemodule` | intern | virtuell, von keinem Modul überschrieben; der Leitfaden setzt ihn in die Kette als die eigene Prüfung des Frameworks |
++| `onExternalEventIndi()` | `Basemodule`, `IndiModule` | intern | der Haken von `IndiModule`; von keinem Modul überschrieben |
++| `onExternalEvent()` | `Basemodule` | API | der Erweiterungspunkt jedes Moduls; der Leitfaden |
++| `onOtherModuleEvent()` | `Basemodule` | API | vom Monitor, dem Planer und dem Sequencer überschrieben; der Leitfaden; nur für ein Modul aufgerufen, das zuhört |
++| `onModuleQuery()`, `otherModuleQuery()` | `Basemodule` | API | der Sequencer antwortet, der Planer fragt |
++| `otherModuleSetValue()`, `otherModuleCreateLine()`, `otherModuleRequestPropertyDump()`, `otherModuleRequestProfileLoad()` | `Basemodule` | API | die Master rufen sie auf; der Leitfaden lehrt `otherModuleSetValue()` |
++| `giveMeAState()`, `giveMeAParms()` | `Basemodule` | API | Module rufen sie auf; der Leitfaden |
++| `setStateEvent()` | `Basemodule` | API | Module rufen ihn auf; der Leitfaden; ohne `signals` stürzt der Worker ab (Was das Framework bricht) |
++| `findGridRow()`, `getGridSize()` | `Basemodule` | intern | kein Modul ruft sie auf; auf `mGlobalDatastore` in einem Worker lesen sie eine leere Kopie |
++| `getGridString()`, `getGridFloat()`, `getGridInt()` | `Basemodule` | API | der Sequencer liest damit seine eigenen Gitter; auf `mGlobalDatastore` erreicht nur ihre Form über einen Schlüssel ostserver |
++| `mGlobalDatastore` | `Basemodule` | intern | die Optik, der Standort und die Ausrüstung von `IndiModule` lesen ihn; kein Modul |
++| `atomicSaveJpeg()` | `Basemodule` | API | Module rufen ihn auf; der Leitfaden |
++| `IndiModule()` | `IndiModule` | API | der Basiskonstruktor jedes `IndiModule`; der Leitfaden |
++| `~IndiModule()` | `IndiModule` | intern | wie `~Basemodule()` |
++| `requestProfile()`, `setProfile()` | `IndiModule` | intern | deklariert, nirgends definiert |
++| `connectIndi()` | `IndiModule` | API | Module verbinden sich damit mit INDI |
++| `disconnectIndi()` | `IndiModule` | intern | kein Modul ruft ihn auf; die Serveraktionen des Moduls tun es |
++| `serverDisconnected()` | `IndiModule` | intern | der Rückruf von libindi, in dem sich `IndiModule` wieder verbindet; von keinem Modul überschrieben |
++| `onNewDevice()`, `onRemoveDevice()`, `onNewProperty()`, `onRemoveProperty()`, `onUpdateProperty()` | `IndiModule` | API | Module überschreiben sie; der Leitfaden |
++| `connectIndiTimer()`, `OnAfterIndiConnectIndiTimer()`, `OnStartupConnectDevices()` | `IndiModule` | intern | Slots der eigenen Timer von `IndiModule` |
++| `onStretchModeChanged()`, `refreshPreview()` | `IndiModule` | API | der Stacker überschreibt den ersten, Module den zweiten; der Leitfaden |
++| `_image`, `currentImage()`, `loadImageFromBlob()`, `loadImageFromFits()` | `IndiModule` | API | Module verwenden sie; der Leitfaden; `currentImage()` nimmt das Bild, wie es beim Aufruf ist, das ein neues Bild nicht ersetzt |
++| `mImageMutex` | `IndiModule` | intern | von `loadImageFromBlob()`, `loadImageFromFits()` und `currentImage()` gehalten; kein Modul nimmt ihn |
++| `findStars()`, `solveField()`, `releaseSolver()` | `IndiModule` | API | Module extrahieren damit Sterne und lösen damit, in `ostsolverhost`, einem eigenen Prozess des Moduls, der beim ersten Aufruf gestartet wird; `releaseSolver()` beendet ihn |
++| `_solver`, `mAnalysisImage` | `IndiModule` | API | was `findStars()` und `solveField()` gefunden haben, und das Bild, auf dem sie es fanden; Module lesen sie, sobald ein Signal unten es meldet |
++| `starsFound`, `starsFindFailed`, `fieldSolved`, `fieldSolveFailed` | `IndiModule` | API | Signale des Endes von `findStars()` und `solveField()`; Module verbinden sie, noch keines `starsFindFailed` |
++| `connectAllDevices()`, `connectDevice()` | `IndiModule` | API | Module rufen sie auf; der Leitfaden lehrt `connectDevice()` |
++| `disconnectAllDevices()`, `disconnectDevice()`, `loadDevicesConfs()` | `IndiModule` | intern | die eigene Arbeit von `IndiModule`; kein Modul ruft sie auf |
++| `sendModNewNumber()`, `sendModNewSwitch()` | `IndiModule` | API | Module rufen sie auf; der Leitfaden |
++| `sendModNewText()` | `IndiModule` | API | kein Modul ruft ihn auf, aber der Leitfaden nennt ihn mit seinen zwei Geschwistern (als `sendModNewString`, [Auf das Device einwirken]({{% relref "indi-modules/device-actions.de.md" %}})) |
++| `requestCapture()` | `IndiModule` | API | Module rufen ihn auf; der Leitfaden |
++| `setCaptureFormat()` | `IndiModule` | intern | `requestCapture()` ruft ihn auf |
++| `getModNumber()`, `getModSwitch()` | `IndiModule` | API | Module rufen sie auf; der Leitfaden lehrt `getModNumber()` |
++| `getModText()` | `IndiModule` | intern | kein Modul ruft ihn auf, der Leitfaden lehrt ihn nicht |
++| `frameSet()`, `frameReset()` | `IndiModule` | API | der Leitfaden lehrt beide; Module rufen `frameReset()` auf |
++| `createDeviceProperty()`, `refreshDeviceslovs()` | `IndiModule` | intern | `giveMeADevice()` und die Gerätelisten |
++| `defineMeAsFocuser()`, `defineMeAsGuider()`, `defineMeAsSequencer()`, `defineMeAsImager()`, `defineMeAsNavigator()`, `defineMeAsPlanner()` | `IndiModule` | API | Module rufen sie auf; der Leitfaden |
++| `isFocuser()`, `isGuider()`, `isSequencer()`, `isImager()`, `isNavigator()`, `isPlanner()` | `IndiModule` | API | kein Modul ruft sie auf, aber der Leitfaden lehrt sie mit `defineMeAs*()` ([Die vorgefertigten Familien]({{% relref "indi-modules/families.de.md" %}})) |
++| `isOptic()` | `IndiModule` | intern | kein Modul ruft ihn auf, der Leitfaden nennt ihn nicht |
++| `getPixelSize()`, `getSampling()`, `setFocalLengthAndDiameter()` | `IndiModule` | API | Module rufen sie auf |
++| `giveMeADevice()`, `giveMeAnOptic()`, `giveMeAnImage()`, `giveMeAPreviewSwitch()`, `giveMeALocation()`, `giveMeAnActions()` | `IndiModule` | API | Module rufen sie auf; der Leitfaden lehrt vier davon |
++| `giveMeMountControls()`, `giveMeAFocuser()`, `giveMeCameraControls()` | `IndiModule` | API | Module rufen sie auf: die Bedienelemente ihrer Montierung, ihres Fokussierers und ihrer Kamera unter ihren Eigenschaften gespiegelt |
++| `disableMountControls()`, `enableMountControls()`, `disableFocusControls()`, `enableFocusControls()`, `disableCameraControls()`, `enableCameraControls()` | `IndiModule` | API | Module rufen sie auf, während eine ihrer Routinen das Gerät steuert; noch kein Modul ruft die der Kamera auf |
++| `giveMeAnEquipment()`, `giveMeATarget()` | `IndiModule` | intern | kein Modul ruft sie auf, der Leitfaden lehrt sie nicht |
++| `updateProperty()` | `IndiModule` | API | von Modulen überschrieben, die zuerst `IndiModule::updateProperty()` aufrufen; der Leitfaden |
++| `askedFrameReset`, `requestCaptureDone` | `IndiModule` | intern | Signale, die nichts verbindet |
++
++## Die Versionspolitik
++
++**Die Regel**: eine Änderung, die der API etwas hinzufügt (einen Member, einen Parameter mit Standardwert), ist kompatibel. Eine Änderung, die einen Member der API entfernt oder verändert (seinen Namen, seine Parameter, was er tut), bricht die Module, die ihn verwenden. Ein Member der API wird zuerst als veraltet markiert, mit angekündigter Frist bis zu seiner Entfernung, dann entfernt. Ein interner Member kann sich jederzeit ändern.
++
++**Was der Code dafür hat: noch nichts.**
++
++- Es gibt keine Version der API der Module: eine Modulbibliothek wird geladen und ihr `initialize` aufgerufen, ohne jede Prüfung, wogegen sie gebaut wurde.
++- Nichts markiert einen Member in den Headern als veraltet.
++- Versioniert ist der Umschlag zwischen ostserver und `ost-worker` ([seine Seite]({{% relref "../dev-worker/_index.de.md" %}})), der diese beiden Programme bindet, nicht die Bibliothek eines Moduls. Die Beschreibungen der Bibliotheken werden neu gelesen, wenn sich die Version von OST ändert; das ist ein Cache, keine Prüfung.
++
++Die Regel bindet also diejenigen, die diese Klassen ändern: nichts im Code setzt sie durch, noch sagt es dem Autor eines Moduls, dass sie gebrochen wurde.
++
++## Wo der Leitfaden etwas anderes sagt
++
++Der Leitfaden wurde geschrieben, als die Module im Prozess von ostserver liefen. Diese Zeilen sagen nicht mehr, was OST tut:
++
++| Seite | Der Leitfaden sagt | OST tut |
++|---|---|---|
++| [Anatomie eines Moduls]({{% relref "basics/overview.de.md" %}}), ihr erster Absatz | ein Modul ist eine Bibliothek, « die dynamisch vom Server geladen wird » | sie wird von `ost-worker` geladen, in einem eigenen Prozess für jedes Modul; ostserver lädt keine Modulbibliothek |
++| [Anatomie eines Moduls]({{% relref "basics/overview.de.md" %}}), « Die Ereigniskette » | wenn ein Client einen Wert schreibt, « ruft der Server » die drei Methoden der Reihe nach auf | ostserver leitet den Befehl an den Worker des Moduls weiter, der `onExternalEventRoot()` aufruft; die Kette selbst ist unverändert. Für ein ruhendes Modul wird der Befehl bis zu seiner Rückkehr behalten |
++| [Der Typenkatalog]({{% relref "basics/types.de.md" %}}), der Kasten zu `getWebroot()` | « Der Controller ruft `setWebroot()` » erst nach dem Konstruktor auf | der Worker ruft es auf, nach dem Konstruktor: der Rat gilt. Eine Sonde ruft es nie auf |
++| [Master/Slave-Beziehung]({{% relref "basics/master-slave.de.md" %}}), ihr letzter Kasten | « Der Controller verteilt das Ereignis jedes beliebigen Moduls an alle geladenen Module — es gibt kein explizites Abonnement zu setzen » | die Ereignisse erreichen nur die Module, die `listenToOtherModules()` aufgerufen haben, und nie eine Listenänderung (`lc`); das Beispiel `HelloMaster` würde keines erhalten |
++| [Ein Bild aufnehmen]({{% relref "indi-modules/capture.de.md" %}}), « Die Aufnahme anfordern » | `requestCapture()` aktiviert den Empfang der BLOBs des Devices (`setBLOBMode(B_ALSO, ...)`) | ja, nur für diese Aufnahme: der Empfang schließt sich, wenn ihr Bild ankommt oder ihre Belichtung fehlschlägt, und die Bilder der Aufnahmen anderer Module erreichen das Modul nicht |
++| [Ein Bild aufnehmen]({{% relref "indi-modules/capture.de.md" %}}), der Kasten zu `ImgStats()` | das `Focus`-Modul des Core analysiert seine Bilder « über seine eigene Instanz der Klasse `Solver` (`libs/solver.cpp`) » | es extrahiert seine Sterne mit `StarExtractor` (`libs/starextractor.cpp`, auf SEP); `Solver` ist nicht mehr in der Basisbibliothek, sondern in einer statischen Bibliothek des Builds von OST, die OST nicht installiert |
+diff --git a/documentation/content/dev/dev-module/contract.en.md b/documentation/content/dev/dev-module/contract.en.md
+new file mode 100644
+index 00000000..24d296b0
+--- /dev/null
++++ b/documentation/content/dev/dev-module/contract.en.md
+@@ -0,0 +1,226 @@
++---
++title: The contract of a module
++weight: 40
++description: "What binds a module and OST's core: what a module sees, the states it goes through, what the core guarantees and does not, what breaks the framework, what is API, the version policy"
++---
++
++The chapters above show **how to write** a module. This page says **what binds** a module and OST's core, as OST runs it today: every module in a process of its own, its **worker**. It does not repeat the guide: where the guide already says a thing, this page points to it and adds what the worker changes. What ostserver and a worker say to each other, the **envelope**, is described on [its own page]({{% relref "../dev-worker/_index.en.md" %}}) and not repeated here.
++
++The classification of the members (API or internal, below) is a first one, written down so that it can be discussed: OST's maintainers may move any member.
++
++---
++
++## What a module is, to the core
++
++- **A library** `libost<name>.so`, found by ostserver in Qt's library paths, which exports `initialize` with C linkage and the guide's signature ([Anatomy of a module]({{% relref "basics/overview.en.md" %}})). Its worker loads `libost` followed by the module's library name in lower case.
++- **One process per module**, `ost-worker`, installed beside ostserver: ostserver starts it for each module it loads, and loads no module library itself. Without `ost-worker`, no module loads, and the log names the path looked for. Only the GlobalDatastore stays in ostserver's process.
++- **The application of that process** is a `QCoreApplication` for ten of OST's own modules, which draw nothing, and a `QGuiApplication` for any other library, a module outside OST's tree included.
++
++## What a module sees
++
++### Its start, in order
++
++1. `initialize(name, label, profile, availableModuleLibs)`: the constructor runs. `availableModuleLibs` is **empty** in a worker. The webroot is not set yet ([The type catalog]({{% relref "basics/types.en.md" %}}) says why to defer what depends on it), and the module's database is not open yet.
++2. The worker sets the webroot, the free-space threshold and the GlobalDatastore, then opens the database.
++3. `loadProfile(profile)`: the profile it was loaded with. Back from a rest, the values it had left are then restored over that profile (below, the rest).
++4. The worker connects to the module's signals. **What the module emitted before** — its constructor's events and logs, those of the profile's load — **reaches nobody**: its state reaches the pages through its announce (step 6).
++5. `onAfterInit()`, the module's first moment with everything set. An `IndiModule` connects to INDI there, if its profile says so.
++6. Once connected to ostserver: its registration, what it said since step 4 in the order it said it, then its whole dump, which announces it to the pages.
++
++### What it receives
++
++- **The orders**: a page's write and another module's request (`otherModuleSetValue()` and the others), each delivered to `onExternalEventRoot()`, then through the chain of [Anatomy of a module]({{% relref "basics/overview.en.md" %}}), unchanged. The worker delivers them one by one, in the order of arrival.
++- **The other modules' events**, in `onOtherModuleEvent()`, **only if the module called `listenToOtherModules()`** in its constructor: otherwise it receives none. A list change (`lc`) of another module never reaches it.
++- **An answer `nt`**, in `onOtherModuleEvent()`, when a request it sent has no target: the module named is absent, starting, or did not come back from its rest. It receives it whether it listens or not.
++- **A query** (`QY`), in `onModuleQuery()`; its answer is an event `qa` of the module, which the asking module receives in `onOtherModuleEvent()` if it listens.
++
++### What it emits
++
++- **Its properties' events**: every change of an element or a property, sent by its worker to the pages, and to the modules that listen.
++- **Its logs** (`logInfo()` and the others): to ostserver's log and to the pages.
++- **Its requests** to other modules: `otherModuleSetValue()`, `otherModuleCreateLine()`, `otherModuleRequestPropertyDump()`, `otherModuleRequestProfileLoad()`, `otherModuleQuery()`. Each is routed by ostserver to its target's worker.
++- **Its reads of the GlobalDatastore** through `mGlobalDatastore`: only the three key-based reads, `getGridString()`, `getGridFloat()` and `getGridInt()` with a key column and a key value, reach ostserver's GlobalDatastore. Each **blocks the module up to 1 s**, waiting for the answer.
++
++### Its properties and its profile
++
++What the guide says holds ([Profiles]({{% relref "basics/profiles.en.md" %}}), and the pages before it). The worker adds this: ostserver keeps the module's current profile, the one it was loaded with, then each one loaded (`PL`) or saved (`PS`). Saving a configuration (`CS`) saves that profile for the module.
++
++## The states of a module
++
++| State | What happens | What the module sees | What it does not see |
++|---|---|---|---|
++| **The probe** | At ostserver's start and at each `MR`, for each library new or changed: `ost-worker` loads it in a process of its own, creates its module to read its description, sends it, then ends. 30 s at most | Its constructor runs, with its library's name as name and label, an empty profile, an empty `availableModuleLibs` | No webroot, no database, no `loadProfile()`, no `onAfterInit()`. It is never destroyed: the process ends without its destructor |
++| **The load in a worker** | An `ML`, a configuration (`CL`), a restart, a wake: ostserver starts its worker | Its start, above | No other module's event before its registration |
++| **Running** | Its worker relays its orders and its events | The orders, in order; the other modules' events if it listens | — |
++| **The rest** | For a module marked *on demand* (by its configuration or its `ML`), after doing nothing for the rest delay (`--restdelay`, 60 s by default): ostserver asks it to rest. It accepts only if its state is neither `Busy` nor `Error` and, for that delay, it received no order and its state did not change; otherwise it is asked again later. It accepts by sending its whole dump and its values, then its process ends | Nothing before its end: its destructor runs | Its last words: what it says after accepting is read by nobody. While it rests, a `DU` gives its last dump, an order wakes it, an abort (`actions.abort*`, `actions.stop`) or a property's dump request (`DP`) is dropped |
++| **The wake** | An order for a module at rest: ostserver starts its worker again and keeps the order, and those that follow, until the module can execute them | A new process, its start again, with `resumingFromRest()` true. Restored over its profile: its profile's values as they were, and those of the properties a page writes that no profile keeps (not read-only, without a grid) | The rest of its state: its members, its grids out of its profile, its INDI connection, which is new. Its orders come after its `ready`: at once for a `Basemodule`, once its INDI devices are back for an `IndiModule`, 10 s at most. A wake that takes more than 30 s counts as a fall |
++| **The fall** | Its process ends without being asked (a crash, an exit of its own) | Nothing: no destructor, no last word | — The pages and the other modules receive its disappearance (`dm`); a master's request ostserver still held for it is answered `nt` |
++| **The restart** | After a fall, ostserver loads it again alone, on its current profile, after 1 s, then 2, 4, 8, 16 s if it falls again. Its sixth fall in a row sets it aside: nothing restarts it until it is loaded again. A fall counts in a row unless the worker had been registered for 60 s | A new process and its start, on its current profile | Its values not saved: a fall loses them, unlike a rest. During the restart delay the module is absent: a page's order to it is refused as an unknown module, a master's request answered `nt` |
++| **The refusal** | A worker that speaks another version of the envelope ([the version, and the refusal]({{% relref "../dev-worker/_index.en.md" %}})): not registered, asked to end, never restarted. A probe of another version: the library is not read | Its process ends | Its orders: logged as errors, not delivered |
++| **The removal** | `MK`: ostserver asks its worker to end, then ends it after 2 s if it has not | Its destructor runs, if it ends within 2 s | — The pages and the other modules receive its disappearance (`dm`); a request that was waiting for it is answered `nt` |
++
++## What the core guarantees
++
++- **A module's fall takes neither ostserver nor another module with it**: each module is a process of its own. ostserver logs it as critical, removes it from the lists of loaded modules and families, and restarts it (above).
++- **A library whose constructor crashes or never returns does not take ostserver with it**: its probe is a process of its own, bounded to 30 s. The library is not published, and the log says why, as an error.
++- **The others are told** of a module's disappearance, by a `dm` at a fall and at a removal; a master's request without a target is answered `nt`.
++- **Orders are delivered in order**, those kept during a wake included.
++- **What a module says before its connection to ostserver is kept** and sent once connected, in order: up to 10 000 messages, then the next ones are dropped with a warning.
++- **A `DU` reads each module's state fresh**, from its worker, never from a copy; a module at rest gives its last dump.
++- **The envelope is versioned**, and a worker of another version is refused, loudly ([the envelope]({{% relref "../dev-worker/_index.en.md" %}})).
++
++## What the core does not guarantee
++
++- **A frozen worker is not seen.** Only the end of its process counts as a fall: a worker alive whose event loop is held is neither restarted nor reported. It answers no `DU` within 1 s (the module is then given as `null` in that `DU`), and its orders wait.
++- **A fall sends nothing to INDI**: an exposure, a move, the settings the module had given go on as they were. ostserver does not know what orders the module had sent.
++- **A fall loses the values not saved**: the restarted module starts from its current profile. Only a rest keeps them.
++- **An order from a page to a module whose worker is not connected yet is dropped**, without a word.
++- **Orders are not serialised during a read of the GlobalDatastore**: the module waits for the answer in an event loop of its own, up to 1 s, in which its next order may be delivered.
++- **A module that listens to the other modules never rests**, even marked on demand: it would miss their events while absent. Nor does a module that never calls `declareReportsItsState()`, nor one left in `Busy` or `Error`. The log says it when such a module is marked on demand.
++- **A probe runs the constructor**, at each start where the library is new or changed and at each `MR`: whatever the constructor does (connecting to INDI, writing a file) is done there too.
++
++## What breaks the framework
++
++| What the module does | What follows | What falls |
++|---|---|---|
++| `getProperty()` on a key its store does not hold | The miss is logged as a warning, and the store keeps an entry with no property under that key. The next walk of the whole store — a page's `DU`, a profile's save (`PS`), a rest — dereferences it | **The worker** (SIGSEGV); ostserver goes on, and the module restarts. Test a key with `getStore().contains()` first |
++| `setStateEvent()` on a module without its `signals` property (no `giveMeAState()`, no `defineMeAs*()`) | `getProperty("signals")` misses (above), and the call writes through what it returned | **The worker** (SIGSEGV), at once. Called in the constructor, its probe falls as well: the library is not read |
++| Two pages, or a page and another client, opened from the same address, one of which closes | ostserver keeps a client's rights by the address of its peer, and removes them when any client of that address leaves. The other's orders but `DU` are then refused (« Client not granted for updates », sent to that client only, in no log) | **Nothing**: a refusal. The module never receives the orders refused |
++| An exposure started without `sendModNewNumber()` (or `requestCapture()`, which calls it), for instance by `sendNewNumber()` directly | The reception of a camera's images opens only through `sendModNewNumber()` on `CCD_EXPOSURE`, for that capture, and closes when its image arrives or its exposure fails | **Nothing**: the image never reaches the module |
++| `onOtherModuleEvent()` overridden without `listenToOtherModules()` | ostserver relays no other module's event to its worker | **Nothing**: the override is never called (but for `nt`) |
++| An override of `onAfterInit()` or `updateProperty()` in an `IndiModule` that does not call `IndiModule`'s first | `IndiModule`'s own work is skipped: the connection at start (`startup`), the lists of devices on a connection, the close of a capture's reception | **Nothing**: devices missing from its lists, images of other captures |
++| The event loop held more than 1 s (a long computation in a handler) | A `DU` waits 1 s for the module's dump, then gives the module as `null`; its orders wait | **Nothing**, but a page that reads the module's entry as an object meets `null` |
++| A state left in `Error` | `isBusy()` is true in `Error` as in `Busy` | **Nothing**: an on-demand module never rests |
++| A call to `saveOstPropertiesToFile()`, `sendDump()`, `requestProfile()` or `setProfile()` | Declared in the headers, defined nowhere: the module's library builds, and its worker loads it without resolving its symbols | **The worker**, at the call: « symbol lookup error », exit status 127 |
++| `findGridRow()`, `getGridSize()` or an index-based `getGrid*()` on `mGlobalDatastore` | In a worker, `mGlobalDatastore` relays only the three key-based reads; the others read an empty local copy | **Nothing**: `-1`, `0` or empty values, without a word |
++
++## API, and what is internal
++
++**The rule**: a public or protected member of `Basemodule`, of `IndiModule`, or of the two classes `Basemodule` derives from, `DBManager` and `Datastore`, is **API** when a module of OST calls or overrides it, or when the guide teaches it as a point of extension; otherwise it is **internal**. Where the guide treats a member otherwise than this rule, its row says so and why. What these classes inherit from libindi (`INDI::BaseClient`) and from Qt (`QObject`) is not classified: OST does not version it. `IndiModule`'s own overrides of `INDI::BaseClient`, declared in its header, are.
++
++An internal member is not a promise: it may change or go without notice. Calling one from a module ties the module to OST's code as it is.
++
++| Member | Class | Status | Why |
++|---|---|---|---|
++| `Datastore()`, `~Datastore()` | `Datastore` | internal | built and destroyed through `Basemodule`'s; no module names them |
++| `getModuleName()` | `Datastore`, `DBManager`, `Basemodule` | API | modules call it, the guide teaches it (the webroot's convention); to call, not to override: every message of the module is keyed on it |
++| `OnModuleEvent()` | `Datastore` | internal | empty, called by nothing |
++| `setMetadata()` | `Datastore` | API | modules call it; the guide teaches it ([Anatomy of a module]({{% relref "basics/overview.en.md" %}})) |
++| `getMetadata()`, `getAllMetadata()` | `Datastore` | internal | read by the description and the dump, by no module |
++| `getStore()` | `Datastore` | API | modules call it; the guide tests a property with it; the safe test of a key (What breaks) |
++| `getGlobLovs()`, `getGlovString()`, `createGlobLov()` | `Datastore` | internal | the framework's own lists (profiles, devices); a module declares its lists in JSON (`globallov`) |
++| `getProperty()` | `Datastore` | API | modules call it, the guide teaches it; a missing key breaks the module (What breaks) |
++| `getEltBase()` | `Datastore` | internal | no module calls it, the guide does not teach it: the typed accessors are the API |
++| `getEltString()`, `getEltInt()`, `getEltFloat()`, `getEltBool()`, `getEltLight()`, `getEltImg()`, `getEltVideo()`, `getEltPrg()`, `getEltDate()`, `getEltTime()`, `getEltDateTime()` | `Datastore` | API | modules call them; the guide's catalog of accessors |
++| `getString()`, `getInt()`, `getFloat()`, `getBool()`, `getDate()`, `getTime()` | `Datastore` | API | modules call them; the guide's catalog of accessors |
++| `createProperty()`, `deleteOstProperty()` | `Datastore` | API | modules create and remove properties with them; the guide teaches `createProperty()` |
++| `loadOstPropertiesFromFile()` | `Datastore` | API | every module's constructor; the guide |
++| `saveOstPropertiesToFile()` | `Datastore` | internal | declared, defined nowhere |
++| `getProfile()` | `Datastore` | internal | no module calls it; a profile is saved and loaded by `PS` and `PL` |
++| `logDebug()`, `logInfo()`, `logWarning()`, `logError()`, `logCritical()` | `Datastore` | API | modules call them |
++| `logSignal`, `datastoreEvent` | `Datastore` | internal | signals the framework connects; a module emits through its logs and its elements |
++| `DBManager()`, `~DBManager()` | `DBManager` | internal | built and destroyed through `Basemodule`'s |
++| `dbInit()` | `DBManager` | internal | the worker opens the module's database after its constructor |
++| `getDbProfile()` | `DBManager` | API | the sequencer reads another module's saved profile with it |
++| `setDbProfile()`, `getDbProfiles()` | `DBManager` | internal | `saveProfile()` and the lists of profiles |
++| `searchCatalog()` | `DBManager` | API | the navigator calls it |
++| `populateCatalog()` | `DBManager` | internal | no module calls it |
++| `getDbConfiguration()`, `getDbConfigurations()`, `saveDbConfiguration()`, `deleteDbConfiguration()`, `getDbOnDemandModules()`, `getGrants()`, `getIndiConfiguration()`, `getIndiConfigurations()`, `saveIndiConfiguration()`, `deleteIndiConfiguration()`, `getDbModuleLibs()`, `setDbModuleLib()`, `deleteDbModuleLib()` | `DBManager` | internal | ostserver's own database work; a module inherits them only because `Basemodule` derives from `DBManager` |
++| `dbEvent` | `DBManager` | internal | a signal nothing emits |
++| `Basemodule()` | `Basemodule` | API | the base constructor of every module; the guide |
++| `~Basemodule()` | `Basemodule` | internal | runs at a removal and a rest, never at a fall |
++| `setWebroot()`, `setMinFreePercent()`, `setGlobalDatastore()` | `Basemodule` | internal | the worker sets them after the constructor |
++| `getWebroot()`, `getMinFreePercent()` | `Basemodule` | API | modules call them; the guide teaches `getWebroot()` |
++| `saveProfile()`, `loadProfile()`, `updateProfilesLov()`, `restoreValues()` | `Basemodule` | internal | `PS`, `PL`, the worker's start and wake; a master loads another's profile with `otherModuleRequestProfileLoad()` |
++| `getCurrentProfile()` | `Basemodule` | API | the sequencer calls it |
++| `getCurrentProfileChanged()` | `Basemodule` | internal | read by the worker at a rest |
++| `sendDump()` | `Basemodule` | internal | declared, defined nowhere; a property's own `sendDump()` is another member |
++| `killMe()` | `Basemodule` | internal | `MK` of a module in ostserver's process, where only the GlobalDatastore remains |
++| `getModuleInfo()` | `Basemodule` | internal | the probe reads the description with it |
++| `getAvailableModuleLibs()` | `Basemodule` | internal | no module calls it; empty in a worker |
++| `getModuleLabel()` | `Basemodule` | internal | no module calls it |
++| `getClassName()` | `Basemodule` | API | the sequencer calls it |
++| `getHelpContent()` | `Basemodule` | internal | called by nothing |
++| `declareFamily()` | `Basemodule` | API | the guide teaches it ([Master/slave relationship]({{% relref "basics/master-slave.en.md" %}})); OST's modules declare theirs through `defineMeAs*()` |
++| `getFamilies()`, `hasFamily()` | `Basemodule` | internal | read by the worker's registration |
++| `listenToOtherModules()` | `Basemodule` | API | the monitor, the planner and the sequencer call it: without it, no other module's event |
++| `declareReportsItsState()` | `Basemodule` | API | seven modules call it: without it, the module never rests |
++| `listensToOtherModules()`, `reportsItsState()`, `isBusy()` | `Basemodule` | internal | read by the worker |
++| `readyForOrders()` | `Basemodule`, `IndiModule` | internal | virtual, overridden by no module; `IndiModule`'s waits for its devices |
++| `setResumingFromRest()`, `resumingFromRest()` | `Basemodule` | internal | the worker sets it, `IndiModule` reads it |
++| `onAfterInit()` | `Basemodule`, `IndiModule` | API | overridden by three modules; an `IndiModule`'s override calls `IndiModule::onAfterInit()` |
++| `moduleStatusRequest`, `moduleStatusAnswer`, `loadOtherModule` | `Basemodule` | internal | signals nothing connects |
++| `moduleEvent`, `interModuleRequest` | `Basemodule` | internal | signals the worker relays; a module emits through its elements and `otherModule*()` |
++| `onDatastoreEvent()` | `Basemodule` | internal | `Basemodule`'s own slot |
++| `onExternalEventRoot()` | `Basemodule` | internal | final; the worker calls it with each order; the guide says never to call nor override it |
++| `onExternalEventBase()` | `Basemodule` | internal | virtual, overridden by no module; the guide places it in the chain as the framework's own validation |
++| `onExternalEventIndi()` | `Basemodule`, `IndiModule` | internal | `IndiModule`'s hook; overridden by no module |
++| `onExternalEvent()` | `Basemodule` | API | the point of extension of every module; the guide |
++| `onOtherModuleEvent()` | `Basemodule` | API | overridden by the monitor, the planner and the sequencer; the guide; called only for a module that listens |
++| `onModuleQuery()`, `otherModuleQuery()` | `Basemodule` | API | the sequencer answers, the planner asks |
++| `otherModuleSetValue()`, `otherModuleCreateLine()`, `otherModuleRequestPropertyDump()`, `otherModuleRequestProfileLoad()` | `Basemodule` | API | the masters call them; the guide teaches `otherModuleSetValue()` |
++| `giveMeAState()`, `giveMeAParms()` | `Basemodule` | API | modules call them; the guide |
++| `setStateEvent()` | `Basemodule` | API | modules call it; the guide; without `signals`, the worker falls (What breaks) |
++| `findGridRow()`, `getGridSize()` | `Basemodule` | internal | no module calls them; on `mGlobalDatastore` in a worker they read an empty copy |
++| `getGridString()`, `getGridFloat()`, `getGridInt()` | `Basemodule` | API | the sequencer reads its own grids with them; on `mGlobalDatastore`, only their key-based form reaches ostserver |
++| `mGlobalDatastore` | `Basemodule` | internal | `IndiModule`'s optics, location and equipment read it; no module does |
++| `atomicSaveJpeg()` | `Basemodule` | API | modules call it; the guide |
++| `IndiModule()` | `IndiModule` | API | the base constructor of every `IndiModule`; the guide |
++| `~IndiModule()` | `IndiModule` | internal | as `~Basemodule()` |
++| `requestProfile()`, `setProfile()` | `IndiModule` | internal | declared, defined nowhere |
++| `connectIndi()` | `IndiModule` | API | modules connect to INDI with it |
++| `disconnectIndi()` | `IndiModule` | internal | no module calls it; the module's server actions do |
++| `serverDisconnected()` | `IndiModule` | internal | libindi's callback, where `IndiModule` reconnects; overridden by no module |
++| `onNewDevice()`, `onRemoveDevice()`, `onNewProperty()`, `onRemoveProperty()`, `onUpdateProperty()` | `IndiModule` | API | modules override them; the guide |
++| `connectIndiTimer()`, `OnAfterIndiConnectIndiTimer()`, `OnStartupConnectDevices()` | `IndiModule` | internal | slots of `IndiModule`'s own timers |
++| `onStretchModeChanged()`, `refreshPreview()` | `IndiModule` | API | the stacker overrides the first, modules the second; the guide |
++| `_image`, `currentImage()`, `loadImageFromBlob()`, `loadImageFromFits()` | `IndiModule` | API | modules use them; the guide; `currentImage()` takes the frame as it is when called, which a new frame does not replace |
++| `mImageMutex` | `IndiModule` | internal | held by `loadImageFromBlob()`, `loadImageFromFits()` and `currentImage()`; no module takes it |
++| `findStars()`, `solveField()`, `releaseSolver()` | `IndiModule` | API | modules extract stars and solve with them, in `ostsolverhost`, a process of the module's own started at the first call; `releaseSolver()` ends it |
++| `_solver`, `mAnalysisImage` | `IndiModule` | API | what `findStars()` and `solveField()` found, and the frame they found it on; modules read them once a signal below says it |
++| `starsFound`, `starsFindFailed`, `fieldSolved`, `fieldSolveFailed` | `IndiModule` | API | signals of the end of `findStars()` and `solveField()`; modules connect them, none `starsFindFailed` yet |
++| `connectAllDevices()`, `connectDevice()` | `IndiModule` | API | modules call them; the guide teaches `connectDevice()` |
++| `disconnectAllDevices()`, `disconnectDevice()`, `loadDevicesConfs()` | `IndiModule` | internal | `IndiModule`'s own work; no module calls them |
++| `sendModNewNumber()`, `sendModNewSwitch()` | `IndiModule` | API | modules call them; the guide |
++| `sendModNewText()` | `IndiModule` | API | no module calls it, but the guide names it with its two siblings (as `sendModNewString`, [Acting on the device]({{% relref "indi-modules/device-actions.en.md" %}})) |
++| `requestCapture()` | `IndiModule` | API | modules call it; the guide |
++| `setCaptureFormat()` | `IndiModule` | internal | `requestCapture()` calls it |
++| `getModNumber()`, `getModSwitch()` | `IndiModule` | API | modules call them; the guide teaches `getModNumber()` |
++| `getModText()` | `IndiModule` | internal | no module calls it, the guide does not teach it |
++| `frameSet()`, `frameReset()` | `IndiModule` | API | the guide teaches both; modules call `frameReset()` |
++| `createDeviceProperty()`, `refreshDeviceslovs()` | `IndiModule` | internal | `giveMeADevice()` and the lists of devices |
++| `defineMeAsFocuser()`, `defineMeAsGuider()`, `defineMeAsSequencer()`, `defineMeAsImager()`, `defineMeAsNavigator()`, `defineMeAsPlanner()` | `IndiModule` | API | modules call them; the guide |
++| `isFocuser()`, `isGuider()`, `isSequencer()`, `isImager()`, `isNavigator()`, `isPlanner()` | `IndiModule` | API | no module calls them, but the guide teaches them with `defineMeAs*()` ([Ready-made families]({{% relref "indi-modules/families.en.md" %}})) |
++| `isOptic()` | `IndiModule` | internal | no module calls it, the guide does not name it |
++| `getPixelSize()`, `getSampling()`, `setFocalLengthAndDiameter()` | `IndiModule` | API | modules call them |
++| `giveMeADevice()`, `giveMeAnOptic()`, `giveMeAnImage()`, `giveMeAPreviewSwitch()`, `giveMeALocation()`, `giveMeAnActions()` | `IndiModule` | API | modules call them; the guide teaches four of them |
++| `giveMeMountControls()`, `giveMeAFocuser()`, `giveMeCameraControls()` | `IndiModule` | API | modules call them: the controls of their mount, their focuser and their camera mirrored among their properties |
++| `disableMountControls()`, `enableMountControls()`, `disableFocusControls()`, `enableFocusControls()`, `disableCameraControls()`, `enableCameraControls()` | `IndiModule` | API | modules call them while a routine of theirs drives the device; no module calls the camera's yet |
++| `giveMeAnEquipment()`, `giveMeATarget()` | `IndiModule` | internal | no module calls them, the guide does not teach them |
++| `updateProperty()` | `IndiModule` | API | overridden by modules, which call `IndiModule::updateProperty()` first; the guide |
++| `askedFrameReset`, `requestCaptureDone` | `IndiModule` | internal | signals nothing connects |
++
++## The version policy
++
++**The rule**: a change that adds to the API (a member, a parameter with a default value) is compatible. A change that removes or modifies an API member (its name, its parameters, what it does) breaks the modules that use it. An API member is first deprecated, with the delay before its removal announced, then removed. An internal member may change at any time.
++
++**What the code has for it: nothing yet.**
++
++- There is no version of the modules' API: a module library is loaded and its `initialize` called without any check of what it was built against.
++- Nothing marks a member as deprecated in the headers.
++- What is versioned is the envelope between ostserver and `ost-worker` ([its page]({{% relref "../dev-worker/_index.en.md" %}})), which binds those two programs, not a module's library. The descriptions of the libraries are read again when OST's version changes; that is a cache, not a check.
++
++The rule therefore binds those who change these classes: nothing in the code enforces it, nor tells a module's author that it was broken.
++
++## Where the guide says otherwise
++
++The guide was written when the modules ran in ostserver's process. These lines no longer say what OST does:
++
++| Page | The guide says | OST does |
++|---|---|---|
++| [Anatomy of a module]({{% relref "basics/overview.en.md" %}}), its first paragraph | a module is a library « dynamically loaded by the server » | it is loaded by `ost-worker`, in a process of its own for each module; ostserver loads no module library |
++| [Anatomy of a module]({{% relref "basics/overview.en.md" %}}), « The event chain » | when a client writes a value, « the server calls » the three methods in order | ostserver relays the order to the module's worker, which calls `onExternalEventRoot()`; the chain itself is unchanged. To a module at rest, the order is kept until it is back |
++| [The type catalog]({{% relref "basics/types.en.md" %}}), the box on `getWebroot()` | « The controller only calls `setWebroot()` » after the constructor | the worker calls it, after the constructor: the advice holds. A probe never calls it |
++| [Master/slave relationship]({{% relref "basics/master-slave.en.md" %}}), its last box | « The controller broadcasts the event of any module to all loaded modules — there is no explicit subscription to set up » | the events reach only the modules that called `listenToOtherModules()`, and never a list change (`lc`); the example `HelloMaster` would receive none |
++| [Capturing an image]({{% relref "indi-modules/capture.en.md" %}}), « Requesting the capture » | `requestCapture()` enables the reception of the device's BLOBs (`setBLOBMode(B_ALSO, ...)`) | it does, for that capture only: the reception closes when its image arrives or its exposure fails, and the images of other modules' captures do not reach the module |
++| [Capturing an image]({{% relref "indi-modules/capture.en.md" %}}), the box on `ImgStats()` | the core `Focus` module analyses its images « through its own instance of the `Solver` class (`libs/solver.cpp`) » | it extracts its stars with `StarExtractor` (`libs/starextractor.cpp`, on SEP); `Solver` is no longer in the base library, but in a static library of OST's build, which OST does not install |
+diff --git a/documentation/content/dev/dev-module/contract.es.md b/documentation/content/dev/dev-module/contract.es.md
+new file mode 100644
+index 00000000..13f83ee1
+--- /dev/null
++++ b/documentation/content/dev/dev-module/contract.es.md
+@@ -0,0 +1,226 @@
++---
++title: El contrato de un módulo
++weight: 40
++description: "Lo que une un módulo y el núcleo de OST: lo que un módulo ve, los estados que atraviesa, lo que el núcleo garantiza y lo que no, lo que rompe el framework, lo que es API, la política de versiones"
++---
++
++Los capítulos anteriores muestran **cómo escribir** un módulo. Esta página dice **lo que une** un módulo y el núcleo de OST, tal como OST lo ejecuta hoy: cada módulo en un proceso propio, su **worker**. No repite la guía: donde la guía ya dice algo, esta página remite a ella y añade lo que el worker cambia. Lo que ostserver y un worker se dicen, el **sobre**, se describe en [su propia página]({{% relref "../dev-worker/_index.es.md" %}}) y no se repite aquí.
++
++La clasificación de los miembros (API o interno, más abajo) es una primera clasificación, escrita para poder discutirla: los mantenedores de OST pueden mover cualquier miembro.
++
++---
++
++## Lo que es un módulo, para el núcleo
++
++- **Una biblioteca** `libost<nombre>.so`, encontrada por ostserver en las rutas de bibliotecas de Qt, que exporta `initialize` con enlace C y la firma de la guía ([Anatomía de un módulo]({{% relref "basics/overview.es.md" %}})). Su worker carga `libost` seguido del nombre de biblioteca del módulo en minúsculas.
++- **Un proceso por módulo**, `ost-worker`, instalado junto a ostserver: ostserver lo inicia para cada módulo que carga, y no carga él mismo ninguna biblioteca de módulo. Sin `ost-worker`, ningún módulo se carga, y el registro nombra la ruta buscada. Solo el GlobalDatastore queda en el proceso de ostserver.
++- **La aplicación de ese proceso** es una `QCoreApplication` para diez de los módulos de OST, que no dibujan nada, y una `QGuiApplication` para cualquier otra biblioteca, incluido un módulo fuera del árbol de OST.
++
++## Lo que un módulo ve
++
++### Su arranque, en orden
++
++1. `initialize(name, label, profile, availableModuleLibs)`: el constructor se ejecuta. `availableModuleLibs` está **vacío** en un worker. El webroot todavía no está fijado ([El catálogo de tipos]({{% relref "basics/types.es.md" %}}) dice por qué diferir lo que depende de él), y la base de datos del módulo todavía no está abierta.
++2. El worker fija el webroot, el umbral de espacio libre y el GlobalDatastore, y luego abre la base de datos.
++3. `loadProfile(profile)`: el perfil con el que fue cargado. Al volver de un reposo, los valores que había dejado se restauran después sobre ese perfil (más abajo, el reposo).
++4. El worker se conecta a las señales del módulo. **Lo que el módulo emitió antes** — los eventos y los registros de su constructor, los de la carga del perfil — **no llega a nadie**: su estado llega a las páginas por su anuncio (paso 6).
++5. `onAfterInit()`, el primer momento del módulo con todo fijado. Un `IndiModule` se conecta ahí a INDI, si su perfil lo pide.
++6. Una vez conectado a ostserver: su registro, lo que dijo desde el paso 4 en el orden en que lo dijo, y luego su dump completo, que lo anuncia a las páginas.
++
++### Lo que recibe
++
++- **Las órdenes**: la escritura de una página y la petición de otro módulo (`otherModuleSetValue()` y las demás), cada una entregada a `onExternalEventRoot()`, y luego por la cadena de [Anatomía de un módulo]({{% relref "basics/overview.es.md" %}}), sin cambios. El worker las entrega una a una, en el orden de llegada.
++- **Los eventos de los otros módulos**, en `onOtherModuleEvent()`, **solo si el módulo llamó a `listenToOtherModules()`** en su constructor: si no, no recibe ninguno. Un cambio de lista (`lc`) de otro módulo nunca le llega.
++- **Una respuesta `nt`**, en `onOtherModuleEvent()`, cuando una petición que envió no tiene destino: el módulo nombrado está ausente, arrancando, o no volvió de su reposo. La recibe, escuche o no.
++- **Una consulta** (`QY`), en `onModuleQuery()`; su respuesta es un evento `qa` del módulo, que el módulo que pregunta recibe en `onOtherModuleEvent()` si escucha.
++
++### Lo que emite
++
++- **Los eventos de sus propiedades**: cada cambio de un elemento o de una propiedad, enviado por su worker a las páginas, y a los módulos que escuchan.
++- **Sus registros** (`logInfo()` y los demás): hacia el registro de ostserver y hacia las páginas.
++- **Sus peticiones** a otros módulos: `otherModuleSetValue()`, `otherModuleCreateLine()`, `otherModuleRequestPropertyDump()`, `otherModuleRequestProfileLoad()`, `otherModuleQuery()`. Cada una es encaminada por ostserver hacia el worker de su destino.
++- **Sus lecturas del GlobalDatastore** por `mGlobalDatastore`: solo las tres lecturas por clave, `getGridString()`, `getGridFloat()` y `getGridInt()` con una columna de clave y un valor de clave, llegan al GlobalDatastore de ostserver. Cada una **bloquea el módulo hasta 1 s**, esperando la respuesta.
++
++### Sus propiedades y su perfil
++
++Lo que dice la guía se mantiene ([Los perfiles]({{% relref "basics/profiles.es.md" %}}), y las páginas anteriores). El worker añade esto: ostserver guarda el perfil actual del módulo, aquel con el que fue cargado, y luego cada uno cargado (`PL`) o guardado (`PS`). Guardar una configuración (`CS`) guarda ese perfil para el módulo.
++
++## Los estados de un módulo
++
++| Estado | Lo que ocurre | Lo que el módulo ve | Lo que no ve |
++|---|---|---|---|
++| **La sonda** | Al arrancar ostserver y en cada `MR`, para cada biblioteca nueva o cambiada: `ost-worker` la carga en un proceso propio, crea su módulo para leer su descripción, la envía y termina. 30 s como máximo | Su constructor se ejecuta, con el nombre de su biblioteca como nombre y etiqueta, un perfil vacío, un `availableModuleLibs` vacío | Ni webroot, ni base de datos, ni `loadProfile()`, ni `onAfterInit()`. Nunca se destruye: el proceso termina sin su destructor |
++| **La carga en un worker** | Un `ML`, una configuración (`CL`), un reinicio, un despertar: ostserver inicia su worker | Su arranque, arriba | Ningún evento de otro módulo antes de su registro |
++| **En marcha** | Su worker transmite sus órdenes y sus eventos | Las órdenes, en orden; los eventos de los otros módulos si escucha | — |
++| **El reposo** | Para un módulo marcado *a demanda* (por su configuración o su `ML`), tras no hacer nada durante el retardo de reposo (`--restdelay`, 60 s por defecto): ostserver le pide que repose. Solo acepta si su estado no es ni `Busy` ni `Error` y si, durante ese retardo, no recibió ninguna orden y su estado no cambió; si no, se le vuelve a pedir más tarde. Acepta enviando su dump completo y sus valores, y luego su proceso termina | Nada antes de su fin: su destructor se ejecuta | Sus últimas palabras: lo que dice después de aceptar no lo lee nadie. Mientras reposa, un `DU` da su último dump, una orden lo despierta, una cancelación (`actions.abort*`, `actions.stop`) o una petición de dump de una propiedad (`DP`) se descarta |
++| **El despertar** | Una orden para un módulo en reposo: ostserver vuelve a iniciar su worker y guarda la orden, y las que siguen, hasta que el módulo pueda ejecutarlas | Un nuevo proceso, su arranque de nuevo, con `resumingFromRest()` verdadero. Restaurados sobre su perfil: los valores de su perfil tal como estaban, y los de las propiedades que una página escribe y que ningún perfil guarda (no de solo lectura, sin cuadrícula) | El resto de su estado: sus miembros, sus cuadrículas fuera de su perfil, su conexión INDI, que es nueva. Sus órdenes llegan después de su `ready`: enseguida para un `Basemodule`, una vez de vuelta sus dispositivos INDI para un `IndiModule`, 10 s como máximo. Un despertar que tarda más de 30 s cuenta como una caída |
++| **La caída** | Su proceso termina sin que se le haya pedido (un fallo, una salida propia) | Nada: ni destructor, ni última palabra | — Las páginas y los otros módulos reciben su desaparición (`dm`); la petición de un maestro que ostserver aún guardaba para él recibe `nt` |
++| **El reinicio** | Tras una caída, ostserver lo vuelve a cargar solo, sobre su perfil actual, tras 1 s, luego 2, 4, 8, 16 s si vuelve a caer. Su sexta caída seguida lo aparta: nada lo reinicia hasta que se cargue de nuevo. Una caída cuenta como seguida salvo si el worker llevaba 60 s registrado | Un nuevo proceso y su arranque, sobre su perfil actual | Sus valores no guardados: una caída los pierde, a diferencia de un reposo. Durante el retardo de reinicio el módulo está ausente: la orden de una página hacia él se rechaza como módulo desconocido, la petición de un maestro recibe `nt` |
++| **El rechazo** | Un worker que habla otra versión del sobre ([la versión, y el rechazo]({{% relref "../dev-worker/_index.es.md" %}})): no registrado, invitado a terminar, nunca reiniciado. Una sonda de otra versión: la biblioteca no se lee | Su proceso termina | Sus órdenes: registradas como errores, no entregadas |
++| **La retirada** | `MK`: ostserver pide a su worker que termine, y lo termina al cabo de 2 s si no lo ha hecho | Su destructor se ejecuta, si termina en 2 s | — Las páginas y los otros módulos reciben su desaparición (`dm`); una petición que lo esperaba recibe `nt` |
++
++## Lo que el núcleo garantiza
++
++- **La caída de un módulo no arrastra ni a ostserver ni a otro módulo**: cada módulo es un proceso propio. ostserver la registra como crítica, lo retira de las listas de módulos y familias cargados, y lo reinicia (arriba).
++- **Una biblioteca cuyo constructor falla o nunca devuelve el control no arrastra a ostserver**: su sonda es un proceso propio, limitado a 30 s. La biblioteca no se publica, y el registro dice por qué, como un error.
++- **Los demás son avisados** de la desaparición de un módulo, por un `dm` en una caída y en una retirada; la petición de un maestro sin destino recibe `nt`.
++- **Las órdenes se entregan en orden**, incluidas las guardadas durante un despertar.
++- **Lo que un módulo dice antes de su conexión a ostserver se guarda** y se envía una vez conectado, en orden: hasta 10 000 mensajes, y luego los siguientes se descartan con un aviso.
++- **Un `DU` lee el estado de cada módulo fresco**, en su worker, nunca de una copia; un módulo en reposo da su último dump.
++- **El sobre está versionado**, y un worker de otra versión se rechaza, de forma visible ([el sobre]({{% relref "../dev-worker/_index.es.md" %}})).
++
++## Lo que el núcleo no garantiza
++
++- **Un worker congelado no se ve.** Solo el fin de su proceso cuenta como una caída: un worker vivo cuyo bucle de eventos está retenido no se reinicia ni se señala. No responde a ningún `DU` en 1 s (el módulo se da entonces como `null` en ese `DU`), y sus órdenes esperan.
++- **Una caída no envía nada a INDI**: una exposición, un movimiento, los ajustes que el módulo había dado continúan tal cual. ostserver no sabe qué órdenes había enviado el módulo.
++- **Una caída pierde los valores no guardados**: el módulo reiniciado parte de su perfil actual. Solo un reposo los guarda.
++- **La orden de una página hacia un módulo cuyo worker aún no está conectado se descarta**, sin una palabra.
++- **Las órdenes no se serializan durante una lectura del GlobalDatastore**: el módulo espera la respuesta en un bucle de eventos propio, hasta 1 s, en el que se le puede entregar su orden siguiente.
++- **Un módulo que escucha a los otros módulos nunca reposa**, aunque esté marcado a demanda: se perdería sus eventos durante su ausencia. Tampoco un módulo que nunca llama a `declareReportsItsState()`, ni uno dejado en `Busy` o en `Error`. El registro lo dice cuando un módulo así está marcado a demanda.
++- **Una sonda ejecuta el constructor**, en cada arranque en que la biblioteca es nueva o cambiada y en cada `MR`: lo que hace el constructor (conectarse a INDI, escribir un archivo) lo hace también ahí.
++
++## Lo que rompe el framework
++
++| Lo que hace el módulo | Lo que sigue | Lo que cae |
++|---|---|---|
++| `getProperty()` sobre una clave que su almacén no contiene | El fallo se registra como aviso, y el almacén guarda bajo esa clave una entrada sin propiedad. El siguiente recorrido del almacén entero — el `DU` de una página, el guardado de un perfil (`PS`), un reposo — la desreferencia | **El worker** (SIGSEGV); ostserver sigue, y el módulo se reinicia. Comprobar antes una clave con `getStore().contains()` |
++| `setStateEvent()` sobre un módulo sin su propiedad `signals` (ni `giveMeAState()`, ni `defineMeAs*()`) | `getProperty("signals")` falla (arriba), y la llamada escribe a través de lo que devolvió | **El worker** (SIGSEGV), en el acto. Llamado en el constructor, su sonda cae también: la biblioteca no se lee |
++| Dos páginas, o una página y otro cliente, abiertas desde la misma dirección, una de las cuales se cierra | ostserver guarda los derechos de un cliente por la dirección de su par, y los retira cuando un cliente cualquiera de esa dirección se va. Las órdenes del otro, salvo `DU`, se rechazan entonces (« Client not granted for updates », enviado solo a ese cliente, en ningún registro) | **Nada**: un rechazo. El módulo nunca recibe las órdenes rechazadas |
++| Una exposición lanzada sin `sendModNewNumber()` (ni `requestCapture()`, que lo llama), por ejemplo por `sendNewNumber()` directamente | La recepción de las imágenes de una cámara solo se abre por `sendModNewNumber()` sobre `CCD_EXPOSURE`, para esa captura, y se cierra cuando llega su imagen o falla su exposición | **Nada**: la imagen nunca llega al módulo |
++| `onOtherModuleEvent()` sobrecargado sin `listenToOtherModules()` | ostserver no transmite a su worker ningún evento de otro módulo | **Nada**: la sobrecarga nunca se llama (salvo para `nt`) |
++| Una sobrecarga de `onAfterInit()` o de `updateProperty()` en un `IndiModule` que no llama antes a la de `IndiModule` | Se salta el trabajo propio de `IndiModule`: la conexión al arranque (`startup`), las listas de dispositivos en una conexión, el cierre de la recepción de una captura | **Nada**: dispositivos ausentes de sus listas, imágenes de otras capturas |
++| El bucle de eventos retenido más de 1 s (un cálculo largo en un manejador) | Un `DU` espera 1 s el dump del módulo, y luego da el módulo como `null`; sus órdenes esperan | **Nada**, pero una página que lee la entrada del módulo como un objeto encuentra `null` |
++| Un estado dejado en `Error` | `isBusy()` es verdadero en `Error` como en `Busy` | **Nada**: un módulo a demanda nunca reposa |
++| Una llamada a `saveOstPropertiesToFile()`, `sendDump()`, `requestProfile()` o `setProfile()` | Declarados en las cabeceras, definidos en ninguna parte: la biblioteca del módulo se construye, y su worker la carga sin resolver sus símbolos | **El worker**, en la llamada: « symbol lookup error », código de salida 127 |
++| `findGridRow()`, `getGridSize()` o un `getGrid*()` por índice sobre `mGlobalDatastore` | En un worker, `mGlobalDatastore` solo transmite las tres lecturas por clave; las demás leen una copia local vacía | **Nada**: `-1`, `0` o valores vacíos, sin una palabra |
++
++## API, y lo que es interno
++
++**La regla**: un miembro público o protegido de `Basemodule`, de `IndiModule`, o de las dos clases de las que deriva `Basemodule`, `DBManager` y `Datastore`, es **API** cuando un módulo de OST lo llama o lo sobrecarga, o cuando la guía lo enseña como punto de extensión; si no, es **interno**. Donde la guía trata un miembro de otro modo que esta regla, su fila lo dice, y por qué. Lo que estas clases heredan de libindi (`INDI::BaseClient`) y de Qt (`QObject`) no se clasifica: OST no lo versiona. Las sobrecargas de `INDI::BaseClient` propias de `IndiModule`, declaradas en su cabecera, sí.
++
++Un miembro interno no es una promesa: puede cambiar o desaparecer sin aviso. Llamarlo desde un módulo ata el módulo al código de OST tal como es.
++
++| Miembro | Clase | Estado | Por qué |
++|---|---|---|---|
++| `Datastore()`, `~Datastore()` | `Datastore` | interno | construidos y destruidos por los de `Basemodule`; ningún módulo los nombra |
++| `getModuleName()` | `Datastore`, `DBManager`, `Basemodule` | API | los módulos lo llaman, la guía lo enseña (la convención del webroot); para llamarlo, no para sobrecargarlo: cada mensaje del módulo se indexa por él |
++| `OnModuleEvent()` | `Datastore` | interno | vacío, no lo llama nada |
++| `setMetadata()` | `Datastore` | API | los módulos lo llaman; la guía lo enseña ([Anatomía de un módulo]({{% relref "basics/overview.es.md" %}})) |
++| `getMetadata()`, `getAllMetadata()` | `Datastore` | interno | leídos por la descripción y el dump, por ningún módulo |
++| `getStore()` | `Datastore` | API | los módulos lo llaman; la guía comprueba una propiedad con él; la comprobación segura de una clave (Lo que rompe) |
++| `getGlobLovs()`, `getGlovString()`, `createGlobLov()` | `Datastore` | interno | las listas propias del framework (perfiles, dispositivos); un módulo declara sus listas en JSON (`globallov`) |
++| `getProperty()` | `Datastore` | API | los módulos lo llaman, la guía lo enseña; una clave ausente rompe el módulo (Lo que rompe) |
++| `getEltBase()` | `Datastore` | interno | ningún módulo lo llama, la guía no lo enseña: los accesores tipados son la API |
++| `getEltString()`, `getEltInt()`, `getEltFloat()`, `getEltBool()`, `getEltLight()`, `getEltImg()`, `getEltVideo()`, `getEltPrg()`, `getEltDate()`, `getEltTime()`, `getEltDateTime()` | `Datastore` | API | los módulos los llaman; el catálogo de accesores de la guía |
++| `getString()`, `getInt()`, `getFloat()`, `getBool()`, `getDate()`, `getTime()` | `Datastore` | API | los módulos los llaman; el catálogo de accesores de la guía |
++| `createProperty()`, `deleteOstProperty()` | `Datastore` | API | los módulos crean y retiran propiedades con ellos; la guía enseña `createProperty()` |
++| `loadOstPropertiesFromFile()` | `Datastore` | API | el constructor de cada módulo; la guía |
++| `saveOstPropertiesToFile()` | `Datastore` | interno | declarado, definido en ninguna parte |
++| `getProfile()` | `Datastore` | interno | ningún módulo lo llama; un perfil se guarda y se carga por `PS` y `PL` |
++| `logDebug()`, `logInfo()`, `logWarning()`, `logError()`, `logCritical()` | `Datastore` | API | los módulos los llaman |
++| `logSignal`, `datastoreEvent` | `Datastore` | interno | señales que el framework conecta; un módulo emite por sus registros y sus elementos |
++| `DBManager()`, `~DBManager()` | `DBManager` | interno | construidos y destruidos por los de `Basemodule` |
++| `dbInit()` | `DBManager` | interno | el worker abre la base del módulo después de su constructor |
++| `getDbProfile()` | `DBManager` | API | el secuenciador lee con él el perfil guardado de otro módulo |
++| `setDbProfile()`, `getDbProfiles()` | `DBManager` | interno | `saveProfile()` y las listas de perfiles |
++| `searchCatalog()` | `DBManager` | API | el navegador lo llama |
++| `populateCatalog()` | `DBManager` | interno | ningún módulo lo llama |
++| `getDbConfiguration()`, `getDbConfigurations()`, `saveDbConfiguration()`, `deleteDbConfiguration()`, `getDbOnDemandModules()`, `getGrants()`, `getIndiConfiguration()`, `getIndiConfigurations()`, `saveIndiConfiguration()`, `deleteIndiConfiguration()`, `getDbModuleLibs()`, `setDbModuleLib()`, `deleteDbModuleLib()` | `DBManager` | interno | el trabajo propio de ostserver sobre su base; un módulo solo los hereda porque `Basemodule` deriva de `DBManager` |
++| `dbEvent` | `DBManager` | interno | una señal que nada emite |
++| `Basemodule()` | `Basemodule` | API | el constructor base de cada módulo; la guía |
++| `~Basemodule()` | `Basemodule` | interno | se ejecuta en una retirada y en un reposo, nunca en una caída |
++| `setWebroot()`, `setMinFreePercent()`, `setGlobalDatastore()` | `Basemodule` | interno | el worker los fija después del constructor |
++| `getWebroot()`, `getMinFreePercent()` | `Basemodule` | API | los módulos los llaman; la guía enseña `getWebroot()` |
++| `saveProfile()`, `loadProfile()`, `updateProfilesLov()`, `restoreValues()` | `Basemodule` | interno | `PS`, `PL`, el arranque y el despertar del worker; un maestro carga el perfil de otro con `otherModuleRequestProfileLoad()` |
++| `getCurrentProfile()` | `Basemodule` | API | el secuenciador lo llama |
++| `getCurrentProfileChanged()` | `Basemodule` | interno | leído por el worker en un reposo |
++| `sendDump()` | `Basemodule` | interno | declarado, definido en ninguna parte; el `sendDump()` de una propiedad es otro miembro |
++| `killMe()` | `Basemodule` | interno | `MK` de un módulo en el proceso de ostserver, donde solo queda el GlobalDatastore |
++| `getModuleInfo()` | `Basemodule` | interno | la sonda lee la descripción con él |
++| `getAvailableModuleLibs()` | `Basemodule` | interno | ningún módulo lo llama; vacío en un worker |
++| `getModuleLabel()` | `Basemodule` | interno | ningún módulo lo llama |
++| `getClassName()` | `Basemodule` | API | el secuenciador lo llama |
++| `getHelpContent()` | `Basemodule` | interno | no lo llama nada |
++| `declareFamily()` | `Basemodule` | API | la guía lo enseña ([Relación maestro/esclavo]({{% relref "basics/master-slave.es.md" %}})); los módulos de OST declaran las suyas por `defineMeAs*()` |
++| `getFamilies()`, `hasFamily()` | `Basemodule` | interno | leídos por el registro del worker |
++| `listenToOtherModules()` | `Basemodule` | API | el monitor, el planificador y el secuenciador lo llaman: sin él, ningún evento de otro módulo |
++| `declareReportsItsState()` | `Basemodule` | API | siete módulos lo llaman: sin él, el módulo nunca reposa |
++| `listensToOtherModules()`, `reportsItsState()`, `isBusy()` | `Basemodule` | interno | leídos por el worker |
++| `readyForOrders()` | `Basemodule`, `IndiModule` | interno | virtual, sobrecargado por ningún módulo; el de `IndiModule` espera a sus dispositivos |
++| `setResumingFromRest()`, `resumingFromRest()` | `Basemodule` | interno | el worker lo fija, `IndiModule` lo lee |
++| `onAfterInit()` | `Basemodule`, `IndiModule` | API | sobrecargado por tres módulos; la sobrecarga de un `IndiModule` llama a `IndiModule::onAfterInit()` |
++| `moduleStatusRequest`, `moduleStatusAnswer`, `loadOtherModule` | `Basemodule` | interno | señales que nada conecta |
++| `moduleEvent`, `interModuleRequest` | `Basemodule` | interno | señales que el worker transmite; un módulo emite por sus elementos y `otherModule*()` |
++| `onDatastoreEvent()` | `Basemodule` | interno | el slot propio de `Basemodule` |
++| `onExternalEventRoot()` | `Basemodule` | interno | final; el worker lo llama con cada orden; la guía dice no llamarlo ni sobrecargarlo nunca |
++| `onExternalEventBase()` | `Basemodule` | interno | virtual, sobrecargado por ningún módulo; la guía lo sitúa en la cadena como la validación propia del framework |
++| `onExternalEventIndi()` | `Basemodule`, `IndiModule` | interno | el gancho de `IndiModule`; sobrecargado por ningún módulo |
++| `onExternalEvent()` | `Basemodule` | API | el punto de extensión de cada módulo; la guía |
++| `onOtherModuleEvent()` | `Basemodule` | API | sobrecargado por el monitor, el planificador y el secuenciador; la guía; llamado solo para un módulo que escucha |
++| `onModuleQuery()`, `otherModuleQuery()` | `Basemodule` | API | el secuenciador responde, el planificador pregunta |
++| `otherModuleSetValue()`, `otherModuleCreateLine()`, `otherModuleRequestPropertyDump()`, `otherModuleRequestProfileLoad()` | `Basemodule` | API | los maestros los llaman; la guía enseña `otherModuleSetValue()` |
++| `giveMeAState()`, `giveMeAParms()` | `Basemodule` | API | los módulos los llaman; la guía |
++| `setStateEvent()` | `Basemodule` | API | los módulos lo llaman; la guía; sin `signals`, el worker cae (Lo que rompe) |
++| `findGridRow()`, `getGridSize()` | `Basemodule` | interno | ningún módulo los llama; sobre `mGlobalDatastore` en un worker, leen una copia vacía |
++| `getGridString()`, `getGridFloat()`, `getGridInt()` | `Basemodule` | API | el secuenciador lee sus propias cuadrículas con ellos; sobre `mGlobalDatastore`, solo su forma por clave llega a ostserver |
++| `mGlobalDatastore` | `Basemodule` | interno | la óptica, el lugar y el equipo de `IndiModule` lo leen; ningún módulo |
++| `atomicSaveJpeg()` | `Basemodule` | API | los módulos lo llaman; la guía |
++| `IndiModule()` | `IndiModule` | API | el constructor base de cada `IndiModule`; la guía |
++| `~IndiModule()` | `IndiModule` | interno | como `~Basemodule()` |
++| `requestProfile()`, `setProfile()` | `IndiModule` | interno | declarados, definidos en ninguna parte |
++| `connectIndi()` | `IndiModule` | API | los módulos se conectan a INDI con él |
++| `disconnectIndi()` | `IndiModule` | interno | ningún módulo lo llama; lo hacen las acciones de servidor del módulo |
++| `serverDisconnected()` | `IndiModule` | interno | la llamada de retorno de libindi, donde `IndiModule` se reconecta; sobrecargado por ningún módulo |
++| `onNewDevice()`, `onRemoveDevice()`, `onNewProperty()`, `onRemoveProperty()`, `onUpdateProperty()` | `IndiModule` | API | los módulos los sobrecargan; la guía |
++| `connectIndiTimer()`, `OnAfterIndiConnectIndiTimer()`, `OnStartupConnectDevices()` | `IndiModule` | interno | slots de los temporizadores propios de `IndiModule` |
++| `onStretchModeChanged()`, `refreshPreview()` | `IndiModule` | API | el apilador sobrecarga el primero, los módulos el segundo; la guía |
++| `_image`, `currentImage()`, `loadImageFromBlob()`, `loadImageFromFits()` | `IndiModule` | API | los módulos los usan; la guía; `currentImage()` toma la imagen tal como está al llamarlo, que una imagen nueva no reemplaza |
++| `mImageMutex` | `IndiModule` | interno | retenido por `loadImageFromBlob()`, `loadImageFromFits()` y `currentImage()`; ningún módulo lo toma |
++| `findStars()`, `solveField()`, `releaseSolver()` | `IndiModule` | API | los módulos extraen estrellas y resuelven con ellos, en `ostsolverhost`, un proceso propio del módulo iniciado en la primera llamada; `releaseSolver()` lo termina |
++| `_solver`, `mAnalysisImage` | `IndiModule` | API | lo que `findStars()` y `solveField()` encontraron, y la imagen en la que lo encontraron; los módulos los leen una vez que una señal de abajo lo dice |
++| `starsFound`, `starsFindFailed`, `fieldSolved`, `fieldSolveFailed` | `IndiModule` | API | señales del fin de `findStars()` y `solveField()`; los módulos las conectan, ninguno `starsFindFailed` todavía |
++| `connectAllDevices()`, `connectDevice()` | `IndiModule` | API | los módulos los llaman; la guía enseña `connectDevice()` |
++| `disconnectAllDevices()`, `disconnectDevice()`, `loadDevicesConfs()` | `IndiModule` | interno | el trabajo propio de `IndiModule`; ningún módulo los llama |
++| `sendModNewNumber()`, `sendModNewSwitch()` | `IndiModule` | API | los módulos los llaman; la guía |
++| `sendModNewText()` | `IndiModule` | API | ningún módulo lo llama, pero la guía lo nombra con sus dos hermanos (como `sendModNewString`, [Actuar sobre el device]({{% relref "indi-modules/device-actions.es.md" %}})) |
++| `requestCapture()` | `IndiModule` | API | los módulos lo llaman; la guía |
++| `setCaptureFormat()` | `IndiModule` | interno | `requestCapture()` lo llama |
++| `getModNumber()`, `getModSwitch()` | `IndiModule` | API | los módulos los llaman; la guía enseña `getModNumber()` |
++| `getModText()` | `IndiModule` | interno | ningún módulo lo llama, la guía no lo enseña |
++| `frameSet()`, `frameReset()` | `IndiModule` | API | la guía enseña los dos; los módulos llaman a `frameReset()` |
++| `createDeviceProperty()`, `refreshDeviceslovs()` | `IndiModule` | interno | `giveMeADevice()` y las listas de dispositivos |
++| `defineMeAsFocuser()`, `defineMeAsGuider()`, `defineMeAsSequencer()`, `defineMeAsImager()`, `defineMeAsNavigator()`, `defineMeAsPlanner()` | `IndiModule` | API | los módulos los llaman; la guía |
++| `isFocuser()`, `isGuider()`, `isSequencer()`, `isImager()`, `isNavigator()`, `isPlanner()` | `IndiModule` | API | ningún módulo los llama, pero la guía los enseña con `defineMeAs*()` ([Las familias listas para usar]({{% relref "indi-modules/families.es.md" %}})) |
++| `isOptic()` | `IndiModule` | interno | ningún módulo lo llama, la guía no lo nombra |
++| `getPixelSize()`, `getSampling()`, `setFocalLengthAndDiameter()` | `IndiModule` | API | los módulos los llaman |
++| `giveMeADevice()`, `giveMeAnOptic()`, `giveMeAnImage()`, `giveMeAPreviewSwitch()`, `giveMeALocation()`, `giveMeAnActions()` | `IndiModule` | API | los módulos los llaman; la guía enseña cuatro |
++| `giveMeMountControls()`, `giveMeAFocuser()`, `giveMeCameraControls()` | `IndiModule` | API | los módulos los llaman: los controles de su montura, su enfocador y su cámara reflejados entre sus propiedades |
++| `disableMountControls()`, `enableMountControls()`, `disableFocusControls()`, `enableFocusControls()`, `disableCameraControls()`, `enableCameraControls()` | `IndiModule` | API | los módulos los llaman mientras una rutina suya maneja el dispositivo; ningún módulo llama todavía a los de la cámara |
++| `giveMeAnEquipment()`, `giveMeATarget()` | `IndiModule` | interno | ningún módulo los llama, la guía no los enseña |
++| `updateProperty()` | `IndiModule` | API | sobrecargado por módulos, que llaman antes a `IndiModule::updateProperty()`; la guía |
++| `askedFrameReset`, `requestCaptureDone` | `IndiModule` | interno | señales que nada conecta |
++
++## La política de versiones
++
++**La regla**: un cambio que añade a la API (un miembro, un parámetro con valor por defecto) es compatible. Un cambio que retira o modifica un miembro de la API (su nombre, sus parámetros, lo que hace) rompe los módulos que lo usan. Un miembro de la API se marca primero como obsoleto, con el plazo hasta su retirada anunciado, y luego se retira. Un miembro interno puede cambiar en cualquier momento.
++
++**Lo que el código tiene para ella: nada todavía.**
++
++- No hay versión de la API de los módulos: una biblioteca de módulo se carga y se llama a su `initialize` sin ninguna comprobación de contra qué se construyó.
++- Nada marca un miembro como obsoleto en las cabeceras.
++- Lo que está versionado es el sobre entre ostserver y `ost-worker` ([su página]({{% relref "../dev-worker/_index.es.md" %}})), que une esos dos programas, no la biblioteca de un módulo. Las descripciones de las bibliotecas se releen cuando cambia la versión de OST; es una caché, no una comprobación.
++
++La regla obliga, pues, a quienes cambian estas clases: nada en el código la hace cumplir, ni dice al autor de un módulo que se ha roto.
++
++## Donde la guía dice otra cosa
++
++La guía se escribió cuando los módulos se ejecutaban en el proceso de ostserver. Estas líneas ya no dicen lo que hace OST:
++
++| Página | La guía dice | OST hace |
++|---|---|---|
++| [Anatomía de un módulo]({{% relref "basics/overview.es.md" %}}), su primer párrafo | un módulo es una biblioteca « cargada dinámicamente por el servidor » | la carga `ost-worker`, en un proceso propio para cada módulo; ostserver no carga ninguna biblioteca de módulo |
++| [Anatomía de un módulo]({{% relref "basics/overview.es.md" %}}), « La cadena de eventos » | cuando un cliente escribe un valor, « el servidor llama » a los tres métodos en orden | ostserver transmite la orden al worker del módulo, que llama a `onExternalEventRoot()`; la cadena misma no cambia. Para un módulo en reposo, la orden se guarda hasta su vuelta |
++| [El catálogo de tipos]({{% relref "basics/types.es.md" %}}), el recuadro sobre `getWebroot()` | « El controlador solo llama a `setWebroot()` » después del constructor | lo llama el worker, después del constructor: el consejo se mantiene. Una sonda nunca lo llama |
++| [Relación maestro/esclavo]({{% relref "basics/master-slave.es.md" %}}), su último recuadro | « El controlador difunde el evento de cualquier módulo a todos los módulos cargados — no existe ninguna suscripción explícita que hacer » | los eventos solo llegan a los módulos que llamaron a `listenToOtherModules()`, y nunca un cambio de lista (`lc`); el ejemplo `HelloMaster` no recibiría ninguno |
++| [Capturar una imagen]({{% relref "indi-modules/capture.es.md" %}}), « Solicitar la captura » | `requestCapture()` activa la recepción de los BLOBs del device (`setBLOBMode(B_ALSO, ...)`) | sí, solo para esa captura: la recepción se cierra cuando llega su imagen o falla su exposición, y las imágenes de las capturas de otros módulos no llegan al módulo |
++| [Capturar una imagen]({{% relref "indi-modules/capture.es.md" %}}), el recuadro sobre `ImgStats()` | el módulo `Focus` del core analiza sus imágenes « mediante su propia instancia de la clase `Solver` (`libs/solver.cpp`) » | extrae sus estrellas con `StarExtractor` (`libs/starextractor.cpp`, sobre SEP); `Solver` ya no está en la biblioteca base, sino en una biblioteca estática de la compilación de OST, que OST no instala |
+diff --git a/documentation/content/dev/dev-module/contract.fr.md b/documentation/content/dev/dev-module/contract.fr.md
+new file mode 100644
+index 00000000..57fc36ab
+--- /dev/null
++++ b/documentation/content/dev/dev-module/contract.fr.md
+@@ -0,0 +1,226 @@
++---
++title: Le contrat d'un module
++weight: 40
++description: "Ce qui lie un module et le cœur d'OST : ce qu'un module voit, les états qu'il traverse, ce que le cœur garantit et ne garantit pas, ce qui casse le framework, ce qui est API, la politique de version"
++---
++
++Les chapitres précédents montrent **comment écrire** un module. Cette page dit **ce qui lie** un module et le cœur d'OST, tel qu'OST le fait tourner aujourd'hui : chaque module dans un processus à lui, son **worker**. Elle ne redit pas le guide : là où le guide dit déjà une chose, cette page y renvoie et ajoute ce que le worker change. Ce qu'ostserver et un worker se disent, l'**enveloppe**, est décrit sur [sa propre page]({{% relref "../dev-worker/_index.fr.md" %}}) et n'est pas répété ici.
++
++La classification des membres (API ou interne, plus bas) est une première classification, écrite pour être discutée : les mainteneurs d'OST peuvent déplacer n'importe quel membre.
++
++---
++
++## Ce qu'est un module, pour le cœur
++
++- **Une bibliothèque** `libost<nom>.so`, trouvée par ostserver dans les chemins de bibliothèques de Qt, qui exporte `initialize` en liaison C avec la signature du guide ([Anatomie d'un module]({{% relref "basics/overview.fr.md" %}})). Son worker charge `libost` suivi du nom de bibliothèque du module en minuscules.
++- **Un processus par module**, `ost-worker`, installé à côté d'ostserver : ostserver le démarre pour chaque module qu'il charge, et ne charge lui-même aucune bibliothèque de module. Sans `ost-worker`, aucun module ne se charge, et le journal nomme le chemin cherché. Seul le GlobalDatastore reste dans le processus d'ostserver.
++- **L'application de ce processus** est une `QCoreApplication` pour dix des modules d'OST, qui ne dessinent rien, et une `QGuiApplication` pour toute autre bibliothèque, un module hors de l'arbre d'OST compris.
++
++## Ce qu'un module voit
++
++### Son démarrage, dans l'ordre
++
++1. `initialize(name, label, profile, availableModuleLibs)` : le constructeur s'exécute. `availableModuleLibs` est **vide** dans un worker. Le webroot n'est pas encore posé ([Le catalogue des types]({{% relref "basics/types.fr.md" %}}) dit pourquoi différer ce qui en dépend), et la base de données du module n'est pas encore ouverte.
++2. Le worker pose le webroot, le seuil d'espace libre et le GlobalDatastore, puis ouvre la base de données.
++3. `loadProfile(profile)` : le profil avec lequel il a été chargé. Au retour d'un repos, les valeurs qu'il avait laissées sont ensuite restaurées par-dessus ce profil (plus bas, le repos).
++4. Le worker se connecte aux signaux du module. **Ce que le module a émis avant** — les événements et les journaux de son constructeur, ceux du chargement du profil — **n'atteint personne** : son état atteint les pages par son annonce (étape 6).
++5. `onAfterInit()`, le premier moment du module où tout est posé. Un `IndiModule` s'y connecte à INDI, si son profil le demande.
++6. Une fois connecté à ostserver : son enregistrement, ce qu'il a dit depuis l'étape 4 dans l'ordre où il l'a dit, puis son dump complet, qui l'annonce aux pages.
++
++### Ce qu'il reçoit
++
++- **Les ordres** : l'écriture d'une page et la requête d'un autre module (`otherModuleSetValue()` et les autres), chacun remis à `onExternalEventRoot()`, puis par la chaîne d'[Anatomie d'un module]({{% relref "basics/overview.fr.md" %}}), inchangée. Le worker les remet un par un, dans l'ordre d'arrivée.
++- **Les événements des autres modules**, dans `onOtherModuleEvent()`, **seulement si le module a appelé `listenToOtherModules()`** dans son constructeur : sinon il n'en reçoit aucun. Un changement de liste (`lc`) d'un autre module ne l'atteint jamais.
++- **Une réponse `nt`**, dans `onOtherModuleEvent()`, quand une requête qu'il a envoyée n'a pas de cible : le module nommé est absent, en train de démarrer, ou n'est pas revenu de son repos. Il la reçoit, qu'il écoute ou non.
++- **Une requête** (`QY`), dans `onModuleQuery()` ; sa réponse est un événement `qa` du module, que le module demandeur reçoit dans `onOtherModuleEvent()` s'il écoute.
++
++### Ce qu'il émet
++
++- **Les événements de ses propriétés** : chaque changement d'un élément ou d'une propriété, envoyé par son worker aux pages, et aux modules qui écoutent.
++- **Ses journaux** (`logInfo()` et les autres) : vers le journal d'ostserver et vers les pages.
++- **Ses requêtes** aux autres modules : `otherModuleSetValue()`, `otherModuleCreateLine()`, `otherModuleRequestPropertyDump()`, `otherModuleRequestProfileLoad()`, `otherModuleQuery()`. Chacune est routée par ostserver vers le worker de sa cible.
++- **Ses lectures du GlobalDatastore** par `mGlobalDatastore` : seules les trois lectures par clé, `getGridString()`, `getGridFloat()` et `getGridInt()` avec une colonne de clé et une valeur de clé, atteignent le GlobalDatastore d'ostserver. Chacune **bloque le module jusqu'à 1 s**, en attendant la réponse.
++
++### Ses propriétés et son profil
++
++Ce que dit le guide tient ([Les profils]({{% relref "basics/profiles.fr.md" %}}), et les pages qui la précèdent). Le worker ajoute ceci : ostserver garde le profil courant du module, celui avec lequel il a été chargé, puis chacun de ceux chargés (`PL`) ou enregistrés (`PS`). Enregistrer une configuration (`CS`) enregistre ce profil pour le module.
++
++## Les états d'un module
++
++| État | Ce qui se passe | Ce que le module en voit | Ce qu'il n'en voit pas |
++|---|---|---|---|
++| **La sonde** | Au démarrage d'ostserver et à chaque `MR`, pour chaque bibliothèque nouvelle ou changée : `ost-worker` la charge dans un processus à lui, crée son module pour lire sa description, l'envoie, puis se termine. 30 s au plus | Son constructeur s'exécute, avec le nom de sa bibliothèque pour nom et libellé, un profil vide, un `availableModuleLibs` vide | Pas de webroot, pas de base de données, pas de `loadProfile()`, pas d'`onAfterInit()`. Il n'est jamais détruit : le processus se termine sans son destructeur |
++| **Le chargement dans un worker** | Un `ML`, une configuration (`CL`), une relance, un réveil : ostserver démarre son worker | Son démarrage, plus haut | Aucun événement d'un autre module avant son enregistrement |
++| **En marche** | Son worker relaie ses ordres et ses événements | Les ordres, dans l'ordre ; les événements des autres modules s'il écoute | — |
++| **Le repos** | Pour un module marqué *à la demande* (par sa configuration ou son `ML`), après n'avoir rien fait pendant le délai de repos (`--restdelay`, 60 s par défaut) : ostserver lui demande de se reposer. Il n'accepte que si son état n'est ni `Busy` ni `Error` et si, pendant ce délai, il n'a reçu aucun ordre et son état n'a pas changé ; sinon on le lui redemande plus tard. Il accepte en envoyant son dump complet et ses valeurs, puis son processus se termine | Rien avant sa fin : son destructeur s'exécute | Ses derniers mots : ce qu'il dit après avoir accepté, personne ne le lit. Pendant son repos, un `DU` donne son dernier dump, un ordre le réveille, un abandon (`actions.abort*`, `actions.stop`) ou une demande de dump d'une propriété (`DP`) est écarté |
++| **Le réveil** | Un ordre pour un module au repos : ostserver redémarre son worker et garde l'ordre, et ceux qui suivent, jusqu'à ce que le module puisse les exécuter | Un nouveau processus, son démarrage à nouveau, avec `resumingFromRest()` vrai. Restaurées par-dessus son profil : les valeurs de son profil telles qu'elles étaient, et celles des propriétés qu'une page écrit et qu'aucun profil ne garde (pas en lecture seule, sans grille) | Le reste de son état : ses membres, ses grilles hors de son profil, sa connexion INDI, qui est neuve. Ses ordres arrivent après son `ready` : tout de suite pour un `Basemodule`, une fois ses appareils INDI revenus pour un `IndiModule`, 10 s au plus. Un réveil qui prend plus de 30 s compte comme une chute |
++| **La chute** | Son processus se termine sans qu'on le lui ait demandé (un plantage, une sortie de lui-même) | Rien : pas de destructeur, pas de dernier mot | — Les pages et les autres modules reçoivent sa disparition (`dm`) ; une requête d'un maître qu'ostserver gardait encore pour lui reçoit `nt` |
++| **La relance** | Après une chute, ostserver le recharge seul, sur son profil courant, après 1 s, puis 2, 4, 8, 16 s s'il retombe. Sa sixième chute d'affilée le met de côté : rien ne le relance jusqu'à ce qu'il soit chargé à nouveau. Une chute compte d'affilée sauf si le worker était enregistré depuis 60 s | Un nouveau processus et son démarrage, sur son profil courant | Ses valeurs non enregistrées : une chute les perd, à la différence d'un repos. Pendant le délai de relance le module est absent : l'ordre d'une page vers lui est refusé comme module inconnu, la requête d'un maître reçoit `nt` |
++| **Le refus** | Un worker qui parle une autre version de l'enveloppe ([la version, et le refus]({{% relref "../dev-worker/_index.fr.md" %}})) : pas enregistré, prié de se terminer, jamais relancé. Une sonde d'une autre version : la bibliothèque n'est pas lue | Son processus se termine | Ses ordres : journalisés comme erreurs, pas remis |
++| **Le retrait** | `MK` : ostserver demande à son worker de se terminer, puis le termine au bout de 2 s s'il ne l'a pas fait | Son destructeur s'exécute, s'il se termine dans les 2 s | — Les pages et les autres modules reçoivent sa disparition (`dm`) ; une requête qui l'attendait reçoit `nt` |
++
++## Ce que le cœur garantit
++
++- **La chute d'un module n'emporte ni ostserver ni un autre module** : chaque module est un processus à lui. ostserver la journalise au niveau critique, le retire des listes de modules et de familles chargés, et le relance (plus haut).
++- **Une bibliothèque dont le constructeur plante ou ne rend jamais la main n'emporte pas ostserver** : sa sonde est un processus à elle, bornée à 30 s. La bibliothèque n'est pas publiée, et le journal dit pourquoi, comme une erreur.
++- **Les autres sont prévenus** de la disparition d'un module, par un `dm` à une chute et à un retrait ; la requête d'un maître sans cible reçoit `nt`.
++- **Les ordres sont remis dans l'ordre**, ceux gardés pendant un réveil compris.
++- **Ce qu'un module dit avant sa connexion à ostserver est gardé** et envoyé une fois connecté, dans l'ordre : jusqu'à 10 000 messages, puis les suivants sont écartés avec un avertissement.
++- **Un `DU` lit l'état de chaque module frais**, auprès de son worker, jamais dans une copie ; un module au repos donne son dernier dump.
++- **L'enveloppe est versionnée**, et un worker d'une autre version est refusé, bruyamment ([l'enveloppe]({{% relref "../dev-worker/_index.fr.md" %}})).
++
++## Ce que le cœur ne garantit pas
++
++- **Un worker figé n'est pas vu.** Seule la fin de son processus compte comme une chute : un worker vivant dont la boucle d'événements est tenue n'est ni relancé ni signalé. Il ne répond à aucun `DU` dans la seconde (le module est alors donné `null` dans ce `DU`), et ses ordres attendent.
++- **Une chute n'envoie rien à INDI** : une pose, un mouvement, les réglages que le module avait donnés continuent tels quels. ostserver ne sait pas quels ordres le module avait envoyés.
++- **Une chute perd les valeurs non enregistrées** : le module relancé repart de son profil courant. Seul un repos les garde.
++- **L'ordre d'une page vers un module dont le worker n'est pas encore connecté est écarté**, sans un mot.
++- **Les ordres ne sont pas sérialisés pendant une lecture du GlobalDatastore** : le module attend la réponse dans une boucle d'événements à lui, jusqu'à 1 s, dans laquelle son ordre suivant peut lui être remis.
++- **Un module qui écoute les autres modules ne se repose jamais**, même marqué à la demande : il manquerait leurs événements pendant son absence. Ni un module qui n'appelle jamais `declareReportsItsState()`, ni un module laissé en `Busy` ou en `Error`. Le journal le dit quand un tel module est marqué à la demande.
++- **Une sonde exécute le constructeur**, à chaque démarrage où la bibliothèque est nouvelle ou changée et à chaque `MR` : ce que fait le constructeur (se connecter à INDI, écrire un fichier), il le fait là aussi.
++
++## Ce qui casse le framework
++
++| Ce que fait le module | Ce qui suit | Ce qui tombe |
++|---|---|---|
++| `getProperty()` sur une clé que son magasin ne contient pas | Le raté est journalisé comme avertissement, et le magasin garde sous cette clé une entrée sans propriété. Le parcours suivant du magasin entier — le `DU` d'une page, l'enregistrement d'un profil (`PS`), un repos — la déréférence | **Le worker** (SIGSEGV) ; ostserver continue, et le module est relancé. Tester une clé d'abord avec `getStore().contains()` |
++| `setStateEvent()` sur un module sans sa propriété `signals` (ni `giveMeAState()`, ni `defineMeAs*()`) | `getProperty("signals")` rate (plus haut), et l'appel écrit à travers ce qu'il a rendu | **Le worker** (SIGSEGV), aussitôt. Appelé dans le constructeur, sa sonde tombe aussi : la bibliothèque n'est pas lue |
++| Deux pages, ou une page et un autre client, ouvertes depuis la même adresse, dont l'une se ferme | ostserver tient les droits d'un client par l'adresse de son pair, et les retire quand un client quelconque de cette adresse part. Les ordres de l'autre, sauf `DU`, sont alors refusés (« Client not granted for updates », envoyé à ce seul client, dans aucun journal) | **Rien** : un refus. Le module ne reçoit jamais les ordres refusés |
++| Une pose lancée sans `sendModNewNumber()` (ni `requestCapture()`, qui l'appelle), par exemple par `sendNewNumber()` directement | La réception des images d'une caméra ne s'ouvre que par `sendModNewNumber()` sur `CCD_EXPOSURE`, pour cette capture, et se ferme quand son image arrive ou que sa pose échoue | **Rien** : l'image n'atteint jamais le module |
++| `onOtherModuleEvent()` surchargé sans `listenToOtherModules()` | ostserver ne relaie à son worker aucun événement d'un autre module | **Rien** : la surcharge n'est jamais appelée (sauf pour `nt`) |
++| Une surcharge d'`onAfterInit()` ou d'`updateProperty()` dans un `IndiModule` qui n'appelle pas d'abord celle d'`IndiModule` | Le travail propre d'`IndiModule` est sauté : la connexion au démarrage (`startup`), les listes d'appareils à une connexion, la fermeture de la réception d'une capture | **Rien** : des appareils absents de ses listes, des images d'autres captures |
++| La boucle d'événements tenue plus d'1 s (un long calcul dans un gestionnaire) | Un `DU` attend 1 s le dump du module, puis donne le module `null` ; ses ordres attendent | **Rien**, mais une page qui lit l'entrée du module comme un objet rencontre `null` |
++| Un état laissé en `Error` | `isBusy()` est vrai en `Error` comme en `Busy` | **Rien** : un module à la demande ne se repose jamais |
++| Un appel à `saveOstPropertiesToFile()`, `sendDump()`, `requestProfile()` ou `setProfile()` | Déclarés dans les en-têtes, définis nulle part : la bibliothèque du module se construit, et son worker la charge sans résoudre ses symboles | **Le worker**, à l'appel : « symbol lookup error », code de sortie 127 |
++| `findGridRow()`, `getGridSize()` ou un `getGrid*()` par indice sur `mGlobalDatastore` | Dans un worker, `mGlobalDatastore` ne relaie que les trois lectures par clé ; les autres lisent une copie locale vide | **Rien** : `-1`, `0` ou des valeurs vides, sans un mot |
++
++## API, et ce qui est interne
++
++**La règle** : un membre public ou protégé de `Basemodule`, d'`IndiModule`, ou des deux classes dont `Basemodule` dérive, `DBManager` et `Datastore`, est **API** quand un module d'OST l'appelle ou le surcharge, ou quand le guide l'enseigne comme point d'extension ; sinon il est **interne**. Là où le guide traite un membre autrement que cette règle, sa ligne le dit, et pourquoi. Ce que ces classes héritent de libindi (`INDI::BaseClient`) et de Qt (`QObject`) n'est pas classé : OST ne le versionne pas. Les surcharges d'`INDI::BaseClient` propres à `IndiModule`, déclarées dans son en-tête, le sont.
++
++Un membre interne n'est pas une promesse : il peut changer ou disparaître sans préavis. L'appeler depuis un module lie le module au code d'OST tel qu'il est.
++
++| Membre | Classe | Statut | Pourquoi |
++|---|---|---|---|
++| `Datastore()`, `~Datastore()` | `Datastore` | interne | construits et détruits par ceux de `Basemodule` ; aucun module ne les nomme |
++| `getModuleName()` | `Datastore`, `DBManager`, `Basemodule` | API | des modules l'appellent, le guide l'enseigne (la convention du webroot) ; à appeler, pas à surcharger : chaque message du module est indexé sur lui |
++| `OnModuleEvent()` | `Datastore` | interne | vide, appelé par rien |
++| `setMetadata()` | `Datastore` | API | des modules l'appellent ; le guide l'enseigne ([Anatomie d'un module]({{% relref "basics/overview.fr.md" %}})) |
++| `getMetadata()`, `getAllMetadata()` | `Datastore` | interne | lus par la description et le dump, par aucun module |
++| `getStore()` | `Datastore` | API | des modules l'appellent ; le guide teste une propriété avec lui ; le test sûr d'une clé (Ce qui casse) |
++| `getGlobLovs()`, `getGlovString()`, `createGlobLov()` | `Datastore` | interne | les listes propres du framework (profils, appareils) ; un module déclare ses listes en JSON (`globallov`) |
++| `getProperty()` | `Datastore` | API | des modules l'appellent, le guide l'enseigne ; une clé absente casse le module (Ce qui casse) |
++| `getEltBase()` | `Datastore` | interne | aucun module ne l'appelle, le guide ne l'enseigne pas : les accesseurs typés sont l'API |
++| `getEltString()`, `getEltInt()`, `getEltFloat()`, `getEltBool()`, `getEltLight()`, `getEltImg()`, `getEltVideo()`, `getEltPrg()`, `getEltDate()`, `getEltTime()`, `getEltDateTime()` | `Datastore` | API | des modules les appellent ; le catalogue des accesseurs du guide |
++| `getString()`, `getInt()`, `getFloat()`, `getBool()`, `getDate()`, `getTime()` | `Datastore` | API | des modules les appellent ; le catalogue des accesseurs du guide |
++| `createProperty()`, `deleteOstProperty()` | `Datastore` | API | des modules créent et retirent des propriétés avec eux ; le guide enseigne `createProperty()` |
++| `loadOstPropertiesFromFile()` | `Datastore` | API | le constructeur de chaque module ; le guide |
++| `saveOstPropertiesToFile()` | `Datastore` | interne | déclaré, défini nulle part |
++| `getProfile()` | `Datastore` | interne | aucun module ne l'appelle ; un profil s'enregistre et se charge par `PS` et `PL` |
++| `logDebug()`, `logInfo()`, `logWarning()`, `logError()`, `logCritical()` | `Datastore` | API | des modules les appellent |
++| `logSignal`, `datastoreEvent` | `Datastore` | interne | des signaux que le framework connecte ; un module émet par ses journaux et ses éléments |
++| `DBManager()`, `~DBManager()` | `DBManager` | interne | construits et détruits par ceux de `Basemodule` |
++| `dbInit()` | `DBManager` | interne | le worker ouvre la base du module après son constructeur |
++| `getDbProfile()` | `DBManager` | API | le séquenceur lit avec lui le profil enregistré d'un autre module |
++| `setDbProfile()`, `getDbProfiles()` | `DBManager` | interne | `saveProfile()` et les listes de profils |
++| `searchCatalog()` | `DBManager` | API | le navigateur l'appelle |
++| `populateCatalog()` | `DBManager` | interne | aucun module ne l'appelle |
++| `getDbConfiguration()`, `getDbConfigurations()`, `saveDbConfiguration()`, `deleteDbConfiguration()`, `getDbOnDemandModules()`, `getGrants()`, `getIndiConfiguration()`, `getIndiConfigurations()`, `saveIndiConfiguration()`, `deleteIndiConfiguration()`, `getDbModuleLibs()`, `setDbModuleLib()`, `deleteDbModuleLib()` | `DBManager` | interne | le travail d'ostserver sur sa base ; un module n'en hérite que parce que `Basemodule` dérive de `DBManager` |
++| `dbEvent` | `DBManager` | interne | un signal que rien n'émet |
++| `Basemodule()` | `Basemodule` | API | le constructeur de base de chaque module ; le guide |
++| `~Basemodule()` | `Basemodule` | interne | s'exécute à un retrait et à un repos, jamais à une chute |
++| `setWebroot()`, `setMinFreePercent()`, `setGlobalDatastore()` | `Basemodule` | interne | le worker les pose après le constructeur |
++| `getWebroot()`, `getMinFreePercent()` | `Basemodule` | API | des modules les appellent ; le guide enseigne `getWebroot()` |
++| `saveProfile()`, `loadProfile()`, `updateProfilesLov()`, `restoreValues()` | `Basemodule` | interne | `PS`, `PL`, le démarrage et le réveil du worker ; un maître charge le profil d'un autre avec `otherModuleRequestProfileLoad()` |
++| `getCurrentProfile()` | `Basemodule` | API | le séquenceur l'appelle |
++| `getCurrentProfileChanged()` | `Basemodule` | interne | lu par le worker à un repos |
++| `sendDump()` | `Basemodule` | interne | déclaré, défini nulle part ; le `sendDump()` d'une propriété est un autre membre |
++| `killMe()` | `Basemodule` | interne | `MK` d'un module dans le processus d'ostserver, où ne reste que le GlobalDatastore |
++| `getModuleInfo()` | `Basemodule` | interne | la sonde lit la description avec lui |
++| `getAvailableModuleLibs()` | `Basemodule` | interne | aucun module ne l'appelle ; vide dans un worker |
++| `getModuleLabel()` | `Basemodule` | interne | aucun module ne l'appelle |
++| `getClassName()` | `Basemodule` | API | le séquenceur l'appelle |
++| `getHelpContent()` | `Basemodule` | interne | appelé par rien |
++| `declareFamily()` | `Basemodule` | API | le guide l'enseigne ([Relation maître/esclave]({{% relref "basics/master-slave.fr.md" %}})) ; les modules d'OST déclarent les leurs par `defineMeAs*()` |
++| `getFamilies()`, `hasFamily()` | `Basemodule` | interne | lus par l'enregistrement du worker |
++| `listenToOtherModules()` | `Basemodule` | API | le moniteur, le planificateur et le séquenceur l'appellent : sans lui, aucun événement d'un autre module |
++| `declareReportsItsState()` | `Basemodule` | API | sept modules l'appellent : sans lui, le module ne se repose jamais |
++| `listensToOtherModules()`, `reportsItsState()`, `isBusy()` | `Basemodule` | interne | lus par le worker |
++| `readyForOrders()` | `Basemodule`, `IndiModule` | interne | virtuel, surchargé par aucun module ; celui d'`IndiModule` attend ses appareils |
++| `setResumingFromRest()`, `resumingFromRest()` | `Basemodule` | interne | le worker le pose, `IndiModule` le lit |
++| `onAfterInit()` | `Basemodule`, `IndiModule` | API | surchargé par trois modules ; la surcharge d'un `IndiModule` appelle `IndiModule::onAfterInit()` |
++| `moduleStatusRequest`, `moduleStatusAnswer`, `loadOtherModule` | `Basemodule` | interne | des signaux que rien ne connecte |
++| `moduleEvent`, `interModuleRequest` | `Basemodule` | interne | des signaux que le worker relaie ; un module émet par ses éléments et `otherModule*()` |
++| `onDatastoreEvent()` | `Basemodule` | interne | le slot propre de `Basemodule` |
++| `onExternalEventRoot()` | `Basemodule` | interne | final ; le worker l'appelle à chaque ordre ; le guide dit de ne jamais l'appeler ni le surcharger |
++| `onExternalEventBase()` | `Basemodule` | interne | virtuel, surchargé par aucun module ; le guide le place dans la chaîne comme la validation propre du framework |
++| `onExternalEventIndi()` | `Basemodule`, `IndiModule` | interne | le crochet d'`IndiModule` ; surchargé par aucun module |
++| `onExternalEvent()` | `Basemodule` | API | le point d'extension de chaque module ; le guide |
++| `onOtherModuleEvent()` | `Basemodule` | API | surchargé par le moniteur, le planificateur et le séquenceur ; le guide ; appelé seulement pour un module qui écoute |
++| `onModuleQuery()`, `otherModuleQuery()` | `Basemodule` | API | le séquenceur répond, le planificateur demande |
++| `otherModuleSetValue()`, `otherModuleCreateLine()`, `otherModuleRequestPropertyDump()`, `otherModuleRequestProfileLoad()` | `Basemodule` | API | les maîtres les appellent ; le guide enseigne `otherModuleSetValue()` |
++| `giveMeAState()`, `giveMeAParms()` | `Basemodule` | API | des modules les appellent ; le guide |
++| `setStateEvent()` | `Basemodule` | API | des modules l'appellent ; le guide ; sans `signals`, le worker tombe (Ce qui casse) |
++| `findGridRow()`, `getGridSize()` | `Basemodule` | interne | aucun module ne les appelle ; sur `mGlobalDatastore` dans un worker, ils lisent une copie vide |
++| `getGridString()`, `getGridFloat()`, `getGridInt()` | `Basemodule` | API | le séquenceur lit ses propres grilles avec eux ; sur `mGlobalDatastore`, seule leur forme par clé atteint ostserver |
++| `mGlobalDatastore` | `Basemodule` | interne | l'optique, le lieu et l'équipement d'`IndiModule` le lisent ; aucun module |
++| `atomicSaveJpeg()` | `Basemodule` | API | des modules l'appellent ; le guide |
++| `IndiModule()` | `IndiModule` | API | le constructeur de base de chaque `IndiModule` ; le guide |
++| `~IndiModule()` | `IndiModule` | interne | comme `~Basemodule()` |
++| `requestProfile()`, `setProfile()` | `IndiModule` | interne | déclarés, définis nulle part |
++| `connectIndi()` | `IndiModule` | API | des modules se connectent à INDI avec lui |
++| `disconnectIndi()` | `IndiModule` | interne | aucun module ne l'appelle ; les actions de serveur du module le font |
++| `serverDisconnected()` | `IndiModule` | interne | le rappel de libindi, où `IndiModule` se reconnecte ; surchargé par aucun module |
++| `onNewDevice()`, `onRemoveDevice()`, `onNewProperty()`, `onRemoveProperty()`, `onUpdateProperty()` | `IndiModule` | API | des modules les surchargent ; le guide |
++| `connectIndiTimer()`, `OnAfterIndiConnectIndiTimer()`, `OnStartupConnectDevices()` | `IndiModule` | interne | des slots des minuteries propres d'`IndiModule` |
++| `onStretchModeChanged()`, `refreshPreview()` | `IndiModule` | API | l'empileur surcharge le premier, des modules le second ; le guide |
++| `_image`, `currentImage()`, `loadImageFromBlob()`, `loadImageFromFits()` | `IndiModule` | API | des modules s'en servent ; le guide ; `currentImage()` prend l'image telle qu'elle est à l'appel, qu'une nouvelle image ne remplace pas |
++| `mImageMutex` | `IndiModule` | interne | tenu par `loadImageFromBlob()`, `loadImageFromFits()` et `currentImage()` ; aucun module ne le prend |
++| `findStars()`, `solveField()`, `releaseSolver()` | `IndiModule` | API | des modules extraient des étoiles et résolvent avec eux, dans `ostsolverhost`, un processus propre au module lancé au premier appel ; `releaseSolver()` le termine |
++| `_solver`, `mAnalysisImage` | `IndiModule` | API | ce que `findStars()` et `solveField()` ont trouvé, et l'image sur laquelle ils l'ont trouvé ; des modules les lisent une fois qu'un signal ci-dessous le dit |
++| `starsFound`, `starsFindFailed`, `fieldSolved`, `fieldSolveFailed` | `IndiModule` | API | signaux de la fin de `findStars()` et `solveField()` ; des modules les connectent, aucun encore `starsFindFailed` |
++| `connectAllDevices()`, `connectDevice()` | `IndiModule` | API | des modules les appellent ; le guide enseigne `connectDevice()` |
++| `disconnectAllDevices()`, `disconnectDevice()`, `loadDevicesConfs()` | `IndiModule` | interne | le travail propre d'`IndiModule` ; aucun module ne les appelle |
++| `sendModNewNumber()`, `sendModNewSwitch()` | `IndiModule` | API | des modules les appellent ; le guide |
++| `sendModNewText()` | `IndiModule` | API | aucun module ne l'appelle, mais le guide le nomme avec ses deux frères (comme `sendModNewString`, [Agir sur le device]({{% relref "indi-modules/device-actions.fr.md" %}})) |
++| `requestCapture()` | `IndiModule` | API | des modules l'appellent ; le guide |
++| `setCaptureFormat()` | `IndiModule` | interne | `requestCapture()` l'appelle |
++| `getModNumber()`, `getModSwitch()` | `IndiModule` | API | des modules les appellent ; le guide enseigne `getModNumber()` |
++| `getModText()` | `IndiModule` | interne | aucun module ne l'appelle, le guide ne l'enseigne pas |
++| `frameSet()`, `frameReset()` | `IndiModule` | API | le guide enseigne les deux ; des modules appellent `frameReset()` |
++| `createDeviceProperty()`, `refreshDeviceslovs()` | `IndiModule` | interne | `giveMeADevice()` et les listes d'appareils |
++| `defineMeAsFocuser()`, `defineMeAsGuider()`, `defineMeAsSequencer()`, `defineMeAsImager()`, `defineMeAsNavigator()`, `defineMeAsPlanner()` | `IndiModule` | API | des modules les appellent ; le guide |
++| `isFocuser()`, `isGuider()`, `isSequencer()`, `isImager()`, `isNavigator()`, `isPlanner()` | `IndiModule` | API | aucun module ne les appelle, mais le guide les enseigne avec `defineMeAs*()` ([Les familles prêtes à l'emploi]({{% relref "indi-modules/families.fr.md" %}})) |
++| `isOptic()` | `IndiModule` | interne | aucun module ne l'appelle, le guide ne le nomme pas |
++| `getPixelSize()`, `getSampling()`, `setFocalLengthAndDiameter()` | `IndiModule` | API | des modules les appellent |
++| `giveMeADevice()`, `giveMeAnOptic()`, `giveMeAnImage()`, `giveMeAPreviewSwitch()`, `giveMeALocation()`, `giveMeAnActions()` | `IndiModule` | API | des modules les appellent ; le guide en enseigne quatre |
++| `giveMeMountControls()`, `giveMeAFocuser()`, `giveMeCameraControls()` | `IndiModule` | API | des modules les appellent : les commandes de leur monture, de leur focuseur et de leur caméra reflétées parmi leurs propriétés |
++| `disableMountControls()`, `enableMountControls()`, `disableFocusControls()`, `enableFocusControls()`, `disableCameraControls()`, `enableCameraControls()` | `IndiModule` | API | des modules les appellent pendant qu'une de leurs routines pilote l'appareil ; aucun module n'appelle encore ceux de la caméra |
++| `giveMeAnEquipment()`, `giveMeATarget()` | `IndiModule` | interne | aucun module ne les appelle, le guide ne les enseigne pas |
++| `updateProperty()` | `IndiModule` | API | surchargé par des modules, qui appellent d'abord `IndiModule::updateProperty()` ; le guide |
++| `askedFrameReset`, `requestCaptureDone` | `IndiModule` | interne | des signaux que rien ne connecte |
++
++## La politique de version
++
++**La règle** : un changement qui ajoute à l'API (un membre, un paramètre avec une valeur par défaut) est compatible. Un changement qui retire ou modifie un membre de l'API (son nom, ses paramètres, ce qu'il fait) casse les modules qui s'en servent. Un membre de l'API est d'abord déprécié, avec le délai avant son retrait annoncé, puis retiré. Un membre interne peut changer à tout moment.
++
++**Ce que le code a pour elle : rien encore.**
++
++- Il n'y a pas de version de l'API des modules : une bibliothèque de module est chargée et son `initialize` appelé sans aucune vérification de ce contre quoi elle a été construite.
++- Rien ne marque un membre comme déprécié dans les en-têtes.
++- Ce qui est versionné, c'est l'enveloppe entre ostserver et `ost-worker` ([sa page]({{% relref "../dev-worker/_index.fr.md" %}})), qui lie ces deux programmes, pas la bibliothèque d'un module. Les descriptions des bibliothèques sont relues quand la version d'OST change ; c'est un cache, pas une vérification.
++
++La règle lie donc ceux qui changent ces classes : rien dans le code ne la fait respecter, ni ne dit à l'auteur d'un module qu'elle a été rompue.
++
++## Là où le guide dit autre chose
++
++Le guide a été écrit quand les modules tournaient dans le processus d'ostserver. Ces lignes ne disent plus ce que fait OST :
++
++| Page | Le guide dit | OST fait |
++|---|---|---|
++| [Anatomie d'un module]({{% relref "basics/overview.fr.md" %}}), son premier paragraphe | un module est une bibliothèque « chargée dynamiquement par le serveur » | elle est chargée par `ost-worker`, dans un processus à lui pour chaque module ; ostserver ne charge aucune bibliothèque de module |
++| [Anatomie d'un module]({{% relref "basics/overview.fr.md" %}}), « La chaîne d'événements » | quand un client écrit une valeur, « le serveur appelle » les trois méthodes dans l'ordre | ostserver relaie l'ordre au worker du module, qui appelle `onExternalEventRoot()` ; la chaîne elle-même est inchangée. Pour un module au repos, l'ordre est gardé jusqu'à son retour |
++| [Le catalogue des types]({{% relref "basics/types.fr.md" %}}), l'encadré sur `getWebroot()` | « Le contrôleur n'appelle `setWebroot()` » qu'après le constructeur | le worker l'appelle, après le constructeur : le conseil tient. Une sonde ne l'appelle jamais |
++| [Relation maître/esclave]({{% relref "basics/master-slave.fr.md" %}}), son dernier encadré | « Le contrôleur diffuse l'événement de n'importe quel module à tous les modules chargés — il n'existe aucun abonnement explicite à faire » | les événements n'atteignent que les modules qui ont appelé `listenToOtherModules()`, et jamais un changement de liste (`lc`) ; l'exemple `HelloMaster` n'en recevrait aucun |
++| [Capturer une image]({{% relref "indi-modules/capture.fr.md" %}}), « Demander la capture » | `requestCapture()` active la réception des BLOBs du device (`setBLOBMode(B_ALSO, ...)`) | oui, pour cette capture seulement : la réception se ferme quand son image arrive ou que sa pose échoue, et les images des captures des autres modules n'atteignent pas le module |
++| [Capturer une image]({{% relref "indi-modules/capture.fr.md" %}}), l'encadré sur `ImgStats()` | le module `Focus` du core analyse ses images « via sa propre instance de la classe `Solver` (`libs/solver.cpp`) » | il extrait ses étoiles avec `StarExtractor` (`libs/starextractor.cpp`, sur SEP) ; `Solver` n'est plus dans la bibliothèque de base, mais dans une bibliothèque statique de la construction d'OST, qu'OST n'installe pas |
+diff --git a/documentation/content/dev/dev-module/contract.it.md b/documentation/content/dev/dev-module/contract.it.md
+new file mode 100644
+index 00000000..0c14317c
+--- /dev/null
++++ b/documentation/content/dev/dev-module/contract.it.md
+@@ -0,0 +1,226 @@
++---
++title: Il contratto di un modulo
++weight: 40
++description: "Ciò che lega un modulo e il nucleo di OST: ciò che un modulo vede, gli stati che attraversa, ciò che il nucleo garantisce e non garantisce, ciò che rompe il framework, ciò che è API, la politica di versione"
++---
++
++I capitoli precedenti mostrano **come scrivere** un modulo. Questa pagina dice **ciò che lega** un modulo e il nucleo di OST, così come OST lo fa girare oggi: ogni modulo in un processo suo, il suo **worker**. Non ripete la guida: dove la guida dice già una cosa, questa pagina vi rimanda e aggiunge ciò che il worker cambia. Ciò che ostserver e un worker si dicono, la **busta**, è descritto nella [sua pagina]({{% relref "../dev-worker/_index.it.md" %}}) e non è ripetuto qui.
++
++La classificazione dei membri (API o interno, più sotto) è una prima classificazione, scritta perché se ne possa discutere: i manutentori di OST possono spostare qualunque membro.
++
++---
++
++## Che cos'è un modulo, per il nucleo
++
++- **Una libreria** `libost<nome>.so`, trovata da ostserver nei percorsi delle librerie di Qt, che esporta `initialize` con linkage C e la firma della guida ([Anatomia di un modulo]({{% relref "basics/overview.it.md" %}})). Il suo worker carica `libost` seguito dal nome di libreria del modulo in minuscolo.
++- **Un processo per modulo**, `ost-worker`, installato accanto a ostserver: ostserver lo avvia per ogni modulo che carica, e non carica esso stesso alcuna libreria di modulo. Senza `ost-worker`, nessun modulo si carica, e il log nomina il percorso cercato. Solo il GlobalDatastore resta nel processo di ostserver.
++- **L'applicazione di quel processo** è una `QCoreApplication` per dieci dei moduli di OST, che non disegnano nulla, e una `QGuiApplication` per qualsiasi altra libreria, compreso un modulo fuori dall'albero di OST.
++
++## Ciò che un modulo vede
++
++### Il suo avvio, in ordine
++
++1. `initialize(name, label, profile, availableModuleLibs)`: il costruttore viene eseguito. `availableModuleLibs` è **vuoto** in un worker. Il webroot non è ancora impostato ([Il catalogo dei tipi]({{% relref "basics/types.it.md" %}}) dice perché differire ciò che ne dipende), e il database del modulo non è ancora aperto.
++2. Il worker imposta il webroot, la soglia di spazio libero e il GlobalDatastore, poi apre il database.
++3. `loadProfile(profile)`: il profilo con cui è stato caricato. Al ritorno da un riposo, i valori che aveva lasciato vengono poi ripristinati sopra quel profilo (più sotto, il riposo).
++4. Il worker si collega ai segnali del modulo. **Ciò che il modulo ha emesso prima** — gli eventi e i log del suo costruttore, quelli del caricamento del profilo — **non raggiunge nessuno**: il suo stato raggiunge le pagine con il suo annuncio (passo 6).
++5. `onAfterInit()`, il primo momento del modulo in cui tutto è impostato. Un `IndiModule` vi si collega a INDI, se il suo profilo lo chiede.
++6. Una volta collegato a ostserver: la sua registrazione, ciò che ha detto dal passo 4 nell'ordine in cui l'ha detto, poi il suo dump completo, che lo annuncia alle pagine.
++
++### Ciò che riceve
++
++- **Gli ordini**: la scrittura di una pagina e la richiesta di un altro modulo (`otherModuleSetValue()` e gli altri), ciascuno consegnato a `onExternalEventRoot()`, poi attraverso la catena di [Anatomia di un modulo]({{% relref "basics/overview.it.md" %}}), invariata. Il worker li consegna uno alla volta, nell'ordine di arrivo.
++- **Gli eventi degli altri moduli**, in `onOtherModuleEvent()`, **solo se il modulo ha chiamato `listenToOtherModules()`** nel suo costruttore: altrimenti non ne riceve nessuno. Un cambio di lista (`lc`) di un altro modulo non lo raggiunge mai.
++- **Una risposta `nt`**, in `onOtherModuleEvent()`, quando una richiesta che ha inviato non ha destinatario: il modulo nominato è assente, in avvio, o non è tornato dal suo riposo. La riceve, che ascolti o no.
++- **Una domanda** (`QY`), in `onModuleQuery()`; la sua risposta è un evento `qa` del modulo, che il modulo richiedente riceve in `onOtherModuleEvent()` se ascolta.
++
++### Ciò che emette
++
++- **Gli eventi delle sue proprietà**: ogni cambiamento di un elemento o di una proprietà, inviato dal suo worker alle pagine, e ai moduli che ascoltano.
++- **I suoi log** (`logInfo()` e gli altri): verso il log di ostserver e verso le pagine.
++- **Le sue richieste** agli altri moduli: `otherModuleSetValue()`, `otherModuleCreateLine()`, `otherModuleRequestPropertyDump()`, `otherModuleRequestProfileLoad()`, `otherModuleQuery()`. Ognuna è instradata da ostserver verso il worker del suo destinatario.
++- **Le sue letture del GlobalDatastore** tramite `mGlobalDatastore`: solo le tre letture per chiave, `getGridString()`, `getGridFloat()` e `getGridInt()` con una colonna di chiave e un valore di chiave, raggiungono il GlobalDatastore di ostserver. Ognuna **blocca il modulo fino a 1 s**, in attesa della risposta.
++
++### Le sue proprietà e il suo profilo
++
++Ciò che dice la guida vale ([I profili]({{% relref "basics/profiles.it.md" %}}), e le pagine che la precedono). Il worker aggiunge questo: ostserver tiene il profilo corrente del modulo, quello con cui è stato caricato, poi ciascuno di quelli caricati (`PL`) o salvati (`PS`). Salvare una configurazione (`CS`) salva quel profilo per il modulo.
++
++## Gli stati di un modulo
++
++| Stato | Ciò che accade | Ciò che il modulo ne vede | Ciò che non ne vede |
++|---|---|---|---|
++| **La sonda** | All'avvio di ostserver e a ogni `MR`, per ogni libreria nuova o cambiata: `ost-worker` la carica in un processo suo, crea il suo modulo per leggerne la descrizione, la invia, poi termina. 30 s al massimo | Il suo costruttore viene eseguito, con il nome della sua libreria come nome ed etichetta, un profilo vuoto, un `availableModuleLibs` vuoto | Né webroot, né database, né `loadProfile()`, né `onAfterInit()`. Non viene mai distrutto: il processo termina senza il suo distruttore |
++| **Il caricamento in un worker** | Un `ML`, una configurazione (`CL`), un riavvio, un risveglio: ostserver avvia il suo worker | Il suo avvio, sopra | Nessun evento di un altro modulo prima della sua registrazione |
++| **In funzione** | Il suo worker inoltra i suoi ordini e i suoi eventi | Gli ordini, in ordine; gli eventi degli altri moduli se ascolta | — |
++| **Il riposo** | Per un modulo segnato *su richiesta* (dalla sua configurazione o dal suo `ML`), dopo non aver fatto nulla per il ritardo di riposo (`--restdelay`, 60 s per impostazione predefinita): ostserver gli chiede di riposare. Accetta solo se il suo stato non è né `Busy` né `Error` e se, durante quel ritardo, non ha ricevuto alcun ordine e il suo stato non è cambiato; altrimenti gli viene richiesto più tardi. Accetta inviando il suo dump completo e i suoi valori, poi il suo processo termina | Nulla prima della sua fine: il suo distruttore viene eseguito | Le sue ultime parole: ciò che dice dopo aver accettato non lo legge nessuno. Mentre riposa, un `DU` dà il suo ultimo dump, un ordine lo risveglia, un annullamento (`actions.abort*`, `actions.stop`) o una richiesta di dump di una proprietà (`DP`) viene scartato |
++| **Il risveglio** | Un ordine per un modulo a riposo: ostserver riavvia il suo worker e tiene l'ordine, e quelli che seguono, finché il modulo può eseguirli | Un nuovo processo, il suo avvio di nuovo, con `resumingFromRest()` vero. Ripristinati sopra il suo profilo: i valori del suo profilo come erano, e quelli delle proprietà che una pagina scrive e che nessun profilo tiene (non in sola lettura, senza griglia) | Il resto del suo stato: i suoi membri, le sue griglie fuori dal suo profilo, la sua connessione INDI, che è nuova. I suoi ordini arrivano dopo il suo `ready`: subito per un `Basemodule`, una volta tornati i suoi dispositivi INDI per un `IndiModule`, 10 s al massimo. Un risveglio che richiede più di 30 s conta come una caduta |
++| **La caduta** | Il suo processo termina senza che gli sia stato chiesto (un crash, un'uscita propria) | Nulla: né distruttore, né ultima parola | — Le pagine e gli altri moduli ricevono la sua scomparsa (`dm`); la richiesta di un master che ostserver teneva ancora per lui riceve `nt` |
++| **Il riavvio** | Dopo una caduta, ostserver lo ricarica da solo, sul suo profilo corrente, dopo 1 s, poi 2, 4, 8, 16 s se ricade. La sua sesta caduta di fila lo mette da parte: nulla lo riavvia finché non viene caricato di nuovo. Una caduta conta di fila salvo se il worker era registrato da 60 s | Un nuovo processo e il suo avvio, sul suo profilo corrente | I suoi valori non salvati: una caduta li perde, a differenza di un riposo. Durante il ritardo di riavvio il modulo è assente: l'ordine di una pagina verso di lui è rifiutato come modulo sconosciuto, la richiesta di un master riceve `nt` |
++| **Il rifiuto** | Un worker che parla un'altra versione della busta ([la versione, e il rifiuto]({{% relref "../dev-worker/_index.it.md" %}})): non registrato, invitato a terminare, mai riavviato. Una sonda di un'altra versione: la libreria non viene letta | Il suo processo termina | I suoi ordini: registrati come errori, non consegnati |
++| **La rimozione** | `MK`: ostserver chiede al suo worker di terminare, poi lo termina dopo 2 s se non l'ha fatto | Il suo distruttore viene eseguito, se termina entro 2 s | — Le pagine e gli altri moduli ricevono la sua scomparsa (`dm`); una richiesta che lo attendeva riceve `nt` |
++
++## Ciò che il nucleo garantisce
++
++- **La caduta di un modulo non trascina né ostserver né un altro modulo**: ogni modulo è un processo suo. ostserver la registra come critica, lo toglie dalle liste dei moduli e delle famiglie caricati, e lo riavvia (sopra).
++- **Una libreria il cui costruttore va in crash o non restituisce mai il controllo non trascina ostserver**: la sua sonda è un processo suo, limitato a 30 s. La libreria non viene pubblicata, e il log dice perché, come errore.
++- **Gli altri sono avvisati** della scomparsa di un modulo, con un `dm` a una caduta e a una rimozione; la richiesta di un master senza destinatario riceve `nt`.
++- **Gli ordini sono consegnati in ordine**, compresi quelli tenuti durante un risveglio.
++- **Ciò che un modulo dice prima della sua connessione a ostserver viene tenuto** e inviato una volta collegato, in ordine: fino a 10 000 messaggi, poi i successivi vengono scartati con un avviso.
++- **Un `DU` legge lo stato di ogni modulo fresco**, presso il suo worker, mai da una copia; un modulo a riposo dà il suo ultimo dump.
++- **La busta è versionata**, e un worker di un'altra versione viene rifiutato, in modo visibile ([la busta]({{% relref "../dev-worker/_index.it.md" %}})).
++
++## Ciò che il nucleo non garantisce
++
++- **Un worker bloccato non viene visto.** Solo la fine del suo processo conta come caduta: un worker vivo il cui ciclo di eventi è trattenuto non viene né riavviato né segnalato. Non risponde ad alcun `DU` entro 1 s (il modulo viene allora dato `null` in quel `DU`), e i suoi ordini attendono.
++- **Una caduta non invia nulla a INDI**: una posa, un movimento, le impostazioni che il modulo aveva dato continuano così come sono. ostserver non sa quali ordini il modulo avesse inviato.
++- **Una caduta perde i valori non salvati**: il modulo riavviato riparte dal suo profilo corrente. Solo un riposo li tiene.
++- **L'ordine di una pagina verso un modulo il cui worker non è ancora collegato viene scartato**, senza una parola.
++- **Gli ordini non sono serializzati durante una lettura del GlobalDatastore**: il modulo attende la risposta in un ciclo di eventi suo, fino a 1 s, nel quale gli può essere consegnato il suo ordine successivo.
++- **Un modulo che ascolta gli altri moduli non riposa mai**, anche se segnato su richiesta: perderebbe i loro eventi durante la sua assenza. Né un modulo che non chiama mai `declareReportsItsState()`, né uno lasciato in `Busy` o in `Error`. Il log lo dice quando un tale modulo è segnato su richiesta.
++- **Una sonda esegue il costruttore**, a ogni avvio in cui la libreria è nuova o cambiata e a ogni `MR`: ciò che fa il costruttore (collegarsi a INDI, scrivere un file) lo fa anche lì.
++
++## Ciò che rompe il framework
++
++| Ciò che fa il modulo | Ciò che segue | Ciò che cade |
++|---|---|---|
++| `getProperty()` su una chiave che il suo archivio non contiene | Il mancato riscontro è registrato come avviso, e l'archivio tiene sotto quella chiave una voce senza proprietà. Il successivo percorso dell'archivio intero — il `DU` di una pagina, il salvataggio di un profilo (`PS`), un riposo — la dereferenzia | **Il worker** (SIGSEGV); ostserver continua, e il modulo viene riavviato. Verificare prima una chiave con `getStore().contains()` |
++| `setStateEvent()` su un modulo senza la sua proprietà `signals` (né `giveMeAState()`, né `defineMeAs*()`) | `getProperty("signals")` manca il riscontro (sopra), e la chiamata scrive attraverso ciò che ha restituito | **Il worker** (SIGSEGV), subito. Chiamata nel costruttore, cade anche la sua sonda: la libreria non viene letta |
++| Due pagine, o una pagina e un altro client, aperte dallo stesso indirizzo, una delle quali si chiude | ostserver tiene i diritti di un client per l'indirizzo del suo peer, e li toglie quando un client qualsiasi di quell'indirizzo se ne va. Gli ordini dell'altro, salvo `DU`, vengono allora rifiutati (« Client not granted for updates », inviato solo a quel client, in nessun log) | **Nulla**: un rifiuto. Il modulo non riceve mai gli ordini rifiutati |
++| Una posa avviata senza `sendModNewNumber()` (né `requestCapture()`, che lo chiama), per esempio direttamente con `sendNewNumber()` | La ricezione delle immagini di una camera si apre solo con `sendModNewNumber()` su `CCD_EXPOSURE`, per quella cattura, e si chiude quando la sua immagine arriva o la sua posa fallisce | **Nulla**: l'immagine non raggiunge mai il modulo |
++| `onOtherModuleEvent()` sovrascritto senza `listenToOtherModules()` | ostserver non inoltra al suo worker alcun evento di un altro modulo | **Nulla**: la sovrascrittura non viene mai chiamata (salvo per `nt`) |
++| Una sovrascrittura di `onAfterInit()` o di `updateProperty()` in un `IndiModule` che non chiama prima quella di `IndiModule` | Il lavoro proprio di `IndiModule` viene saltato: la connessione all'avvio (`startup`), le liste dei dispositivi a una connessione, la chiusura della ricezione di una cattura | **Nulla**: dispositivi assenti dalle sue liste, immagini di altre catture |
++| Il ciclo di eventi trattenuto più di 1 s (un lungo calcolo in un gestore) | Un `DU` attende 1 s il dump del modulo, poi dà il modulo `null`; i suoi ordini attendono | **Nulla**, ma una pagina che legge la voce del modulo come un oggetto incontra `null` |
++| Uno stato lasciato in `Error` | `isBusy()` è vero in `Error` come in `Busy` | **Nulla**: un modulo su richiesta non riposa mai |
++| Una chiamata a `saveOstPropertiesToFile()`, `sendDump()`, `requestProfile()` o `setProfile()` | Dichiarati negli header, definiti da nessuna parte: la libreria del modulo si compila, e il suo worker la carica senza risolverne i simboli | **Il worker**, alla chiamata: « symbol lookup error », codice d'uscita 127 |
++| `findGridRow()`, `getGridSize()` o un `getGrid*()` per indice su `mGlobalDatastore` | In un worker, `mGlobalDatastore` inoltra solo le tre letture per chiave; le altre leggono una copia locale vuota | **Nulla**: `-1`, `0` o valori vuoti, senza una parola |
++
++## API, e ciò che è interno
++
++**La regola**: un membro pubblico o protetto di `Basemodule`, di `IndiModule`, o delle due classi da cui `Basemodule` deriva, `DBManager` e `Datastore`, è **API** quando un modulo di OST lo chiama o lo sovrascrive, o quando la guida lo insegna come punto di estensione; altrimenti è **interno**. Dove la guida tratta un membro diversamente da questa regola, la sua riga lo dice, e perché. Ciò che queste classi ereditano da libindi (`INDI::BaseClient`) e da Qt (`QObject`) non è classificato: OST non lo versiona. Le sovrascritture di `INDI::BaseClient` proprie di `IndiModule`, dichiarate nel suo header, lo sono.
++
++Un membro interno non è una promessa: può cambiare o sparire senza preavviso. Chiamarlo da un modulo lega il modulo al codice di OST così com'è.
++
++| Membro | Classe | Stato | Perché |
++|---|---|---|---|
++| `Datastore()`, `~Datastore()` | `Datastore` | interno | costruiti e distrutti tramite quelli di `Basemodule`; nessun modulo li nomina |
++| `getModuleName()` | `Datastore`, `DBManager`, `Basemodule` | API | i moduli lo chiamano, la guida lo insegna (la convenzione del webroot); da chiamare, non da sovrascrivere: ogni messaggio del modulo è indicizzato su di esso |
++| `OnModuleEvent()` | `Datastore` | interno | vuoto, chiamato da nulla |
++| `setMetadata()` | `Datastore` | API | i moduli lo chiamano; la guida lo insegna ([Anatomia di un modulo]({{% relref "basics/overview.it.md" %}})) |
++| `getMetadata()`, `getAllMetadata()` | `Datastore` | interno | letti dalla descrizione e dal dump, da nessun modulo |
++| `getStore()` | `Datastore` | API | i moduli lo chiamano; la guida verifica una proprietà con esso; la verifica sicura di una chiave (Ciò che rompe) |
++| `getGlobLovs()`, `getGlovString()`, `createGlobLov()` | `Datastore` | interno | le liste proprie del framework (profili, dispositivi); un modulo dichiara le sue liste in JSON (`globallov`) |
++| `getProperty()` | `Datastore` | API | i moduli lo chiamano, la guida lo insegna; una chiave assente rompe il modulo (Ciò che rompe) |
++| `getEltBase()` | `Datastore` | interno | nessun modulo lo chiama, la guida non lo insegna: gli accessori tipizzati sono l'API |
++| `getEltString()`, `getEltInt()`, `getEltFloat()`, `getEltBool()`, `getEltLight()`, `getEltImg()`, `getEltVideo()`, `getEltPrg()`, `getEltDate()`, `getEltTime()`, `getEltDateTime()` | `Datastore` | API | i moduli li chiamano; il catalogo degli accessori della guida |
++| `getString()`, `getInt()`, `getFloat()`, `getBool()`, `getDate()`, `getTime()` | `Datastore` | API | i moduli li chiamano; il catalogo degli accessori della guida |
++| `createProperty()`, `deleteOstProperty()` | `Datastore` | API | i moduli creano e rimuovono proprietà con essi; la guida insegna `createProperty()` |
++| `loadOstPropertiesFromFile()` | `Datastore` | API | il costruttore di ogni modulo; la guida |
++| `saveOstPropertiesToFile()` | `Datastore` | interno | dichiarato, definito da nessuna parte |
++| `getProfile()` | `Datastore` | interno | nessun modulo lo chiama; un profilo si salva e si carica con `PS` e `PL` |
++| `logDebug()`, `logInfo()`, `logWarning()`, `logError()`, `logCritical()` | `Datastore` | API | i moduli li chiamano |
++| `logSignal`, `datastoreEvent` | `Datastore` | interno | segnali che il framework collega; un modulo emette tramite i suoi log e i suoi elementi |
++| `DBManager()`, `~DBManager()` | `DBManager` | interno | costruiti e distrutti tramite quelli di `Basemodule` |
++| `dbInit()` | `DBManager` | interno | il worker apre il database del modulo dopo il suo costruttore |
++| `getDbProfile()` | `DBManager` | API | il sequencer legge con esso il profilo salvato di un altro modulo |
++| `setDbProfile()`, `getDbProfiles()` | `DBManager` | interno | `saveProfile()` e le liste dei profili |
++| `searchCatalog()` | `DBManager` | API | il navigatore lo chiama |
++| `populateCatalog()` | `DBManager` | interno | nessun modulo lo chiama |
++| `getDbConfiguration()`, `getDbConfigurations()`, `saveDbConfiguration()`, `deleteDbConfiguration()`, `getDbOnDemandModules()`, `getGrants()`, `getIndiConfiguration()`, `getIndiConfigurations()`, `saveIndiConfiguration()`, `deleteIndiConfiguration()`, `getDbModuleLibs()`, `setDbModuleLib()`, `deleteDbModuleLib()` | `DBManager` | interno | il lavoro proprio di ostserver sul suo database; un modulo li eredita solo perché `Basemodule` deriva da `DBManager` |
++| `dbEvent` | `DBManager` | interno | un segnale che nulla emette |
++| `Basemodule()` | `Basemodule` | API | il costruttore base di ogni modulo; la guida |
++| `~Basemodule()` | `Basemodule` | interno | viene eseguito a una rimozione e a un riposo, mai a una caduta |
++| `setWebroot()`, `setMinFreePercent()`, `setGlobalDatastore()` | `Basemodule` | interno | il worker li imposta dopo il costruttore |
++| `getWebroot()`, `getMinFreePercent()` | `Basemodule` | API | i moduli li chiamano; la guida insegna `getWebroot()` |
++| `saveProfile()`, `loadProfile()`, `updateProfilesLov()`, `restoreValues()` | `Basemodule` | interno | `PS`, `PL`, l'avvio e il risveglio del worker; un master carica il profilo di un altro con `otherModuleRequestProfileLoad()` |
++| `getCurrentProfile()` | `Basemodule` | API | il sequencer lo chiama |
++| `getCurrentProfileChanged()` | `Basemodule` | interno | letto dal worker a un riposo |
++| `sendDump()` | `Basemodule` | interno | dichiarato, definito da nessuna parte; il `sendDump()` di una proprietà è un altro membro |
++| `killMe()` | `Basemodule` | interno | `MK` di un modulo nel processo di ostserver, dove resta solo il GlobalDatastore |
++| `getModuleInfo()` | `Basemodule` | interno | la sonda legge la descrizione con esso |
++| `getAvailableModuleLibs()` | `Basemodule` | interno | nessun modulo lo chiama; vuoto in un worker |
++| `getModuleLabel()` | `Basemodule` | interno | nessun modulo lo chiama |
++| `getClassName()` | `Basemodule` | API | il sequencer lo chiama |
++| `getHelpContent()` | `Basemodule` | interno | chiamato da nulla |
++| `declareFamily()` | `Basemodule` | API | la guida lo insegna ([Relazione master/slave]({{% relref "basics/master-slave.it.md" %}})); i moduli di OST dichiarano le loro tramite `defineMeAs*()` |
++| `getFamilies()`, `hasFamily()` | `Basemodule` | interno | letti dalla registrazione del worker |
++| `listenToOtherModules()` | `Basemodule` | API | il monitor, il pianificatore e il sequencer lo chiamano: senza di esso, nessun evento di un altro modulo |
++| `declareReportsItsState()` | `Basemodule` | API | sette moduli lo chiamano: senza di esso, il modulo non riposa mai |
++| `listensToOtherModules()`, `reportsItsState()`, `isBusy()` | `Basemodule` | interno | letti dal worker |
++| `readyForOrders()` | `Basemodule`, `IndiModule` | interno | virtuale, sovrascritto da nessun modulo; quello di `IndiModule` attende i suoi dispositivi |
++| `setResumingFromRest()`, `resumingFromRest()` | `Basemodule` | interno | il worker lo imposta, `IndiModule` lo legge |
++| `onAfterInit()` | `Basemodule`, `IndiModule` | API | sovrascritto da tre moduli; la sovrascrittura di un `IndiModule` chiama `IndiModule::onAfterInit()` |
++| `moduleStatusRequest`, `moduleStatusAnswer`, `loadOtherModule` | `Basemodule` | interno | segnali che nulla collega |
++| `moduleEvent`, `interModuleRequest` | `Basemodule` | interno | segnali che il worker inoltra; un modulo emette tramite i suoi elementi e `otherModule*()` |
++| `onDatastoreEvent()` | `Basemodule` | interno | lo slot proprio di `Basemodule` |
++| `onExternalEventRoot()` | `Basemodule` | interno | final; il worker lo chiama a ogni ordine; la guida dice di non chiamarlo né sovrascriverlo mai |
++| `onExternalEventBase()` | `Basemodule` | interno | virtuale, sovrascritto da nessun modulo; la guida lo colloca nella catena come la validazione propria del framework |
++| `onExternalEventIndi()` | `Basemodule`, `IndiModule` | interno | l'aggancio di `IndiModule`; sovrascritto da nessun modulo |
++| `onExternalEvent()` | `Basemodule` | API | il punto di estensione di ogni modulo; la guida |
++| `onOtherModuleEvent()` | `Basemodule` | API | sovrascritto dal monitor, dal pianificatore e dal sequencer; la guida; chiamato solo per un modulo che ascolta |
++| `onModuleQuery()`, `otherModuleQuery()` | `Basemodule` | API | il sequencer risponde, il pianificatore domanda |
++| `otherModuleSetValue()`, `otherModuleCreateLine()`, `otherModuleRequestPropertyDump()`, `otherModuleRequestProfileLoad()` | `Basemodule` | API | i master li chiamano; la guida insegna `otherModuleSetValue()` |
++| `giveMeAState()`, `giveMeAParms()` | `Basemodule` | API | i moduli li chiamano; la guida |
++| `setStateEvent()` | `Basemodule` | API | i moduli lo chiamano; la guida; senza `signals`, il worker cade (Ciò che rompe) |
++| `findGridRow()`, `getGridSize()` | `Basemodule` | interno | nessun modulo li chiama; su `mGlobalDatastore` in un worker, leggono una copia vuota |
++| `getGridString()`, `getGridFloat()`, `getGridInt()` | `Basemodule` | API | il sequencer legge con essi le proprie griglie; su `mGlobalDatastore`, solo la loro forma per chiave raggiunge ostserver |
++| `mGlobalDatastore` | `Basemodule` | interno | l'ottica, il luogo e l'equipaggiamento di `IndiModule` lo leggono; nessun modulo |
++| `atomicSaveJpeg()` | `Basemodule` | API | i moduli lo chiamano; la guida |
++| `IndiModule()` | `IndiModule` | API | il costruttore base di ogni `IndiModule`; la guida |
++| `~IndiModule()` | `IndiModule` | interno | come `~Basemodule()` |
++| `requestProfile()`, `setProfile()` | `IndiModule` | interno | dichiarati, definiti da nessuna parte |
++| `connectIndi()` | `IndiModule` | API | i moduli si collegano a INDI con esso |
++| `disconnectIndi()` | `IndiModule` | interno | nessun modulo lo chiama; lo fanno le azioni di server del modulo |
++| `serverDisconnected()` | `IndiModule` | interno | il callback di libindi, in cui `IndiModule` si ricollega; sovrascritto da nessun modulo |
++| `onNewDevice()`, `onRemoveDevice()`, `onNewProperty()`, `onRemoveProperty()`, `onUpdateProperty()` | `IndiModule` | API | i moduli li sovrascrivono; la guida |
++| `connectIndiTimer()`, `OnAfterIndiConnectIndiTimer()`, `OnStartupConnectDevices()` | `IndiModule` | interno | slot dei timer propri di `IndiModule` |
++| `onStretchModeChanged()`, `refreshPreview()` | `IndiModule` | API | lo stacker sovrascrive il primo, i moduli il secondo; la guida |
++| `_image`, `currentImage()`, `loadImageFromBlob()`, `loadImageFromFits()` | `IndiModule` | API | i moduli li usano; la guida; `currentImage()` prende l'immagine com'è alla chiamata, che una nuova immagine non sostituisce |
++| `mImageMutex` | `IndiModule` | interno | tenuto da `loadImageFromBlob()`, `loadImageFromFits()` e `currentImage()`; nessun modulo lo prende |
++| `findStars()`, `solveField()`, `releaseSolver()` | `IndiModule` | API | i moduli estraggono stelle e risolvono con essi, in `ostsolverhost`, un processo proprio del modulo avviato alla prima chiamata; `releaseSolver()` lo termina |
++| `_solver`, `mAnalysisImage` | `IndiModule` | API | ciò che `findStars()` e `solveField()` hanno trovato, e l'immagine su cui l'hanno trovato; i moduli li leggono una volta che un segnale qui sotto lo dice |
++| `starsFound`, `starsFindFailed`, `fieldSolved`, `fieldSolveFailed` | `IndiModule` | API | segnali della fine di `findStars()` e `solveField()`; i moduli li collegano, nessuno ancora `starsFindFailed` |
++| `connectAllDevices()`, `connectDevice()` | `IndiModule` | API | i moduli li chiamano; la guida insegna `connectDevice()` |
++| `disconnectAllDevices()`, `disconnectDevice()`, `loadDevicesConfs()` | `IndiModule` | interno | il lavoro proprio di `IndiModule`; nessun modulo li chiama |
++| `sendModNewNumber()`, `sendModNewSwitch()` | `IndiModule` | API | i moduli li chiamano; la guida |
++| `sendModNewText()` | `IndiModule` | API | nessun modulo lo chiama, ma la guida lo nomina con i suoi due fratelli (come `sendModNewString`, [Agire sul device]({{% relref "indi-modules/device-actions.it.md" %}})) |
++| `requestCapture()` | `IndiModule` | API | i moduli lo chiamano; la guida |
++| `setCaptureFormat()` | `IndiModule` | interno | `requestCapture()` lo chiama |
++| `getModNumber()`, `getModSwitch()` | `IndiModule` | API | i moduli li chiamano; la guida insegna `getModNumber()` |
++| `getModText()` | `IndiModule` | interno | nessun modulo lo chiama, la guida non lo insegna |
++| `frameSet()`, `frameReset()` | `IndiModule` | API | la guida insegna entrambi; i moduli chiamano `frameReset()` |
++| `createDeviceProperty()`, `refreshDeviceslovs()` | `IndiModule` | interno | `giveMeADevice()` e le liste dei dispositivi |
++| `defineMeAsFocuser()`, `defineMeAsGuider()`, `defineMeAsSequencer()`, `defineMeAsImager()`, `defineMeAsNavigator()`, `defineMeAsPlanner()` | `IndiModule` | API | i moduli li chiamano; la guida |
++| `isFocuser()`, `isGuider()`, `isSequencer()`, `isImager()`, `isNavigator()`, `isPlanner()` | `IndiModule` | API | nessun modulo li chiama, ma la guida li insegna con `defineMeAs*()` ([Le famiglie pronte all'uso]({{% relref "indi-modules/families.it.md" %}})) |
++| `isOptic()` | `IndiModule` | interno | nessun modulo lo chiama, la guida non lo nomina |
++| `getPixelSize()`, `getSampling()`, `setFocalLengthAndDiameter()` | `IndiModule` | API | i moduli li chiamano |
++| `giveMeADevice()`, `giveMeAnOptic()`, `giveMeAnImage()`, `giveMeAPreviewSwitch()`, `giveMeALocation()`, `giveMeAnActions()` | `IndiModule` | API | i moduli li chiamano; la guida ne insegna quattro |
++| `giveMeMountControls()`, `giveMeAFocuser()`, `giveMeCameraControls()` | `IndiModule` | API | i moduli li chiamano: i comandi della loro montatura, del loro focheggiatore e della loro camera rispecchiati tra le loro proprietà |
++| `disableMountControls()`, `enableMountControls()`, `disableFocusControls()`, `enableFocusControls()`, `disableCameraControls()`, `enableCameraControls()` | `IndiModule` | API | i moduli li chiamano mentre una loro routine pilota il dispositivo; nessun modulo chiama ancora quelli della camera |
++| `giveMeAnEquipment()`, `giveMeATarget()` | `IndiModule` | interno | nessun modulo li chiama, la guida non li insegna |
++| `updateProperty()` | `IndiModule` | API | sovrascritto dai moduli, che chiamano prima `IndiModule::updateProperty()`; la guida |
++| `askedFrameReset`, `requestCaptureDone` | `IndiModule` | interno | segnali che nulla collega |
++
++## La politica di versione
++
++**La regola**: un cambiamento che aggiunge all'API (un membro, un parametro con un valore predefinito) è compatibile. Un cambiamento che rimuove o modifica un membro dell'API (il suo nome, i suoi parametri, ciò che fa) rompe i moduli che lo usano. Un membro dell'API viene prima deprecato, con il termine prima della sua rimozione annunciato, poi rimosso. Un membro interno può cambiare in qualsiasi momento.
++
++**Ciò che il codice ha per essa: ancora nulla.**
++
++- Non esiste una versione dell'API dei moduli: una libreria di modulo viene caricata e il suo `initialize` chiamato senza alcuna verifica di ciò contro cui è stata compilata.
++- Nulla segna un membro come deprecato negli header.
++- Ciò che è versionato è la busta tra ostserver e `ost-worker` ([la sua pagina]({{% relref "../dev-worker/_index.it.md" %}})), che lega quei due programmi, non la libreria di un modulo. Le descrizioni delle librerie vengono rilette quando la versione di OST cambia; è una cache, non una verifica.
++
++La regola vincola quindi chi cambia queste classi: nulla nel codice la fa rispettare, né dice all'autore di un modulo che è stata infranta.
++
++## Dove la guida dice altro
++
++La guida è stata scritta quando i moduli giravano nel processo di ostserver. Queste righe non dicono più ciò che fa OST:
++
++| Pagina | La guida dice | OST fa |
++|---|---|---|
++| [Anatomia di un modulo]({{% relref "basics/overview.it.md" %}}), il suo primo paragrafo | un modulo è una libreria « caricata dinamicamente dal server » | è caricata da `ost-worker`, in un processo suo per ogni modulo; ostserver non carica alcuna libreria di modulo |
++| [Anatomia di un modulo]({{% relref "basics/overview.it.md" %}}), « La catena di eventi » | quando un client scrive un valore, « il server chiama » i tre metodi in ordine | ostserver inoltra l'ordine al worker del modulo, che chiama `onExternalEventRoot()`; la catena stessa è invariata. Per un modulo a riposo, l'ordine è tenuto fino al suo ritorno |
++| [Il catalogo dei tipi]({{% relref "basics/types.it.md" %}}), il riquadro su `getWebroot()` | « Il controller chiama `setWebroot()` » solo dopo il costruttore | lo chiama il worker, dopo il costruttore: il consiglio vale. Una sonda non lo chiama mai |
++| [Relazione master/slave]({{% relref "basics/master-slave.it.md" %}}), il suo ultimo riquadro | « Il controller diffonde l'evento di qualsiasi modulo a tutti i moduli caricati — non esiste alcuna sottoscrizione esplicita da fare » | gli eventi raggiungono solo i moduli che hanno chiamato `listenToOtherModules()`, e mai un cambio di lista (`lc`); l'esempio `HelloMaster` non ne riceverebbe nessuno |
++| [Catturare un'immagine]({{% relref "indi-modules/capture.it.md" %}}), « Richiedere la capture » | `requestCapture()` attiva la ricezione dei BLOB del device (`setBLOBMode(B_ALSO, ...)`) | sì, solo per quella cattura: la ricezione si chiude quando la sua immagine arriva o la sua posa fallisce, e le immagini delle catture degli altri moduli non raggiungono il modulo |
++| [Catturare un'immagine]({{% relref "indi-modules/capture.it.md" %}}), il riquadro su `ImgStats()` | il modulo `Focus` del core analizza le sue immagini « tramite la propria istanza della classe `Solver` (`libs/solver.cpp`) » | estrae le sue stelle con `StarExtractor` (`libs/starextractor.cpp`, su SEP); `Solver` non è più nella libreria di base, ma in una libreria statica della compilazione di OST, che OST non installa |
+-- 
+2.53.0
+

@@ -1,0 +1,1091 @@
+From 36cee7e3c239f48a46d9a188b24e675b6b004c3e Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Tue, 10 Nov 2026 16:45:39 +0100
+Subject: [PATCH] doc: the envelope between ostserver and its workers
+
+Problem: the envelope a module's worker speaks with ostserver is written
+nowhere but in the code; the code points to a design note that is not in the
+tree. A worker that is not ost-worker, or not written in Qt, has nothing to
+go by.
+
+Fix: documentation/content/dev/dev-worker/, in the five languages of OST's
+documentation: the worker's process and its arguments, the socket and the
+framing, the version and the refusal, the order of a session, and each
+message - its meaning, its fields and their types, when it is sent, what its
+receiver does. moduleworker.h and moduleprocessproxy.h point to it.
+
+Verification: OST's bench, tests/envelope_doc.py, played by bench.sh after
+the series: each type of the envelope is named on its page in each language.
+Without this patch, no page.
+
+Rebased on 2579a243 without change.
+
+Lot: L5
+Depends on: L5.3 05-core-module-boundary/03-one-versioned-envelope.patch (the envelope)
+Depends on: L5.9 05-core-module-boundary/09-dump-answer-to-its-request.patch (the id of requestDump, the version 2)
+---
+ .../content/dev/dev-worker/_index.de.md       | 194 ++++++++++++++++++
+ .../content/dev/dev-worker/_index.en.md       | 194 ++++++++++++++++++
+ .../content/dev/dev-worker/_index.es.md       | 194 ++++++++++++++++++
+ .../content/dev/dev-worker/_index.fr.md       | 194 ++++++++++++++++++
+ .../content/dev/dev-worker/_index.it.md       | 194 ++++++++++++++++++
+ src/moduleprocessproxy.h                      |   6 +-
+ src/moduleworker.h                            |  13 +-
+ 7 files changed, 979 insertions(+), 10 deletions(-)
+ create mode 100644 documentation/content/dev/dev-worker/_index.de.md
+ create mode 100644 documentation/content/dev/dev-worker/_index.en.md
+ create mode 100644 documentation/content/dev/dev-worker/_index.es.md
+ create mode 100644 documentation/content/dev/dev-worker/_index.fr.md
+ create mode 100644 documentation/content/dev/dev-worker/_index.it.md
+
+diff --git a/documentation/content/dev/dev-worker/_index.de.md b/documentation/content/dev/dev-worker/_index.de.md
+new file mode 100644
+index 00000000..1cfe7b2a
+--- /dev/null
++++ b/documentation/content/dev/dev-worker/_index.de.md
+@@ -0,0 +1,194 @@
++---
++title: Modul-Worker
++weight: 30
++description: "Der Umschlag zwischen ostserver und dem Worker-Prozess eines Moduls: Rahmung, Version, Nachrichten, Argumente"
++---
++
++Jedes Modul läuft in einem eigenen Prozess, seinem **Worker**: ostserver startet einen für jedes Modul, das er lädt, und spricht mit ihm über einen lokalen Socket. Was sie einander sagen, ist der **Umschlag** (die *envelope*), hier beschrieben für alle, die einen Worker schreiben, mit Qt oder ohne. Im Code von OST ist jede Nachricht genau einmal definiert, in `src/moduleenvelope.h`, und beide Seiten bauen und lesen sie von dort.
++
++---
++
++## Der Prozess des Workers
++
++ostserver startet `ost-worker`, neben ihm installiert, mit diesen Argumenten (`--name=wert`):
++
++| Argument | Wert |
++|---|---|
++| `--module-worker-lib` | die Bibliothek des Moduls, wie `ML` sie nennt (`inspector` lädt `libostinspector`) |
++| `--module-worker-name` | der Name des Moduls (seine Bezeichnung ohne Leerzeichen): der Schlüssel seiner Nachrichten |
++| `--module-worker-label` | seine Bezeichnung |
++| `--module-worker-profile` | das Profil, das es beim Start lädt |
++| `--module-worker-socket` | der Name des lokalen Sockets, mit dem es sich verbindet (unten) |
++| `--webroot` | der Ordner der Dateien, die es veröffentlicht |
++| `--dbpath` | der Ordner der Datenbank von OST |
++| `--minfree` | der freie Speicherplatz in Prozent, unter dem es kein Bild schreibt |
++| `--module-worker-resume` | vorhanden, wenn der Worker aus einer Ruhe zurückkommt (unten, `ready`) |
++| `--module-worker-restore` | eine JSON-Datei der wiederherzustellenden Werte, von ostserver geschrieben, zu lesen und dann zu löschen (unten, `restAnswer`) |
++
++ostserver startet immer `ost-worker`: ein Worker, der als anderes Programm geschrieben ist, wird von OST heute nicht gestartet.
++
++## Der Socket und die Rahmung
++
++- **Der Socket**: ostserver lauscht auf einem lokalen Qt-Server mit dem Namen aus `--module-worker-socket`. Unter Linux ist es ein Unix-Domain-Socket im Stream-Modus, dessen Pfad dieser Name im temporären Verzeichnis von ostserver ist (`$TMPDIR` oder `/tmp`), es sei denn, der Name ist selbst ein absoluter Pfad. Der Worker verbindet sich einmal, bei seinem Start.
++- **Die Rahmung**: ein JSON-Objekt pro Zeile, in UTF-8, in beide Richtungen. Jede Nachricht wird kompakt geschrieben (kein roher Zeilenumbruch darin), gefolgt von einem `\n`. Der Leser teilt das Empfangene an `\n`; eine leere Zeile wird übersprungen; eine Zeile, die kein JSON-Objekt ist, wird ignoriert.
++- **Sonst nichts**: kein Längenpräfix, kein Kopf, keine Bestätigung. Eine Nachricht unbekannter Art wird ignoriert.
++
++## Die Version und die Ablehnung
++
++Die erste Nachricht eines Workers ist `register`, und ihr Feld `envelope` ist die Version des Umschlags, die er spricht. **Die aktuelle Version ist 2.** ostserver vergleicht sie mit seiner eigenen:
++
++- dieselbe: der Worker wird registriert;
++- eine andere (oder keine: ein Worker, der älter als die Version ist, hat Version 0): der Worker wird **abgelehnt**. ostserver protokolliert es als Fehler und nennt beide Versionen; das Modul wird nicht registriert (keine Liste der geladenen Module nennt es, ein `DU` lässt es aus); ostserver sendet `terminate`, und das Ende des Workers gilt nicht als Absturz: **nichts startet ihn wieder**, weder der Neustart nach einem Absturz noch das Wecken eines Moduls auf Abruf. Das Modul bleibt in der Konfiguration von ostserver (ein `CS` speichert es), ein an es gerichteter Befehl wird protokolliert und nicht zugestellt, `MK` entfernt es, und das nächste `ML` oder `CL` startet wieder einen Worker.
++
++Die Version ändert sich, wenn sich eine Nachricht, ein Feld oder seine Bedeutung ändert. Version 2 hat die `id` von `requestDump` und `dumpAnswer` hinzugefügt.
++
++## Der Ablauf einer Sitzung
++
++1. ostserver startet den Worker; der Worker lädt sein Modul und verbindet sich.
++2. Der Worker sendet `register`, dann den vollständigen Dump des Moduls als Modulereignis `aa`: er kündigt das Modul allen Clients an.
++3. Danach, in beliebiger Reihenfolge: die Ereignisse des Moduls, seine Protokollzeilen, seine Anfragen an andere Module, die Befehle und Anfragen von ostserver.
++4. Das Ende: `terminate`, der von ostserver geschlossene Socket (der Worker beendet sich dann), oder eine Ruhe (`rest`, `restAnswer`).
++
++## Vom Worker an ostserver
++
++### `register`
++
++Die Identität des Workers und was er spricht; zuerst, einmal.
++
++| Feld | Typ | |
++|---|---|---|
++| `evt` | Zeichenkette | `"register"` |
++| `envelope` | Ganzzahl | die Version des Umschlags |
++| `module` | Zeichenkette | der Name des Moduls |
++| `className` | Zeichenkette | seine Klasse (`Inspector`) |
++| `lib` | Zeichenkette | seine Bibliothek, wie empfangen |
++| `profile` | Zeichenkette | das Profil, auf dem es läuft |
++| `families` | Array von Zeichenketten | die Familien, die es erklärt (`guiding`...) |
++| `listens` | Boolean | ob es die Ereignisse der anderen Module liest: nur dann sendet ostserver ihm `otherModuleEvent` |
++| `reports` | Boolean | ob es sagt, wann es arbeitet (sein Zustand): nur dann kann es ruhen |
++
++ostserver prüft die Version (oben), fügt das Modul dann den Listen der geladenen Module und Familien hinzu und behält sein Profil, das ein `CS` speichert.
++
++### Das Modulereignis
++
++Ein Ereignis des Moduls (ein Wert, eine Eigenschaft, eine Liste, ein Profil...), mit dem, was die Clients davon erhalten, und dem, was die anderen Module davon erhalten, beides vom Worker gebaut.
++
++| Feld | Typ | |
++|---|---|---|
++| `evt` | Zeichenkette | das Ereignis, wie OST es nennt (`"ev-set one element value/min/max/format "`) |
++| `evtInt` | Ganzzahl | dasselbe als Zahl, OSTs `EvType`: `zz` 0, `aa` 1, `ap` 2, `av` 3, `pr` 4, `ee` 5, `ea` 6, `ev` 7, `el` 8, `ps` 9, `gc` 10, `gu` 11, `gd` 12, `gr` 13, `lc` 14, `lu` 15, `ld` 16, `dp` 17, `de` 18, `dm` 19, `am` 20, `fs` 21, `fl` 22, `fc` 23, `uc` 24, `qa` 25, `nt` 26 |
++| `module`, `prop`, `elt` | Zeichenkette | das Modul, die Eigenschaft und das Element, die es nennt (leer, wenn keines) |
++| `line` | Ganzzahl | die Rasterzeile, für `gu`; sonst 0 |
++| `profile` | Zeichenkette | nur `fl` und `fs`: das aktuelle Profil des Moduls |
++| `dump` | Objekt | nur `aa`: der vollständige Dump des Moduls, wie ein `DU` ihn gibt |
++| `clientJson` | Objekt | die Nachricht, die jeder Client erhält, unverändert: `{"<evt>": {"<module>": <der Dump des Ereignisses durch das Modul>}}` (siehe die Client-Nachrichten) |
++| `otherEvtModule`, `otherEvtProp`, `otherEvtElt` | Zeichenkette | was die anderen Module erhalten: das Modul, die Eigenschaft (für `dp` die entfernte Eigenschaft), das Element |
++| `otherEvtLine` | Ganzzahl | die Rasterzeile, für `gu` |
++| `otherEvtPayload` | beliebig | die Nutzlast, die die anderen Module erhalten: der Name des Moduls für `dm`; der Zustand der Eigenschaft (eine Ganzzahl) für `ps`; nichts für `dp`; die Eigenschaft allein (ihr Dump, ohne das umgebende `{"p": ...}`) für `de`, `ee`, `gc`, `gu`, `gd`, `gr`, `aa`, `ev`, `el`, `ap`, `ea`; sonst der Dump des Ereignisses durch das Modul |
++
++ostserver sendet `clientJson` an jeden Client, behält das Profil eines `fl` oder `fs` (und aktualisiert die Profile nach einem `fs`) und leitet das Ereignis an jedes Modul weiter, das zuhört (`otherModuleEvent`, außer `lc`, das nie weitergeleitet wird).
++
++### `log`
++
++Eine Protokollzeile des Moduls.
++
++| Feld | Typ | |
++|---|---|---|
++| `cmd` | Zeichenkette | `"log"` |
++| `level` | Ganzzahl | 0 Debug, 1 Info, 2 Warnung, 3 Fehler, 4 kritisch |
++| `message` | Zeichenkette | der Text, seine Argumente als `%1`, `%2`... |
++| `args` | Array | die Argumente |
++| `context` | Zeichenkette | der Name des Moduls |
++
++ostserver schreibt sie in sein Protokoll und sendet sie an die Clients.
++
++### `interModuleRequest`
++
++Das Modul wendet sich an ein anderes Modul (ein gesetzter Wert, eine Aktion...): dieselben Felder wie ein Befehl (unten) und `"cmd": "interModuleRequest"`. ostserver leitet sie an das in `mod` genannte Modul weiter; gibt es keines, erhält der Worker ein `otherModuleEvent` `nt` (26), das das Ziel nennt.
++
++### `dumpAnswer`
++
++| Feld | Typ | |
++|---|---|---|
++| `cmd` | Zeichenkette | `"dumpAnswer"` |
++| `id` | Ganzzahl | die `id` des `requestDump`, auf das sie antwortet |
++| `dump` | Objekt | der vollständige Dump des Moduls, jetzt |
++
++Sofort auf ein `requestDump` gesendet. ostserver wartet 1 s auf die Antwort mit seiner id; eine Antwort mit einer anderen id (verspätet zu einer früheren Anfrage) wird ignoriert.
++
++### `globalDatastoreGridQuery`
++
++Das Modul liest ein Raster des GlobalDatastore (ein Gerät, einen Standort...).
++
++| Feld | Typ | |
++|---|---|---|
++| `cmd` | Zeichenkette | `"globalDatastoreGridQuery"` |
++| `fn` | Zeichenkette | `"string"`, `"float"` oder `"int"`: der gelesene Typ |
++| `prop`, `col` | Zeichenkette | das Raster und seine Spalte |
++| `keyCol`, `keyValue` | Zeichenkette | die Spalte des Schlüssels und der Wert des Schlüssels |
++
++ostserver antwortet sofort mit `globalDatastoreGridAnswer`. Eine Anfrage nach der anderen; der Worker wartet höchstens 1 s.
++
++### `restAnswer`
++
++Die Antwort auf `rest`.
++
++| Feld | Typ | |
++|---|---|---|
++| `cmd` | Zeichenkette | `"restAnswer"` |
++| `accepted` | Boolean | ob der Worker ruht |
++| `retryMs` | Ganzzahl | abgelehnt: wann erneut zu fragen ist, in ms |
++| `dump` | Objekt | angenommen: der vollständige Dump des Moduls, den ein `DU` gibt, solange kein Worker läuft |
++| `restore` | Objekt | angenommen: seine Werte, `{"profile": <die Werte seines Profils>, "changed": <Boolean, das Profil seit dem Laden oder Speichern geändert>, "extra": {<Eigenschaft>: {<Element>: <Wert>}}}` für die Eigenschaften, die die Seiten schreiben und die kein Profil behält |
++
++Angenommen, beendet sich der Worker gleich danach; ostserver behält `dump` und `restore` und gibt `restore` dem nächsten Worker in der Datei `--module-worker-restore` zurück. Abgelehnt, läuft das Modul weiter, und ostserver fragt später erneut.
++
++### `ready`
++
++`{"cmd": "ready"}`, einmal, von einem mit `--module-worker-resume` gestarteten Worker, wenn sein Modul Befehle annehmen kann (verbunden, seine Geräte zurück). ostserver stellt dann die zurückgehaltenen Befehle in ihrer Reihenfolge zu. Ohne es binnen 30 s gilt der Worker als abgestürzt.
++
++## Von ostserver an den Worker
++
++### Der Befehl
++
++Ein Befehl für das Modul (der eines Clients oder die Anfrage eines anderen Moduls): kein `cmd`.
++
++| Feld | Typ | |
++|---|---|---|
++| `ev` | Zeichenkette | der Befehl, wie ein Client ihn schreibt: `SV`, `SA`, `PL`, `PS`, `GC`, `GU`, `GD`, `GR`, `GH`, `GB`, `GF`, `QY`, `DP`... |
++| `mod` | Zeichenkette | das Modul |
++| `prpkey`, `eltkey`, `lovkey` | Zeichenkette | die Eigenschaft, das Element, die Liste |
++| `line` | Ganzzahl | die Rasterzeile |
++| `data` | Objekt | die Daten des Befehls, wie ein Client sie sendet |
++
++Der Worker übergibt ihn seinem Modul (`onExternalEventRoot()`).
++
++### `otherModuleEvent`
++
++Das Ereignis eines anderen Moduls, an einen Worker, dessen `register` `listens` angab; und `nt` an ein Modul, dessen Anfrage kein Ziel fand.
++
++| Feld | Typ | |
++|---|---|---|
++| `cmd` | Zeichenkette | `"otherModuleEvent"` |
++| `evt` | Ganzzahl | das Ereignis (`EvType`, oben) |
++| `mod`, `prp`, `elt` | Zeichenkette | das Modul, die Eigenschaft, das Element |
++| `data` | beliebig | die Nutzlast (`otherEvtPayload`, oben; für `nt` die Anfrage) |
++| `line` | Ganzzahl | die Rasterzeile |
++
++Der Worker übergibt es seinem Modul (`onOtherModuleEvent()`).
++
++### `requestDump`
++
++`{"cmd": "requestDump", "id": <Ganzzahl>}`: der vollständige Dump des Moduls jetzt, für das `DU` eines Clients. Der Worker antwortet mit `dumpAnswer` und derselben `id`. Die ids wachsen bei jeder Anfrage um eins.
++
++### `globalDatastoreGridAnswer`
++
++`{"cmd": "globalDatastoreGridAnswer", "value": <Zeichenkette oder Zahl>}`: der Wert, nach dem ein `globalDatastoreGridQuery` gefragt hat.
++
++### `rest`
++
++`{"cmd": "rest", "afterMs": <Ganzzahl>}`, an ein Modul auf Abruf, das ruhen kann (`reports` wahr, `listens` falsch): ruhen, wenn das Modul seit `afterMs` nichts getan hat. Der Worker antwortet mit `restAnswer`.
++
++### `terminate`
++
++`{"cmd": "terminate"}`: das Modul wird entladen, ostserver hält an, oder der Worker wird abgelehnt. Der Worker beendet sich; nach 2 s beendet ostserver ihn. Ein Worker, dessen Socket sich schließt, beendet sich ebenfalls.
+diff --git a/documentation/content/dev/dev-worker/_index.en.md b/documentation/content/dev/dev-worker/_index.en.md
+new file mode 100644
+index 00000000..cd308c77
+--- /dev/null
++++ b/documentation/content/dev/dev-worker/_index.en.md
+@@ -0,0 +1,194 @@
++---
++title: Module workers
++weight: 30
++description: "The envelope between ostserver and a module's worker process: framing, version, messages, arguments"
++---
++
++Every module runs in a process of its own, its **worker**: ostserver starts one for each module it loads, and talks to it over a local socket. What they say to each other is the **envelope**, described here for anyone writing a worker, in Qt or not. In OST's code, each message is defined once, in `src/moduleenvelope.h`, and both sides build and read it from there.
++
++---
++
++## The worker's process
++
++ostserver starts `ost-worker`, installed beside it, with these arguments (`--name=value`):
++
++| Argument | Value |
++|---|---|
++| `--module-worker-lib` | the module's library, as `ML` names it (`inspector` loads `libostinspector`) |
++| `--module-worker-name` | the module's name (its label without spaces): the key of its messages |
++| `--module-worker-label` | its label |
++| `--module-worker-profile` | the profile it loads at its start |
++| `--module-worker-socket` | the name of the local socket to connect to (below) |
++| `--webroot` | the folder of the files it publishes |
++| `--dbpath` | the folder of OST's database |
++| `--minfree` | the free disk space, in percent, under which it writes no image |
++| `--module-worker-resume` | present when the worker comes back from a rest (below, `ready`) |
++| `--module-worker-restore` | a JSON file of the values to restore, written by ostserver, to read then delete (below, `restAnswer`) |
++
++ostserver always starts `ost-worker`: a worker written as another executable is not started by OST today.
++
++## The socket and the framing
++
++- **The socket**: ostserver listens on a Qt local server named by `--module-worker-socket`. On Linux it is a Unix-domain stream socket whose path is that name in ostserver's temporary directory (`$TMPDIR`, or `/tmp`), unless the name is itself an absolute path. The worker connects to it once, at its start.
++- **The framing**: one JSON object per line, UTF-8, in both directions. Each message is written compactly (no raw newline inside), then a `\n`. A reader splits what it receives on `\n`; an empty line is skipped; a line that is not a JSON object is ignored.
++- **Nothing else**: no length prefix, no header, no acknowledgement. A message whose kind is unknown is ignored.
++
++## The version, and the refusal
++
++The first message a worker sends is `register`, and its field `envelope` is the version of the envelope it speaks. **The current version is 2.** ostserver compares it with its own:
++
++- the same: the worker is registered;
++- another (or none: a worker older than the version is version 0): the worker is **refused**. ostserver logs it as an error, naming both versions; the module is not registered (no list of loaded modules names it, a `DU` leaves it out); ostserver sends `terminate`, and the end of the worker is not taken for a fall: **nothing starts it again**, neither the restart of a fall nor the wake of a module on demand. The module stays in ostserver's configuration (a `CS` saves it), an order addressed to it is logged and not delivered, `MK` removes it, and the next `ML` or `CL` starts a worker again.
++
++The version changes when a message, a field or its meaning changes. Version 2 added the `id` of `requestDump` and `dumpAnswer`.
++
++## The order of a session
++
++1. ostserver starts the worker; the worker loads its module and connects.
++2. The worker sends `register`, then the module's full dump as a module event `aa`: it announces the module to every client.
++3. Then, in any order: the module's events, its logs, its requests to other modules, ostserver's orders and requests.
++4. The end: `terminate`, the socket closed by ostserver (the worker then exits), or a rest (`rest`, `restAnswer`).
++
++## From the worker to ostserver
++
++### `register`
++
++The worker's identity and what it speaks; first, once.
++
++| Field | Type | |
++|---|---|---|
++| `evt` | string | `"register"` |
++| `envelope` | integer | the version of the envelope |
++| `module` | string | the module's name |
++| `className` | string | its class (`Inspector`) |
++| `lib` | string | its library, as received |
++| `profile` | string | the profile it runs on |
++| `families` | array of strings | the families it declares (`guiding`...) |
++| `listens` | boolean | whether it reads the other modules' events: only then does ostserver send it `otherModuleEvent` |
++| `reports` | boolean | whether it says when it works (its state): only then can it rest |
++
++ostserver checks the version (above), then adds the module to the lists of loaded modules and families and keeps its profile, which a `CS` saves.
++
++### The module event
++
++One event of the module (a value, a property, a list, a profile...), with what the clients receive of it and what the other modules receive of it, both built by the worker.
++
++| Field | Type | |
++|---|---|---|
++| `evt` | string | the event as OST names it (`"ev-set one element value/min/max/format "`) |
++| `evtInt` | integer | the same as a number, OST's `EvType`: `zz` 0, `aa` 1, `ap` 2, `av` 3, `pr` 4, `ee` 5, `ea` 6, `ev` 7, `el` 8, `ps` 9, `gc` 10, `gu` 11, `gd` 12, `gr` 13, `lc` 14, `lu` 15, `ld` 16, `dp` 17, `de` 18, `dm` 19, `am` 20, `fs` 21, `fl` 22, `fc` 23, `uc` 24, `qa` 25, `nt` 26 |
++| `module`, `prop`, `elt` | string | the module, the property and the element it names (empty when none) |
++| `line` | integer | the grid line, for `gu`; 0 otherwise |
++| `profile` | string | `fl` and `fs` only: the module's current profile |
++| `dump` | object | `aa` only: the module's full dump, as a `DU` gives it |
++| `clientJson` | object | the message every client receives, as it is: `{"<evt>": {"<module>": <the module's dump of the event>}}` (see the client messages) |
++| `otherEvtModule`, `otherEvtProp`, `otherEvtElt` | string | what the other modules receive: the module, the property (for `dp`, the property removed), the element |
++| `otherEvtLine` | integer | the grid line, for `gu` |
++| `otherEvtPayload` | any | the payload the other modules receive: the module's name for `dm`; the property's state (an integer) for `ps`; nothing for `dp`; the property alone (its dump, without the `{"p": ...}` around it) for `de`, `ee`, `gc`, `gu`, `gd`, `gr`, `aa`, `ev`, `el`, `ap`, `ea`; the module's dump of the event otherwise |
++
++ostserver sends `clientJson` to every client, keeps the profile of a `fl` or `fs` (and refreshes the profiles after a `fs`), and relays the event to every module that listens (`otherModuleEvent`, but `lc`, never relayed).
++
++### `log`
++
++A log line of the module.
++
++| Field | Type | |
++|---|---|---|
++| `cmd` | string | `"log"` |
++| `level` | integer | 0 debug, 1 info, 2 warning, 3 error, 4 critical |
++| `message` | string | the text, its arguments as `%1`, `%2`... |
++| `args` | array | the arguments |
++| `context` | string | the module's name |
++
++ostserver writes it to its log and sends it to the clients.
++
++### `interModuleRequest`
++
++The module asks another module (a value set, an action...): the same fields as an order (below), and `"cmd": "interModuleRequest"`. ostserver routes it to the module named by `mod`; if there is none, the worker receives an `otherModuleEvent` `nt` (26) that names the target.
++
++### `dumpAnswer`
++
++| Field | Type | |
++|---|---|---|
++| `cmd` | string | `"dumpAnswer"` |
++| `id` | integer | the `id` of the `requestDump` it answers |
++| `dump` | object | the module's full dump, now |
++
++Sent at once on a `requestDump`. ostserver waits 1 s for the answer with its id; an answer with another id (one that came late to an earlier request) is ignored.
++
++### `globalDatastoreGridQuery`
++
++The module reads a grid of the GlobalDatastore (a device, a site...).
++
++| Field | Type | |
++|---|---|---|
++| `cmd` | string | `"globalDatastoreGridQuery"` |
++| `fn` | string | `"string"`, `"float"` or `"int"`: the type read |
++| `prop`, `col` | string | the grid and its column |
++| `keyCol`, `keyValue` | string | the column of the key and the key's value |
++
++ostserver answers at once with `globalDatastoreGridAnswer`. One query at a time; the worker waits 1 s at most.
++
++### `restAnswer`
++
++The answer to `rest`.
++
++| Field | Type | |
++|---|---|---|
++| `cmd` | string | `"restAnswer"` |
++| `accepted` | boolean | whether the worker rests |
++| `retryMs` | integer | refused: when to ask again, in ms |
++| `dump` | object | accepted: the module's full dump, which a `DU` gives while no worker runs |
++| `restore` | object | accepted: its values, `{"profile": <its profile's values>, "changed": <boolean, the profile changed since loaded or saved>, "extra": {<property>: {<element>: <value>}}}` for the properties the pages write that no profile keeps |
++
++Accepted, the worker exits right after it; ostserver keeps `dump` and `restore`, and gives `restore` back to the next worker in the file `--module-worker-restore`. Refused, the module goes on, and ostserver asks again later.
++
++### `ready`
++
++`{"cmd": "ready"}`, once, from a worker started with `--module-worker-resume`, when its module can take orders (connected, its devices back). ostserver then delivers the orders it held, in order. Without it within 30 s, the worker is taken for fallen.
++
++## From ostserver to the worker
++
++### The order
++
++An order for the module (a client's, or another module's request): no `cmd`.
++
++| Field | Type | |
++|---|---|---|
++| `ev` | string | the order, as a client writes it: `SV`, `SA`, `PL`, `PS`, `GC`, `GU`, `GD`, `GR`, `GH`, `GB`, `GF`, `QY`, `DP`... |
++| `mod` | string | the module |
++| `prpkey`, `eltkey`, `lovkey` | string | the property, the element, the list |
++| `line` | integer | the grid line |
++| `data` | object | the order's data, as a client sends it |
++
++The worker hands it to its module (`onExternalEventRoot()`).
++
++### `otherModuleEvent`
++
++Another module's event, to a worker whose `register` said `listens`; and `nt` to a module whose request found no target.
++
++| Field | Type | |
++|---|---|---|
++| `cmd` | string | `"otherModuleEvent"` |
++| `evt` | integer | the event (`EvType`, above) |
++| `mod`, `prp`, `elt` | string | the module, the property, the element |
++| `data` | any | the payload (`otherEvtPayload`, above; for `nt`, the request) |
++| `line` | integer | the grid line |
++
++The worker hands it to its module (`onOtherModuleEvent()`).
++
++### `requestDump`
++
++`{"cmd": "requestDump", "id": <integer>}`: the module's full dump now, for a client's `DU`. The worker answers with `dumpAnswer` and the same `id`. The ids grow by one at each request.
++
++### `globalDatastoreGridAnswer`
++
++`{"cmd": "globalDatastoreGridAnswer", "value": <string or number>}`: the value a `globalDatastoreGridQuery` asked for.
++
++### `rest`
++
++`{"cmd": "rest", "afterMs": <integer>}`, to a module on demand that can rest (`reports` true, `listens` false): rest, if the module has done nothing for `afterMs`. The worker answers with `restAnswer`.
++
++### `terminate`
++
++`{"cmd": "terminate"}`: the module is unloaded, ostserver stops, or the worker is refused. The worker exits; after 2 s ostserver ends it. A worker whose socket closes exits too.
+diff --git a/documentation/content/dev/dev-worker/_index.es.md b/documentation/content/dev/dev-worker/_index.es.md
+new file mode 100644
+index 00000000..fed428dc
+--- /dev/null
++++ b/documentation/content/dev/dev-worker/_index.es.md
+@@ -0,0 +1,194 @@
++---
++title: Workers de los módulos
++weight: 30
++description: "El sobre entre ostserver y el proceso worker de un módulo: encuadre, versión, mensajes, argumentos"
++---
++
++Cada módulo se ejecuta en un proceso propio, su **worker**: ostserver lanza uno por cada módulo que carga y le habla por un socket local. Lo que se dicen es el **sobre** (la *envelope*), descrito aquí para quien escribe un worker, con Qt o sin él. En el código de OST, cada mensaje se define una sola vez, en `src/moduleenvelope.h`, y ambos lados lo construyen y lo leen desde ahí.
++
++---
++
++## El proceso del worker
++
++ostserver lanza `ost-worker`, instalado a su lado, con estos argumentos (`--nombre=valor`):
++
++| Argumento | Valor |
++|---|---|
++| `--module-worker-lib` | la biblioteca del módulo, tal como `ML` la nombra (`inspector` carga `libostinspector`) |
++| `--module-worker-name` | el nombre del módulo (su etiqueta sin espacios): la clave de sus mensajes |
++| `--module-worker-label` | su etiqueta |
++| `--module-worker-profile` | el perfil que carga al arrancar |
++| `--module-worker-socket` | el nombre del socket local al que conectarse (más abajo) |
++| `--webroot` | la carpeta de los archivos que publica |
++| `--dbpath` | la carpeta de la base de datos de OST |
++| `--minfree` | el espacio libre en disco, en porcentaje, por debajo del cual no escribe ninguna imagen |
++| `--module-worker-resume` | presente cuando el worker vuelve de un reposo (más abajo, `ready`) |
++| `--module-worker-restore` | un archivo JSON de los valores que restaurar, escrito por ostserver, que se lee y luego se borra (más abajo, `restAnswer`) |
++
++ostserver lanza siempre `ost-worker`: un worker escrito como otro ejecutable no lo lanza OST hoy.
++
++## El socket y el encuadre
++
++- **El socket**: ostserver escucha en un servidor local de Qt con el nombre de `--module-worker-socket`. En Linux es un socket de dominio Unix en modo flujo, cuya ruta es ese nombre en el directorio temporal de ostserver (`$TMPDIR`, o `/tmp`), salvo que el nombre sea él mismo una ruta absoluta. El worker se conecta una vez, al arrancar.
++- **El encuadre**: un objeto JSON por línea, en UTF-8, en ambos sentidos. Cada mensaje se escribe compacto (sin salto de línea bruto dentro), seguido de un `\n`. El lector divide lo que recibe en `\n`; una línea vacía se salta; una línea que no es un objeto JSON se ignora.
++- **Nada más**: ni prefijo de longitud, ni cabecera, ni acuse de recibo. Un mensaje de tipo desconocido se ignora.
++
++## La versión, y el rechazo
++
++El primer mensaje que envía un worker es `register`, y su campo `envelope` es la versión del sobre que habla. **La versión actual es 2.** ostserver la compara con la suya:
++
++- la misma: el worker queda registrado;
++- otra (o ninguna: un worker anterior a la versión tiene la versión 0): el worker es **rechazado**. ostserver lo registra en su diario como un error, nombrando ambas versiones; el módulo no queda registrado (ninguna lista de módulos cargados lo nombra, un `DU` lo deja fuera); ostserver envía `terminate`, y el fin del worker no se toma por una caída: **nada lo vuelve a lanzar**, ni el relanzamiento de una caída ni el despertar de un módulo bajo demanda. El módulo sigue en la configuración de ostserver (un `CS` lo guarda), una orden dirigida a él se registra y no se entrega, `MK` lo retira, y el `ML` o el `CL` siguiente vuelve a lanzar un worker.
++
++La versión cambia cuando cambia un mensaje, un campo o su sentido. La versión 2 añadió el `id` de `requestDump` y de `dumpAnswer`.
++
++## El orden de una sesión
++
++1. ostserver lanza el worker; el worker carga su módulo y se conecta.
++2. El worker envía `register`, y luego el dump completo del módulo como un evento de módulo `aa`: anuncia el módulo a todos los clientes.
++3. Después, en cualquier orden: los eventos del módulo, sus líneas de diario, sus peticiones a otros módulos, las órdenes y las peticiones de ostserver.
++4. El final: `terminate`, el socket cerrado por ostserver (el worker termina entonces), o un reposo (`rest`, `restAnswer`).
++
++## Del worker a ostserver
++
++### `register`
++
++La identidad del worker y lo que habla; primero, una vez.
++
++| Campo | Tipo | |
++|---|---|---|
++| `evt` | cadena | `"register"` |
++| `envelope` | entero | la versión del sobre |
++| `module` | cadena | el nombre del módulo |
++| `className` | cadena | su clase (`Inspector`) |
++| `lib` | cadena | su biblioteca, tal como la recibió |
++| `profile` | cadena | el perfil con el que funciona |
++| `families` | array de cadenas | las familias que declara (`guiding`...) |
++| `listens` | booleano | si lee los eventos de los otros módulos: solo entonces ostserver le envía `otherModuleEvent` |
++| `reports` | booleano | si dice cuándo trabaja (su estado): solo entonces puede reposar |
++
++ostserver comprueba la versión (más arriba), luego añade el módulo a las listas de módulos y de familias cargados y guarda su perfil, que un `CS` guarda.
++
++### El evento de módulo
++
++Un evento del módulo (un valor, una propiedad, una lista, un perfil...), con lo que reciben de él los clientes y lo que reciben de él los otros módulos, ambos construidos por el worker.
++
++| Campo | Tipo | |
++|---|---|---|
++| `evt` | cadena | el evento tal como OST lo nombra (`"ev-set one element value/min/max/format "`) |
++| `evtInt` | entero | lo mismo como número, el `EvType` de OST: `zz` 0, `aa` 1, `ap` 2, `av` 3, `pr` 4, `ee` 5, `ea` 6, `ev` 7, `el` 8, `ps` 9, `gc` 10, `gu` 11, `gd` 12, `gr` 13, `lc` 14, `lu` 15, `ld` 16, `dp` 17, `de` 18, `dm` 19, `am` 20, `fs` 21, `fl` 22, `fc` 23, `uc` 24, `qa` 25, `nt` 26 |
++| `module`, `prop`, `elt` | cadena | el módulo, la propiedad y el elemento que nombra (vacíos si no hay) |
++| `line` | entero | la línea de la tabla, para `gu`; 0 si no |
++| `profile` | cadena | solo `fl` y `fs`: el perfil actual del módulo |
++| `dump` | objeto | solo `aa`: el dump completo del módulo, tal como lo da un `DU` |
++| `clientJson` | objeto | el mensaje que recibe cada cliente, tal cual: `{"<evt>": {"<module>": <el dump del evento por el módulo>}}` (ver los mensajes del cliente) |
++| `otherEvtModule`, `otherEvtProp`, `otherEvtElt` | cadena | lo que reciben los otros módulos: el módulo, la propiedad (para `dp`, la propiedad retirada), el elemento |
++| `otherEvtLine` | entero | la línea de la tabla, para `gu` |
++| `otherEvtPayload` | cualquiera | la carga que reciben los otros módulos: el nombre del módulo para `dm`; el estado de la propiedad (un entero) para `ps`; nada para `dp`; la propiedad sola (su dump, sin el `{"p": ...}` que la rodea) para `de`, `ee`, `gc`, `gu`, `gd`, `gr`, `aa`, `ev`, `el`, `ap`, `ea`; el dump del evento por el módulo en otro caso |
++
++ostserver envía `clientJson` a cada cliente, guarda el perfil de un `fl` o un `fs` (y refresca los perfiles tras un `fs`), y retransmite el evento a cada módulo que escucha (`otherModuleEvent`, salvo `lc`, nunca retransmitido).
++
++### `log`
++
++Una línea de diario del módulo.
++
++| Campo | Tipo | |
++|---|---|---|
++| `cmd` | cadena | `"log"` |
++| `level` | entero | 0 depuración, 1 información, 2 aviso, 3 error, 4 crítico |
++| `message` | cadena | el texto, sus argumentos como `%1`, `%2`... |
++| `args` | array | los argumentos |
++| `context` | cadena | el nombre del módulo |
++
++ostserver la escribe en su diario y la envía a los clientes.
++
++### `interModuleRequest`
++
++El módulo se dirige a otro módulo (un valor fijado, una acción...): los mismos campos que una orden (más abajo), y `"cmd": "interModuleRequest"`. ostserver la encamina al módulo nombrado por `mod`; si no hay ninguno, el worker recibe un `otherModuleEvent` `nt` (26) que nombra el destino.
++
++### `dumpAnswer`
++
++| Campo | Tipo | |
++|---|---|---|
++| `cmd` | cadena | `"dumpAnswer"` |
++| `id` | entero | el `id` del `requestDump` al que responde |
++| `dump` | objeto | el dump completo del módulo, ahora |
++
++Enviado en seguida tras un `requestDump`. ostserver espera 1 s la respuesta que lleva su id; una respuesta con otro id (llegada tarde a una petición anterior) se ignora.
++
++### `globalDatastoreGridQuery`
++
++El módulo lee una tabla del GlobalDatastore (un equipo, un lugar...).
++
++| Campo | Tipo | |
++|---|---|---|
++| `cmd` | cadena | `"globalDatastoreGridQuery"` |
++| `fn` | cadena | `"string"`, `"float"` o `"int"`: el tipo leído |
++| `prop`, `col` | cadena | la tabla y su columna |
++| `keyCol`, `keyValue` | cadena | la columna de la clave y el valor de la clave |
++
++ostserver responde en seguida con `globalDatastoreGridAnswer`. Una petición a la vez; el worker espera 1 s como mucho.
++
++### `restAnswer`
++
++La respuesta a `rest`.
++
++| Campo | Tipo | |
++|---|---|---|
++| `cmd` | cadena | `"restAnswer"` |
++| `accepted` | booleano | si el worker reposa |
++| `retryMs` | entero | rechazado: cuándo volver a pedir, en ms |
++| `dump` | objeto | aceptado: el dump completo del módulo, que da un `DU` mientras no funciona ningún worker |
++| `restore` | objeto | aceptado: sus valores, `{"profile": <los valores de su perfil>, "changed": <booleano, el perfil cambiado desde que se cargó o se guardó>, "extra": {<propiedad>: {<elemento>: <valor>}}}` para las propiedades que escriben las páginas y que ningún perfil guarda |
++
++Aceptado, el worker termina justo después; ostserver guarda `dump` y `restore`, y devuelve `restore` al worker siguiente en el archivo `--module-worker-restore`. Rechazado, el módulo sigue, y ostserver vuelve a pedir más tarde.
++
++### `ready`
++
++`{"cmd": "ready"}`, una vez, desde un worker lanzado con `--module-worker-resume`, cuando su módulo puede tomar órdenes (conectado, sus equipos de vuelta). ostserver entrega entonces las órdenes que retenía, en orden. Sin él en 30 s, el worker se da por caído.
++
++## De ostserver al worker
++
++### La orden
++
++Una orden para el módulo (la de un cliente, o la petición de otro módulo): sin `cmd`.
++
++| Campo | Tipo | |
++|---|---|---|
++| `ev` | cadena | la orden, tal como la escribe un cliente: `SV`, `SA`, `PL`, `PS`, `GC`, `GU`, `GD`, `GR`, `GH`, `GB`, `GF`, `QY`, `DP`... |
++| `mod` | cadena | el módulo |
++| `prpkey`, `eltkey`, `lovkey` | cadena | la propiedad, el elemento, la lista |
++| `line` | entero | la línea de la tabla |
++| `data` | objeto | los datos de la orden, tal como los envía un cliente |
++
++El worker la entrega a su módulo (`onExternalEventRoot()`).
++
++### `otherModuleEvent`
++
++El evento de otro módulo, a un worker cuyo `register` dijo `listens`; y `nt` a un módulo cuya petición no encontró destino.
++
++| Campo | Tipo | |
++|---|---|---|
++| `cmd` | cadena | `"otherModuleEvent"` |
++| `evt` | entero | el evento (`EvType`, más arriba) |
++| `mod`, `prp`, `elt` | cadena | el módulo, la propiedad, el elemento |
++| `data` | cualquiera | la carga (`otherEvtPayload`, más arriba; para `nt`, la petición) |
++| `line` | entero | la línea de la tabla |
++
++El worker lo entrega a su módulo (`onOtherModuleEvent()`).
++
++### `requestDump`
++
++`{"cmd": "requestDump", "id": <entero>}`: el dump completo del módulo ahora, para el `DU` de un cliente. El worker responde con `dumpAnswer` y el mismo `id`. Los id crecen de uno en uno en cada petición.
++
++### `globalDatastoreGridAnswer`
++
++`{"cmd": "globalDatastoreGridAnswer", "value": <cadena o número>}`: el valor que pidió un `globalDatastoreGridQuery`.
++
++### `rest`
++
++`{"cmd": "rest", "afterMs": <entero>}`, a un módulo bajo demanda que puede reposar (`reports` verdadero, `listens` falso): reposar, si el módulo no ha hecho nada desde `afterMs`. El worker responde con `restAnswer`.
++
++### `terminate`
++
++`{"cmd": "terminate"}`: el módulo se descarga, ostserver se detiene, o el worker es rechazado. El worker termina; a los 2 s, ostserver lo termina. Un worker cuyo socket se cierra termina también.
+diff --git a/documentation/content/dev/dev-worker/_index.fr.md b/documentation/content/dev/dev-worker/_index.fr.md
+new file mode 100644
+index 00000000..52568bc0
+--- /dev/null
++++ b/documentation/content/dev/dev-worker/_index.fr.md
+@@ -0,0 +1,194 @@
++---
++title: Workers des modules
++weight: 30
++description: "L'enveloppe entre ostserver et le processus worker d'un module : cadrage, version, messages, arguments"
++---
++
++Chaque module tourne dans un processus à lui, son **worker** : ostserver en lance un pour chaque module qu'il charge, et lui parle par une socket locale. Ce qu'ils se disent est l'**enveloppe**, décrite ici pour qui écrit un worker, en Qt ou non. Dans le code d'OST, chaque message est défini une seule fois, dans `src/moduleenvelope.h`, et les deux côtés le construisent et le lisent à partir de là.
++
++---
++
++## Le processus du worker
++
++ostserver lance `ost-worker`, installé à côté de lui, avec ces arguments (`--nom=valeur`) :
++
++| Argument | Valeur |
++|---|---|
++| `--module-worker-lib` | la bibliothèque du module, telle que `ML` la nomme (`inspector` charge `libostinspector`) |
++| `--module-worker-name` | le nom du module (son libellé sans espaces) : la clé de ses messages |
++| `--module-worker-label` | son libellé |
++| `--module-worker-profile` | le profil qu'il charge à son démarrage |
++| `--module-worker-socket` | le nom de la socket locale où se connecter (plus bas) |
++| `--webroot` | le dossier des fichiers qu'il publie |
++| `--dbpath` | le dossier de la base d'OST |
++| `--minfree` | l'espace disque libre, en pourcent, sous lequel il n'écrit aucune image |
++| `--module-worker-resume` | présent quand le worker revient d'un repos (plus bas, `ready`) |
++| `--module-worker-restore` | un fichier JSON des valeurs à restaurer, écrit par ostserver, à lire puis supprimer (plus bas, `restAnswer`) |
++
++ostserver lance toujours `ost-worker` : un worker écrit comme un autre exécutable n'est pas lancé par OST aujourd'hui.
++
++## La socket et le cadrage
++
++- **La socket** : ostserver écoute sur un serveur local Qt nommé par `--module-worker-socket`. Sous Linux, c'est une socket de domaine Unix en mode flux, dont le chemin est ce nom dans le répertoire temporaire d'ostserver (`$TMPDIR`, ou `/tmp`), sauf si le nom est lui-même un chemin absolu. Le worker s'y connecte une fois, à son démarrage.
++- **Le cadrage** : un objet JSON par ligne, en UTF-8, dans les deux sens. Chaque message est écrit compact (aucun saut de ligne brut à l'intérieur), puis suivi d'un `\n`. Le lecteur découpe ce qu'il reçoit sur `\n` ; une ligne vide est sautée ; une ligne qui n'est pas un objet JSON est ignorée.
++- **Rien d'autre** : ni préfixe de longueur, ni en-tête, ni accusé de réception. Un message de genre inconnu est ignoré.
++
++## La version, et le refus
++
++Le premier message qu'envoie un worker est `register`, et son champ `envelope` est la version de l'enveloppe qu'il parle. **La version actuelle est 2.** ostserver la compare à la sienne :
++
++- la même : le worker est enregistré ;
++- une autre (ou aucune : un worker antérieur à la version est en version 0) : le worker est **refusé**. ostserver le journalise comme une erreur, en nommant les deux versions ; le module n'est pas enregistré (aucune liste des modules chargés ne le nomme, un `DU` le laisse de côté) ; ostserver envoie `terminate`, et la fin du worker n'est pas prise pour une chute : **rien ne le relance**, ni la relance d'une chute ni le réveil d'un module à la demande. Le module reste dans la configuration d'ostserver (un `CS` l'enregistre), un ordre qui lui est adressé est journalisé et non livré, `MK` le retire, et le `ML` ou le `CL` suivant relance un worker.
++
++La version change quand un message, un champ ou son sens change. La version 2 a ajouté l'`id` de `requestDump` et de `dumpAnswer`.
++
++## L'ordre d'une session
++
++1. ostserver lance le worker ; le worker charge son module et se connecte.
++2. Le worker envoie `register`, puis le dump complet du module, comme un événement de module `aa` : il annonce le module à tous les clients.
++3. Ensuite, dans n'importe quel ordre : les événements du module, ses journaux, ses requêtes aux autres modules, les ordres et les demandes d'ostserver.
++4. La fin : `terminate`, la socket fermée par ostserver (le worker sort alors), ou un repos (`rest`, `restAnswer`).
++
++## Du worker vers ostserver
++
++### `register`
++
++L'identité du worker et ce qu'il parle ; en premier, une fois.
++
++| Champ | Type | |
++|---|---|---|
++| `evt` | chaîne | `"register"` |
++| `envelope` | entier | la version de l'enveloppe |
++| `module` | chaîne | le nom du module |
++| `className` | chaîne | sa classe (`Inspector`) |
++| `lib` | chaîne | sa bibliothèque, telle que reçue |
++| `profile` | chaîne | le profil sur lequel il tourne |
++| `families` | tableau de chaînes | les familles qu'il déclare (`guiding`...) |
++| `listens` | booléen | s'il lit les événements des autres modules : alors seulement ostserver lui envoie `otherModuleEvent` |
++| `reports` | booléen | s'il dit quand il travaille (son état) : alors seulement il peut se reposer |
++
++ostserver vérifie la version (plus haut), puis ajoute le module aux listes des modules et des familles chargés, et garde son profil, qu'un `CS` enregistre.
++
++### L'événement de module
++
++Un événement du module (une valeur, une propriété, une liste, un profil...), avec ce qu'en reçoivent les clients et ce qu'en reçoivent les autres modules, construits tous deux par le worker.
++
++| Champ | Type | |
++|---|---|---|
++| `evt` | chaîne | l'événement tel qu'OST le nomme (`"ev-set one element value/min/max/format "`) |
++| `evtInt` | entier | le même en nombre, l'`EvType` d'OST : `zz` 0, `aa` 1, `ap` 2, `av` 3, `pr` 4, `ee` 5, `ea` 6, `ev` 7, `el` 8, `ps` 9, `gc` 10, `gu` 11, `gd` 12, `gr` 13, `lc` 14, `lu` 15, `ld` 16, `dp` 17, `de` 18, `dm` 19, `am` 20, `fs` 21, `fl` 22, `fc` 23, `uc` 24, `qa` 25, `nt` 26 |
++| `module`, `prop`, `elt` | chaîne | le module, la propriété et l'élément qu'il nomme (vides s'il n'y en a pas) |
++| `line` | entier | la ligne de grille, pour `gu` ; 0 sinon |
++| `profile` | chaîne | `fl` et `fs` seulement : le profil courant du module |
++| `dump` | objet | `aa` seulement : le dump complet du module, tel qu'un `DU` le donne |
++| `clientJson` | objet | le message que reçoit chaque client, tel quel : `{"<evt>": {"<module>": <le dump de l'événement par le module>}}` (voir les messages du client) |
++| `otherEvtModule`, `otherEvtProp`, `otherEvtElt` | chaîne | ce que reçoivent les autres modules : le module, la propriété (pour `dp`, la propriété retirée), l'élément |
++| `otherEvtLine` | entier | la ligne de grille, pour `gu` |
++| `otherEvtPayload` | quelconque | la charge que reçoivent les autres modules : le nom du module pour `dm` ; l'état de la propriété (un entier) pour `ps` ; rien pour `dp` ; la propriété seule (son dump, sans le `{"p": ...}` qui l'entoure) pour `de`, `ee`, `gc`, `gu`, `gd`, `gr`, `aa`, `ev`, `el`, `ap`, `ea` ; le dump de l'événement par le module sinon |
++
++ostserver envoie `clientJson` à chaque client, garde le profil d'un `fl` ou d'un `fs` (et rafraîchit les profils après un `fs`), et relaie l'événement à chaque module qui écoute (`otherModuleEvent`, sauf `lc`, jamais relayé).
++
++### `log`
++
++Une ligne de journal du module.
++
++| Champ | Type | |
++|---|---|---|
++| `cmd` | chaîne | `"log"` |
++| `level` | entier | 0 debug, 1 info, 2 avertissement, 3 erreur, 4 critique |
++| `message` | chaîne | le texte, ses arguments en `%1`, `%2`... |
++| `args` | tableau | les arguments |
++| `context` | chaîne | le nom du module |
++
++ostserver l'écrit dans son journal et l'envoie aux clients.
++
++### `interModuleRequest`
++
++Le module s'adresse à un autre module (une valeur posée, une action...) : les mêmes champs qu'un ordre (plus bas), et `"cmd": "interModuleRequest"`. ostserver l'achemine au module nommé par `mod` ; s'il n'y en a aucun, le worker reçoit un `otherModuleEvent` `nt` (26) qui nomme la cible.
++
++### `dumpAnswer`
++
++| Champ | Type | |
++|---|---|---|
++| `cmd` | chaîne | `"dumpAnswer"` |
++| `id` | entier | l'`id` du `requestDump` auquel il répond |
++| `dump` | objet | le dump complet du module, maintenant |
++
++Envoyé aussitôt sur un `requestDump`. ostserver attend 1 s la réponse qui porte son id ; une réponse qui porte un autre id (arrivée en retard à une demande précédente) est ignorée.
++
++### `globalDatastoreGridQuery`
++
++Le module lit une grille du GlobalDatastore (un équipement, un site...).
++
++| Champ | Type | |
++|---|---|---|
++| `cmd` | chaîne | `"globalDatastoreGridQuery"` |
++| `fn` | chaîne | `"string"`, `"float"` ou `"int"` : le type lu |
++| `prop`, `col` | chaîne | la grille et sa colonne |
++| `keyCol`, `keyValue` | chaîne | la colonne de la clé et la valeur de la clé |
++
++ostserver répond aussitôt par `globalDatastoreGridAnswer`. Une demande à la fois ; le worker attend 1 s au plus.
++
++### `restAnswer`
++
++La réponse à `rest`.
++
++| Champ | Type | |
++|---|---|---|
++| `cmd` | chaîne | `"restAnswer"` |
++| `accepted` | booléen | si le worker se repose |
++| `retryMs` | entier | refusé : quand redemander, en ms |
++| `dump` | objet | accepté : le dump complet du module, qu'un `DU` donne tant qu'aucun worker ne tourne |
++| `restore` | objet | accepté : ses valeurs, `{"profile": <les valeurs de son profil>, "changed": <booléen, le profil modifié depuis son chargement ou son enregistrement>, "extra": {<propriété>: {<élément>: <valeur>}}}` pour les propriétés que les pages écrivent et qu'aucun profil ne garde |
++
++Accepté, le worker sort juste après ; ostserver garde `dump` et `restore`, et rend `restore` au worker suivant dans le fichier `--module-worker-restore`. Refusé, le module continue, et ostserver redemande plus tard.
++
++### `ready`
++
++`{"cmd": "ready"}`, une fois, d'un worker lancé avec `--module-worker-resume`, quand son module peut prendre des ordres (connecté, ses équipements revenus). ostserver livre alors les ordres qu'il gardait, dans l'ordre. Sans lui sous 30 s, le worker est tenu pour tombé.
++
++## D'ostserver vers le worker
++
++### L'ordre
++
++Un ordre pour le module (celui d'un client, ou la requête d'un autre module) : pas de `cmd`.
++
++| Champ | Type | |
++|---|---|---|
++| `ev` | chaîne | l'ordre, tel qu'un client l'écrit : `SV`, `SA`, `PL`, `PS`, `GC`, `GU`, `GD`, `GR`, `GH`, `GB`, `GF`, `QY`, `DP`... |
++| `mod` | chaîne | le module |
++| `prpkey`, `eltkey`, `lovkey` | chaîne | la propriété, l'élément, la liste |
++| `line` | entier | la ligne de grille |
++| `data` | objet | les données de l'ordre, telles qu'un client les envoie |
++
++Le worker le remet à son module (`onExternalEventRoot()`).
++
++### `otherModuleEvent`
++
++L'événement d'un autre module, à un worker dont le `register` a dit `listens` ; et `nt` à un module dont la requête n'a trouvé aucune cible.
++
++| Champ | Type | |
++|---|---|---|
++| `cmd` | chaîne | `"otherModuleEvent"` |
++| `evt` | entier | l'événement (`EvType`, plus haut) |
++| `mod`, `prp`, `elt` | chaîne | le module, la propriété, l'élément |
++| `data` | quelconque | la charge (`otherEvtPayload`, plus haut ; pour `nt`, la requête) |
++| `line` | entier | la ligne de grille |
++
++Le worker le remet à son module (`onOtherModuleEvent()`).
++
++### `requestDump`
++
++`{"cmd": "requestDump", "id": <entier>}` : le dump complet du module maintenant, pour le `DU` d'un client. Le worker répond par `dumpAnswer` et le même `id`. Les id croissent de un à chaque demande.
++
++### `globalDatastoreGridAnswer`
++
++`{"cmd": "globalDatastoreGridAnswer", "value": <chaîne ou nombre>}` : la valeur qu'un `globalDatastoreGridQuery` a demandée.
++
++### `rest`
++
++`{"cmd": "rest", "afterMs": <entier>}`, à un module à la demande qui peut se reposer (`reports` vrai, `listens` faux) : se reposer, si le module n'a rien fait depuis `afterMs`. Le worker répond par `restAnswer`.
++
++### `terminate`
++
++`{"cmd": "terminate"}` : le module est déchargé, ostserver s'arrête, ou le worker est refusé. Le worker sort ; au bout de 2 s, ostserver y met fin. Un worker dont la socket se ferme sort aussi.
+diff --git a/documentation/content/dev/dev-worker/_index.it.md b/documentation/content/dev/dev-worker/_index.it.md
+new file mode 100644
+index 00000000..bc00a035
+--- /dev/null
++++ b/documentation/content/dev/dev-worker/_index.it.md
+@@ -0,0 +1,194 @@
++---
++title: Worker dei moduli
++weight: 30
++description: "La busta tra ostserver e il processo worker di un modulo: incorniciatura, versione, messaggi, argomenti"
++---
++
++Ogni modulo gira in un processo suo, il suo **worker**: ostserver ne avvia uno per ogni modulo che carica e gli parla attraverso un socket locale. Ciò che si dicono è la **busta** (la *envelope*), descritta qui per chi scrive un worker, con Qt o senza. Nel codice di OST, ogni messaggio è definito una sola volta, in `src/moduleenvelope.h`, ed entrambi i lati lo costruiscono e lo leggono da lì.
++
++---
++
++## Il processo del worker
++
++ostserver avvia `ost-worker`, installato accanto a lui, con questi argomenti (`--nome=valore`):
++
++| Argomento | Valore |
++|---|---|
++| `--module-worker-lib` | la libreria del modulo, come `ML` la nomina (`inspector` carica `libostinspector`) |
++| `--module-worker-name` | il nome del modulo (la sua etichetta senza spazi): la chiave dei suoi messaggi |
++| `--module-worker-label` | la sua etichetta |
++| `--module-worker-profile` | il profilo che carica all'avvio |
++| `--module-worker-socket` | il nome del socket locale a cui connettersi (più sotto) |
++| `--webroot` | la cartella dei file che pubblica |
++| `--dbpath` | la cartella del database di OST |
++| `--minfree` | lo spazio libero su disco, in percentuale, sotto il quale non scrive alcuna immagine |
++| `--module-worker-resume` | presente quando il worker torna da un riposo (più sotto, `ready`) |
++| `--module-worker-restore` | un file JSON dei valori da ripristinare, scritto da ostserver, da leggere e poi cancellare (più sotto, `restAnswer`) |
++
++ostserver avvia sempre `ost-worker`: un worker scritto come un altro eseguibile oggi non viene avviato da OST.
++
++## Il socket e l'incorniciatura
++
++- **Il socket**: ostserver ascolta su un server locale Qt chiamato con il nome di `--module-worker-socket`. Su Linux è un socket di dominio Unix in modalità flusso, il cui percorso è quel nome nella cartella temporanea di ostserver (`$TMPDIR`, o `/tmp`), a meno che il nome non sia esso stesso un percorso assoluto. Il worker vi si connette una volta, all'avvio.
++- **L'incorniciatura**: un oggetto JSON per riga, in UTF-8, nei due sensi. Ogni messaggio è scritto compatto (nessun a capo grezzo al suo interno), seguito da un `\n`. Chi legge divide ciò che riceve su `\n`; una riga vuota viene saltata; una riga che non è un oggetto JSON viene ignorata.
++- **Nient'altro**: né prefisso di lunghezza, né intestazione, né conferma. Un messaggio di tipo sconosciuto viene ignorato.
++
++## La versione, e il rifiuto
++
++Il primo messaggio che un worker invia è `register`, e il suo campo `envelope` è la versione della busta che parla. **La versione attuale è 2.** ostserver la confronta con la propria:
++
++- la stessa: il worker è registrato;
++- un'altra (o nessuna: un worker anteriore alla versione è alla versione 0): il worker è **rifiutato**. ostserver lo scrive nel registro come un errore, nominando le due versioni; il modulo non è registrato (nessuna lista dei moduli caricati lo nomina, un `DU` lo lascia fuori); ostserver invia `terminate`, e la fine del worker non è presa per una caduta: **niente lo riavvia**, né il riavvio dopo una caduta né il risveglio di un modulo su richiesta. Il modulo resta nella configurazione di ostserver (un `CS` lo salva), un ordine a lui rivolto è registrato e non consegnato, `MK` lo rimuove, e il `ML` o il `CL` seguente riavvia un worker.
++
++La versione cambia quando cambia un messaggio, un campo o il suo significato. La versione 2 ha aggiunto l'`id` di `requestDump` e di `dumpAnswer`.
++
++## L'ordine di una sessione
++
++1. ostserver avvia il worker; il worker carica il suo modulo e si connette.
++2. Il worker invia `register`, poi il dump completo del modulo come evento di modulo `aa`: annuncia il modulo a tutti i client.
++3. Poi, in qualsiasi ordine: gli eventi del modulo, le sue righe di registro, le sue richieste agli altri moduli, gli ordini e le richieste di ostserver.
++4. La fine: `terminate`, il socket chiuso da ostserver (il worker allora termina), o un riposo (`rest`, `restAnswer`).
++
++## Dal worker a ostserver
++
++### `register`
++
++L'identità del worker e ciò che parla; per primo, una volta.
++
++| Campo | Tipo | |
++|---|---|---|
++| `evt` | stringa | `"register"` |
++| `envelope` | intero | la versione della busta |
++| `module` | stringa | il nome del modulo |
++| `className` | stringa | la sua classe (`Inspector`) |
++| `lib` | stringa | la sua libreria, come ricevuta |
++| `profile` | stringa | il profilo su cui gira |
++| `families` | array di stringhe | le famiglie che dichiara (`guiding`...) |
++| `listens` | booleano | se legge gli eventi degli altri moduli: solo allora ostserver gli invia `otherModuleEvent` |
++| `reports` | booleano | se dice quando lavora (il suo stato): solo allora può riposare |
++
++ostserver controlla la versione (più sopra), poi aggiunge il modulo alle liste dei moduli e delle famiglie caricati e tiene il suo profilo, che un `CS` salva.
++
++### L'evento di modulo
++
++Un evento del modulo (un valore, una proprietà, una lista, un profilo...), con ciò che ne ricevono i client e ciò che ne ricevono gli altri moduli, costruiti entrambi dal worker.
++
++| Campo | Tipo | |
++|---|---|---|
++| `evt` | stringa | l'evento come OST lo nomina (`"ev-set one element value/min/max/format "`) |
++| `evtInt` | intero | lo stesso come numero, l'`EvType` di OST: `zz` 0, `aa` 1, `ap` 2, `av` 3, `pr` 4, `ee` 5, `ea` 6, `ev` 7, `el` 8, `ps` 9, `gc` 10, `gu` 11, `gd` 12, `gr` 13, `lc` 14, `lu` 15, `ld` 16, `dp` 17, `de` 18, `dm` 19, `am` 20, `fs` 21, `fl` 22, `fc` 23, `uc` 24, `qa` 25, `nt` 26 |
++| `module`, `prop`, `elt` | stringa | il modulo, la proprietà e l'elemento che nomina (vuoti se nessuno) |
++| `line` | intero | la riga della griglia, per `gu`; 0 altrimenti |
++| `profile` | stringa | solo `fl` e `fs`: il profilo corrente del modulo |
++| `dump` | oggetto | solo `aa`: il dump completo del modulo, come lo dà un `DU` |
++| `clientJson` | oggetto | il messaggio che riceve ogni client, così com'è: `{"<evt>": {"<module>": <il dump dell'evento da parte del modulo>}}` (vedi i messaggi del client) |
++| `otherEvtModule`, `otherEvtProp`, `otherEvtElt` | stringa | ciò che ricevono gli altri moduli: il modulo, la proprietà (per `dp`, la proprietà rimossa), l'elemento |
++| `otherEvtLine` | intero | la riga della griglia, per `gu` |
++| `otherEvtPayload` | qualsiasi | il carico che ricevono gli altri moduli: il nome del modulo per `dm`; lo stato della proprietà (un intero) per `ps`; niente per `dp`; la proprietà sola (il suo dump, senza il `{"p": ...}` che la circonda) per `de`, `ee`, `gc`, `gu`, `gd`, `gr`, `aa`, `ev`, `el`, `ap`, `ea`; il dump dell'evento da parte del modulo altrimenti |
++
++ostserver invia `clientJson` a ogni client, tiene il profilo di un `fl` o di un `fs` (e aggiorna i profili dopo un `fs`), e ritrasmette l'evento a ogni modulo che ascolta (`otherModuleEvent`, tranne `lc`, mai ritrasmesso).
++
++### `log`
++
++Una riga di registro del modulo.
++
++| Campo | Tipo | |
++|---|---|---|
++| `cmd` | stringa | `"log"` |
++| `level` | intero | 0 debug, 1 info, 2 avviso, 3 errore, 4 critico |
++| `message` | stringa | il testo, i suoi argomenti come `%1`, `%2`... |
++| `args` | array | gli argomenti |
++| `context` | stringa | il nome del modulo |
++
++ostserver la scrive nel suo registro e la invia ai client.
++
++### `interModuleRequest`
++
++Il modulo si rivolge a un altro modulo (un valore impostato, un'azione...): gli stessi campi di un ordine (più sotto), e `"cmd": "interModuleRequest"`. ostserver la instrada al modulo nominato da `mod`; se non ce n'è nessuno, il worker riceve un `otherModuleEvent` `nt` (26) che nomina il destinatario.
++
++### `dumpAnswer`
++
++| Campo | Tipo | |
++|---|---|---|
++| `cmd` | stringa | `"dumpAnswer"` |
++| `id` | intero | l'`id` del `requestDump` a cui risponde |
++| `dump` | oggetto | il dump completo del modulo, adesso |
++
++Inviato subito dopo un `requestDump`. ostserver attende 1 s la risposta che porta il suo id; una risposta con un altro id (arrivata in ritardo a una richiesta precedente) viene ignorata.
++
++### `globalDatastoreGridQuery`
++
++Il modulo legge una griglia del GlobalDatastore (un dispositivo, un sito...).
++
++| Campo | Tipo | |
++|---|---|---|
++| `cmd` | stringa | `"globalDatastoreGridQuery"` |
++| `fn` | stringa | `"string"`, `"float"` o `"int"`: il tipo letto |
++| `prop`, `col` | stringa | la griglia e la sua colonna |
++| `keyCol`, `keyValue` | stringa | la colonna della chiave e il valore della chiave |
++
++ostserver risponde subito con `globalDatastoreGridAnswer`. Una richiesta alla volta; il worker attende al massimo 1 s.
++
++### `restAnswer`
++
++La risposta a `rest`.
++
++| Campo | Tipo | |
++|---|---|---|
++| `cmd` | stringa | `"restAnswer"` |
++| `accepted` | booleano | se il worker riposa |
++| `retryMs` | intero | rifiutato: quando richiedere, in ms |
++| `dump` | oggetto | accettato: il dump completo del modulo, che un `DU` dà finché nessun worker gira |
++| `restore` | oggetto | accettato: i suoi valori, `{"profile": <i valori del suo profilo>, "changed": <booleano, il profilo cambiato da quando è stato caricato o salvato>, "extra": {<proprietà>: {<elemento>: <valore>}}}` per le proprietà che le pagine scrivono e che nessun profilo tiene |
++
++Accettato, il worker termina subito dopo; ostserver tiene `dump` e `restore`, e restituisce `restore` al worker successivo nel file `--module-worker-restore`. Rifiutato, il modulo continua, e ostserver richiede più tardi.
++
++### `ready`
++
++`{"cmd": "ready"}`, una volta, da un worker avviato con `--module-worker-resume`, quando il suo modulo può prendere ordini (connesso, i suoi dispositivi tornati). ostserver consegna allora gli ordini che tratteneva, in ordine. Senza di esso entro 30 s, il worker è considerato caduto.
++
++## Da ostserver al worker
++
++### L'ordine
++
++Un ordine per il modulo (quello di un client, o la richiesta di un altro modulo): nessun `cmd`.
++
++| Campo | Tipo | |
++|---|---|---|
++| `ev` | stringa | l'ordine, come lo scrive un client: `SV`, `SA`, `PL`, `PS`, `GC`, `GU`, `GD`, `GR`, `GH`, `GB`, `GF`, `QY`, `DP`... |
++| `mod` | stringa | il modulo |
++| `prpkey`, `eltkey`, `lovkey` | stringa | la proprietà, l'elemento, la lista |
++| `line` | intero | la riga della griglia |
++| `data` | oggetto | i dati dell'ordine, come li invia un client |
++
++Il worker lo consegna al suo modulo (`onExternalEventRoot()`).
++
++### `otherModuleEvent`
++
++L'evento di un altro modulo, a un worker il cui `register` ha detto `listens`; e `nt` a un modulo la cui richiesta non ha trovato destinatario.
++
++| Campo | Tipo | |
++|---|---|---|
++| `cmd` | stringa | `"otherModuleEvent"` |
++| `evt` | intero | l'evento (`EvType`, più sopra) |
++| `mod`, `prp`, `elt` | stringa | il modulo, la proprietà, l'elemento |
++| `data` | qualsiasi | il carico (`otherEvtPayload`, più sopra; per `nt`, la richiesta) |
++| `line` | intero | la riga della griglia |
++
++Il worker lo consegna al suo modulo (`onOtherModuleEvent()`).
++
++### `requestDump`
++
++`{"cmd": "requestDump", "id": <intero>}`: il dump completo del modulo adesso, per il `DU` di un client. Il worker risponde con `dumpAnswer` e lo stesso `id`. Gli id crescono di uno a ogni richiesta.
++
++### `globalDatastoreGridAnswer`
++
++`{"cmd": "globalDatastoreGridAnswer", "value": <stringa o numero>}`: il valore che un `globalDatastoreGridQuery` ha chiesto.
++
++### `rest`
++
++`{"cmd": "rest", "afterMs": <intero>}`, a un modulo su richiesta che può riposare (`reports` vero, `listens` falso): riposare, se il modulo non ha fatto nulla da `afterMs`. Il worker risponde con `restAnswer`.
++
++### `terminate`
++
++`{"cmd": "terminate"}`: il modulo viene scaricato, ostserver si ferma, o il worker è rifiutato. Il worker termina; dopo 2 s, ostserver lo termina. Un worker il cui socket si chiude termina anch'esso.
+diff --git a/src/moduleprocessproxy.h b/src/moduleprocessproxy.h
+index 17c4d4af..ba65a4bc 100644
+--- a/src/moduleprocessproxy.h
++++ b/src/moduleprocessproxy.h
+@@ -18,9 +18,9 @@ class QTimer;
+ class Basemodule;
+ 
+ /*!
+- * Controller-side counterpart of ModuleWorker (issue #234, step 1 - see
+- * notes/NOTES-backend-module-process-isolation-design.md, local notes
+- * repo, for the full design). One instance per isolated module: owns the
++ * Controller-side counterpart of ModuleWorker (issue #234, step 1; the
++ * envelope they speak: src/moduleenvelope.h, documented in
++ * documentation/content/dev/dev-worker/). One instance per isolated module: owns the
+  * QProcess running it and the QLocalServer/QLocalSocket bridging to it.
+  *
+  * Controller treats this as the single entry point for everything it
+diff --git a/src/moduleworker.h b/src/moduleworker.h
+index d1627a5c..37e08c9f 100644
+--- a/src/moduleworker.h
++++ b/src/moduleworker.h
+@@ -50,10 +50,11 @@ class RemoteGlobalDatastore : public Basemodule
+ };
+ 
+ /*!
+- * Worker-process side of module process isolation (issue #234, step 1 -
+- * see notes/NOTES-backend-module-process-isolation-design.md in the
+- * local notes repo for the full design and wire protocol, not
+- * duplicated here).
++ * Worker-process side of module process isolation (issue #234, step 1).
++ * The protocol it speaks with the controller, the envelope, is defined in
++ * src/moduleenvelope.h and documented for module developers in
++ * documentation/content/dev/dev-worker/ (its messages, their fields, the
++ * framing, the version, the worker's arguments).
+  *
+  * Runs inside a separate `ost-worker` process (src/ostworker.cpp, its
+  * host, which Controller starts for each module) - loads exactly one
+@@ -87,9 +88,7 @@ class RemoteGlobalDatastore : public Basemodule
+  * announce.
+  *
+  * Framing: newline-delimited JSON on the QLocalSocket in both
+- * directions - QJsonDocument::toJson(Compact) never embeds a raw '\n',
+- * so splitting the receive buffer on it is safe and needs no separate
+- * length prefix.
++ * directions (OST::Envelope::frame(), takeMessage()).
+  */
+ class ModuleWorker : public QObject
+ {
+-- 
+2.53.0
+

@@ -1,0 +1,241 @@
+From 0952f3e9ab34fe924c199d32c40d50e452df4d1a Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Thu, 5 Nov 2026 09:56:23 +0100
+Subject: [PATCH] controller: answer a module's request whose target is not
+ there
+
+Problem: a request from one module to another whose target is not there
+(a name no module bears, a module unloaded, fallen, or whose worker has
+not registered yet) leaves one line in ostserver's log, or none, and
+reaches nobody. A sequencer that believes it asked its guider to guide
+waits for ever, up to its delay. Upstream's issue #235 makes the same
+finding on the caller's side.
+
+Root cause: Controller::onInterModuleRequest() logs the missing target and
+returns; for an isolated module whose worker has not connected yet,
+ModuleProcessProxy::sendExternalEvent() returns without a word. Neither
+tells the sender.
+
+Fix: the controller answers the sender, by the target's name, on the path
+it already reads the other modules on: its onOtherModuleEvent(), with a
+new event, nt, the module being the target, the property and the element
+those of the request, the data the request's verb. A worker's sender gets
+it through the existing relay (ModuleProcessProxy::sendOtherModuleEvent(),
+the message otherModuleEvent, which carries the event's number): the
+protocol between the controller and the worker does not change. A module
+without a use for it does nothing, as Basemodule's own onOtherModuleEvent().
+The sequencer ends a running sequence in error (a new event of its state
+machine, SlaveAbsent), the planner stops in error once started (its event
+slaveabsent); neither reacts when not running, so that the requests of
+their own stop do not answer back.
+
+This does not follow the direction issue #235 discusses, a typed C++
+interface per family of verbs: a C++ reference does not cross a process, and
+under L7 every target is in another. It keeps the lookup by name the issue
+calls a genuine strength.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository), the part
+slaveabsent: a sequence whose guider is a name no module bears, then a guider
+whose worker fell and is not back, end in error, their cause SlaveAbsent,
+under the delay of L6.3, read on the sequencer's signals; a planner whose
+sequencer or navigator bears no module's name stops in error, slaveabsent,
+under the delay of L6.4. Without this patch each waits for its delay. Proved
+on the base, L6.4 and its dependencies, and stacked with the series.
+
+Rebased on 2579a243 without change.
+
+Lot: L6
+Depends on: L7.8 07-out-of-process-modules/08-relay-globaldatastore-grid-reads.patch (the isolated modules' proxy as L7 leaves it)
+Depends on: L6.4 06-restart-without-repair/04-planner-delays-and-slave-errors.patch (the planner's stop in error)
+---
+ libs/model/element/common.h           |  3 +++
+ src/controller.cpp                    | 26 ++++++++++++++++++++++++++
+ src/controller.h                      |  1 +
+ src/moduleprocessproxy.cpp            |  5 +++++
+ src/moduleprocessproxy.h              |  3 +++
+ src/modules/planner/planner.cpp       |  9 +++++++++
+ src/modules/sequencer/sequencer.cpp   | 14 ++++++++++++++
+ src/modules/sequencer/sequencer.scxml |  1 +
+ 8 files changed, 62 insertions(+)
+
+diff --git a/libs/model/element/common.h b/libs/model/element/common.h
+index 3d82b848..c3dac7a5 100644
+--- a/libs/model/element/common.h
++++ b/libs/model/element/common.h
+@@ -242,6 +242,7 @@ enum class EvType
+     fc,        /*!< profile changed */
+     uc,        /*!< update controller data */
+     qa,        /*!< answer to another module's query (see onModuleQuery) */
++    nt,        /*!< a request to another module found no such module: told to its sender alone, the module being its target */
+     xx,        /*!< client ping acknowledgement */
+ };
+ inline QString EvToString(EvType ev)
+@@ -300,6 +301,8 @@ inline QString EvToString(EvType ev)
+             return "uc-update controller data";
+         case OST::EvType::qa:
+             return "qa-query answer";
++        case OST::EvType::nt:
++            return "nt-no target";
+         default:
+             return "unknown:" + QString::number(static_cast<int>(ev));
+     }
+diff --git a/src/controller.cpp b/src/controller.cpp
+index 4795c1cb..4427dcec 100644
+--- a/src/controller.cpp
++++ b/src/controller.cpp
+@@ -2733,6 +2733,25 @@ void Controller::updateControllerData(QString key, QVariant data)
+     mControllerData[key] = data;
+     wshandler->onControllerEvent(OST::EvType::uc, key, data, nullptr);
+ }
++// A module's request whose target is not there: its sender is told, by name,
++// through onOtherModuleEvent() as it reads any other module's event, and acts on
++// it or not. The sender alone: for another module, nothing happened. Queued for
++// an in-process sender, as the answer of a worker's request comes after it.
++void Controller::answerRequestWithoutTarget(QObject *requester, const OST::ExtEvent &event)
++{
++    const QString request = OST::ExtEvToString(event.ev);
++    if (auto *worker = qobject_cast<ModuleProcessProxy *>(requester))
++    {
++        worker->sendOtherModuleEvent(OST::EvType::nt, event.mod, event.prpkey, event.eltkey, request, event.line);
++    }
++    else if (auto *module = qobject_cast<Basemodule *>(requester))
++    {
++        QMetaObject::invokeMethod(module, [module, event, request]()
++        {
++            module->onOtherModuleEvent(OST::EvType::nt, event.mod, event.prpkey, event.eltkey, request, event.line);
++        }, Qt::QueuedConnection);
++    }
++}
+ void Controller::onInterModuleRequest(OST::ExtEvent event)
+ {
+     Basemodule *pSenderModule = qobject_cast<Basemodule *>(sender());
+@@ -2747,6 +2766,12 @@ void Controller::onInterModuleRequest(OST::ExtEvent event)
+     // need to know which.
+     if (mIsolatedModules.contains(event.mod))
+     {
++        if (!mIsolatedModules[event.mod]->isReachable())
++        {
++            logError("Controller::onInterModuleRequest - module not started yet : %1", {event.mod});
++            answerRequestWithoutTarget(sender(), event);
++            return;
++        }
+         mIsolatedModules[event.mod]->sendExternalEvent(event);
+         return;
+     }
+@@ -2756,6 +2781,7 @@ void Controller::onInterModuleRequest(OST::ExtEvent event)
+     if (modules.size() == 0)
+     {
+         logError("Controller::onInterModuleRequest - module not found : %1", {event.mod});
++        answerRequestWithoutTarget(sender(), event);
+         return;
+     }
+     if (modules.size() > 1)
+diff --git a/src/controller.h b/src/controller.h
+index dadf2e20..7c0b6ccc 100644
+--- a/src/controller.h
++++ b/src/controller.h
+@@ -246,6 +246,7 @@ class Controller : public QObject
+         void onControllerLovChanged();
+         void onExternalEvent(OST::ExtEvent event);
+         void onInterModuleRequest(OST::ExtEvent event);
++        void answerRequestWithoutTarget(QObject *requester, const OST::ExtEvent &event);
+         void OnClientEvent(OST::ExtEvent event, QWebSocket* client, QString clientgrant);
+         //void OnMainCtlEvent(const QString &pEventType, const QString  &pEventModule, const QString  &pEventKey,
+         //                    const QVariantMap &pEventData);
+diff --git a/src/moduleprocessproxy.cpp b/src/moduleprocessproxy.cpp
+index dd2238ae..1c5693be 100644
+--- a/src/moduleprocessproxy.cpp
++++ b/src/moduleprocessproxy.cpp
+@@ -82,6 +82,11 @@ bool ModuleProcessProxy::isRunning() const
+     return _process && _process->state() != QProcess::NotRunning;
+ }
+ 
++bool ModuleProcessProxy::isReachable() const
++{
++    return _registered && _socket && _socket->state() == QLocalSocket::ConnectedState;
++}
++
+ void ModuleProcessProxy::onNewConnection()
+ {
+     _socket = _server->nextPendingConnection();
+diff --git a/src/moduleprocessproxy.h b/src/moduleprocessproxy.h
+index 3bdd238e..00f38c4c 100644
+--- a/src/moduleprocessproxy.h
++++ b/src/moduleprocessproxy.h
+@@ -49,6 +49,9 @@ class ModuleProcessProxy : public QObject
+         QString moduleName() const { return _name; }
+         QString className() const { return _className; }
+         QStringList families() const { return _families; }
++        // Whether a request sent now reaches the module: its worker has
++        // registered and its socket is up. False while the worker starts.
++        bool isReachable() const;
+         // Issue #234 - asks the worker for its current full ("aa") dump
+         // right now and blocks (bounded by a timeout) until it answers -
+         // used only to serve a client's DU, see Controller::
+diff --git a/src/modules/planner/planner.cpp b/src/modules/planner/planner.cpp
+index 978d2b8c..c8ef081b 100644
+--- a/src/modules/planner/planner.cpp
++++ b/src/modules/planner/planner.cpp
+@@ -746,6 +746,15 @@ void Planner::onOtherModuleEvent(OST::EvType ev, QString mod, QString prp, QStri
+         }
+     }
+ 
++    // The controller answers that the slave this planner asked something of is
++    // not there: its answer will not come.
++    if (ev == OST::EvType::nt)
++    {
++        if (mIsRunning)
++            failPlanner("slaveabsent", QString("no module %1 to take %2").arg(mod, data.toString()));
++        return;
++    }
++
+     // Report sequence progress
+     if (mod == getString("slaves", "sequencemodule") && ev == OST::EvType::ea && prp == "progress" && mWaitingSequence)
+     {
+diff --git a/src/modules/sequencer/sequencer.cpp b/src/modules/sequencer/sequencer.cpp
+index aee767af..62414ddf 100644
+--- a/src/modules/sequencer/sequencer.cpp
++++ b/src/modules/sequencer/sequencer.cpp
+@@ -65,6 +65,7 @@ Sequencer::Sequencer(QString name, QString label, QString profile, QVariantMap a
+     recomputeSequenceTotals();
+ 
+     pMachine = QScxmlStateMachine::fromFile(":sequencer.scxml");
++    pMachine->connectToEvent("SlaveAbsent", this, &Sequencer::SMErrorCause);
+ 
+     // Pre-sequence
+     pMachine->connectToState("WaitCooling",   QScxmlStateMachine::onEntry(this, &Sequencer::SMWaitCooling));
+@@ -744,6 +745,19 @@ void Sequencer::onOtherModuleEvent(OST::EvType ev, QString mod, QString prp, QSt
+         return;
+     }
+ 
++    // ── A request that found no slave ─────────────────────────────────────────
++    // The controller answers that the module this sequence asked something of
++    // is not there. Its answer will not come: a running sequence ends in error.
++    if (ev == OST::EvType::nt)
++    {
++        if (pMachine->isRunning())
++        {
++            logError("No module %1 to take %2 %3 - the sequence ends in error", {mod, prp, elt});
++            pMachine->submitEvent("SlaveAbsent");
++        }
++        return;
++    }
++
+     // ── Guider module — state signals ─────────────────────────────────────────
+     // Early-out when guiding integration is disabled: mGuiderActive stays false,
+     // which silently disables dithering, RMS checks, and focus suspension.
+diff --git a/src/modules/sequencer/sequencer.scxml b/src/modules/sequencer/sequencer.scxml
+index 63845bf6..951f3625 100644
+--- a/src/modules/sequencer/sequencer.scxml
++++ b/src/modules/sequencer/sequencer.scxml
+@@ -55,6 +55,7 @@
+              We do NOT use done.state.Running — Qt SCXML parallel done-event
+              propagation re-enters the parallel state instead of exiting it. -->
+         <transition event="SequenceDoneAll"  target="Done"/>
++        <transition event="SlaveAbsent"      target="Error"/>
+ 
+         <!-- WaitCooling: C++ immediately submits CoolingReady if cooling is
+              disabled or the camera device is invalid. Otherwise waits for
+-- 
+2.53.0
+

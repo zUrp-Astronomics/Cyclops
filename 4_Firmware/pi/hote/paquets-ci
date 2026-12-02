@@ -1,0 +1,18 @@
+# The host's cross compiler of the job `pi-camera` (4_Firmware/ci/build-pi.sh): posed in CI by the
+# apt recipe (scripts/ci/recettes/apt.sh, the step `Outils — apt` of .gitea/workflows/ci.yml),
+# resolved once per content of this file and identity of the image, then read again from the cache.
+# clang and lld compile and link for any target: for aarch64, against the sysroot of
+# 4_Firmware/pi/sysroot-ci (4_Firmware/pi/env-croisee.sh says how).
+#
+# clang-18: the C++ compiler of libcamera-sys's shim, and the driver of the link; lld-18: the
+# linker; llvm-18: llvm-ar-18, the archiver of the `cc` crate, and llvm-readelf-18, which reads what
+# the binaries need; libclang1-18: the libclang bindgen loads; pkg-config: how libcamera-sys finds
+# libcamera, in the sysroot; file: the check that a binary is aarch64; qemu-user: qemu-aarch64,
+# which runs the two binaries against the sysroot.
+paquet clang-18
+paquet lld-18
+paquet llvm-18
+paquet libclang1-18
+paquet pkg-config
+paquet file
+paquet qemu-user

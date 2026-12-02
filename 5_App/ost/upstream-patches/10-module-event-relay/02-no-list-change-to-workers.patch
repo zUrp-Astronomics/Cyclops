@@ -1,0 +1,65 @@
+From 1d64d4ccb68411c7f48355260f92c05ca181ffed Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Mon, 2 Nov 2026 02:41:12 +0100
+Subject: [PATCH] Relay no module's list change to the other modules' workers
+
+Problem: with fifteen modules loaded, ostserver climbs to about 210 MB of
+anonymous memory at its start, against 14 MB with one module, and holds it
+one to two minutes before glibc gives it back. On a Raspberry Pi Zero 2 W
+(512 MB), such a peak is enough for the kernel's OOM killer.
+
+Root cause: the controller relays every event a module's worker sends to
+every worker (Controller::otherModuleEvent, connected to each
+ModuleProcessProxy), and 98 % of those events, at the start, are lc: a
+module's list changed, each carrying the whole list. An INDI module
+empties then fills its ten lists of devices at every update of a device's
+CONNECTION switch, and every module asks every device to connect at its
+start: with fifteen modules, 53 911 lines received from the workers made
+808 010 messages relayed, 257.8 MB in about 8 s, written to the workers'
+sockets faster than they read them (220 MB waiting at most in the
+QLocalSocket buffers, the heap in use at 244 MB).
+
+Fix: ModuleProcessProxy::sendOtherModuleEvent() relays no lc. No module
+reads the lists of another: the three onOtherModuleEvent() overrides
+(sequencer, planner, monitor) read ea, ev and qa, the planner re-arms its
+delay on any of its slave's events, which go on reaching it. The clients
+still receive every lc: the controller sends the worker's envelope to
+them (moduleEventEnvelope) before it relays anything.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository). The part
+relay, OST on seven modules (the masters' and the monitor) under strace:
+no lc written to any worker's socket, from the start to the end of a goto
+and a shot (the expectation relay.lc_to_workers fails without this patch:
+2 469 lc relayed to the three workers that listen, 823 each). The measure
+M8 on the fifteen modules, ostserver's anonymous memory 10 s after every
+module is in the dump: 211.1 MB on the series without it, 21.3 MB with it
+alone, in the same run. Proved on the base with its dependency and stacked
+with the series.
+
+Rebased on 2579a243 without change.
+
+Lot: L10
+Depends on: L7.4 07-out-of-process-modules/04-isolate-every-module.patch (ModuleProcessProxy::sendOtherModuleEvent(), the relay to the workers)
+---
+ src/moduleprocessproxy.cpp | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/src/moduleprocessproxy.cpp b/src/moduleprocessproxy.cpp
+index debbceed..2464f82a 100644
+--- a/src/moduleprocessproxy.cpp
++++ b/src/moduleprocessproxy.cpp
+@@ -233,6 +233,11 @@ void ModuleProcessProxy::sendExternalEvent(const OST::ExtEvent &event)
+ void ModuleProcessProxy::sendOtherModuleEvent(OST::EvType evt, const QString &mod, const QString &prp,
+                                               const QString &elt, const QVariant &data, int line)
+ {
++    // A module's list changed (lc) is not relayed to the workers: no module reads the lists of
++    // another, and each lc carries the whole list. With fifteen modules, they were nine tenths of
++    // what the controller relayed at the start, written to the workers' sockets faster than the
++    // workers read them. The clients still receive them (Controller's moduleEventEnvelope).
++    if (evt == OST::EvType::lc) return;
+     if (!_socket || _socket->state() != QLocalSocket::ConnectedState) return;
+     QJsonObject obj;
+     obj["cmd"] = "otherModuleEvent";
+-- 
+2.53.0
+

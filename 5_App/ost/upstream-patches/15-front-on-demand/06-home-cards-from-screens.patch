@@ -1,0 +1,210 @@
+From 9e01018a2880408c6598b4478c1a7451cb53da02 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Fri, 6 Nov 2026 10:51:14 +0100
+Subject: [PATCH] front: take the home cards from their screens on demand
+
+Problem: the home page imports the focus, guider, inspector and monitor screens
+for the cards of those modules, so all four and Chart.js come with every page,
+with or without those modules.
+
+Root cause: views.js imports their panel-building functions statically.
+
+Fix: a card takes them from the registry when its module is there, at once if
+the screen has already arrived, else when it does, unless the card is gone by
+then. The card keeps its size meanwhile. A screen that does not load leaves a
+line in its card.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository),
+tests/front_proof.py in a headless Chromium: with those modules loaded, the cards
+hold the same columns, curves, thumbnails and graph as before the lot, and without
+them no screen is asked for (trial run 4555). Without this patch the criterion 1
+fails, the home page asking for the four screens and Chart.js (trial run 4555).
+Proved on the base, stacked with the series, and alone on its dependency.
+
+Rebased on 2579a243: the same lines, their context moved (front/js/views.js, its cards and logs of f9cd7636, 388755ff and f019f2d4).
+
+Lot: L15
+Depends on: L15.1 15-front-on-demand/01-screens-on-demand.patch (the registry's load())
+---
+ front/js/i18n.js  |  1 +
+ front/js/views.js | 97 ++++++++++++++++++++++++++++-------------------
+ 2 files changed, 58 insertions(+), 40 deletions(-)
+
+diff --git a/front/js/i18n.js b/front/js/i18n.js
+index 527a544b..e02cfe4e 100644
+--- a/front/js/i18n.js
++++ b/front/js/i18n.js
+@@ -240,6 +240,7 @@ const STRINGS = {
+   "views.switchBackend": { en: "Switch server", fr: "Changer de serveur", de: "Server wechseln", it: "Cambia server", es: "Cambiar de servidor" },
+   "views.noModuleLoaded": { en: "No module loaded.", fr: "Aucun module chargé.", de: "Kein Modul geladen.", it: "Nessun modulo caricato.", es: "No hay ningún módulo cargado." },
+   "views.homeGeneric": { en: "Click to open", fr: "Cliquer pour ouvrir", de: "Zum Öffnen klicken", it: "Clicca per aprire", es: "Clic para abrir" },
++  "views.homeScreenUnavailable": { en: "This card could not be loaded.", fr: "Cette vignette n'a pas pu être chargée.", de: "Diese Kachel konnte nicht geladen werden.", it: "Non è stato possibile caricare questa scheda.", es: "No se pudo cargar esta tarjeta." },
+   "views.homeHfr": { en: "HFR", fr: "HFR", de: "HFR", it: "HFR", es: "HFR" },
+   "views.homePosition": { en: "Position", fr: "Position", de: "Position", it: "Posizione", es: "Posición" },
+   "views.homeProgress": { en: "Progress", fr: "Progression", de: "Fortschritt", it: "Avanzamento", es: "Progreso" },
+diff --git a/front/js/views.js b/front/js/views.js
+index 354d4e41..99e733cd 100644
+--- a/front/js/views.js
++++ b/front/js/views.js
+@@ -11,25 +11,18 @@
+ import { el, icon, iconButton, moduleIcon, statusDot, updateStatusDot } from "./dom.js";
+ import { togglePanel, isPanelVisible } from "./panels.js";
+ import { t } from "./i18n.js";
+-// Reused as-is on the Home dashboard's bigger focus/guider cards (Gilles,
++// The Home dashboard's focus, guider, inspector and monitor cards reuse the
++// module's own panel-building functions, not reinvented here (Gilles,
+ // 2026-10-05: "mets les graphes correspondants" then "Focus: values/curve /
+-// Guide: rms/guidegraph/drift") - the module's own panel-building
+-// functions, not reinvented here, see renderHome() below.
+-import { buildCompactFocusResult, buildFocusCurvePanel } from "./templates/focus.js";
+-import { buildCompactRms, buildGuidingChartPanel, buildDriftChartPanel } from "./templates/guider.js";
++// Guide: rms/guidegraph/drift") - see renderHome() below. Their screens come
++// through the registry, only for a module that is actually loaded.
++import { templates } from "./templates/index.js";
+ // Sequencer's own "last shot" mini thumbnail on its Home card (Gilles,
+ // 2026-10-06: "ajoute une 'toute petite' vignette de la derniere image
+ // prise") - same urljpeg/urlthumbnail resolution showBackgroundImage()
+ // itself uses, not reinvented here.
+ import { jpegSrc, openImageViewer, refreshImageViewer, buildImageGridPanel } from "./imagelayer.js";
+ import { openSetupWizard } from "./wizard.js";
+-// Inspector's own 4 control maps (hfr/shape/collim/corners), same list its
+-// own "maps" panel already uses (Gilles, 2026-10-06: "sur inspector ajoute
+-// les 4 images de controle en vignettes toutes petites").
+-import { MAP_ITEMS as INSPECTOR_MAP_ITEMS } from "./templates/inspector.js";
+-// monitor's own "Session graph" (Gilles, 2026-10-06: "la vignette home du
+-// monitor avec le graphe 'session graph' sans les labels de serie").
+-import { buildMonitorGraphPanel } from "./templates/monitor.js";
+ 
+ // index == the wire's own `l` field (server-messages.en.md's "l" message:
+ // 0 Debug, 1 Info, 2 Warning, 3 Error, 4 Critical) - used by the logs
+@@ -294,13 +287,31 @@ export function renderQuickNav(entries) {
+ // own column just wider than its original equal share (components.css's
+ // .home-card-column.gd-chart-square).
+ const HOME_HORIZONTAL_BUILDERS = {
+-  focus: [buildCompactFocusResult, (client, name) => buildFocusCurvePanel(client, name, { compact: true })],
+-  guider: [
+-    buildCompactRms,
+-    (client, name) => buildGuidingChartPanel(client, name, { compact: true }),
+-    (client, name) => buildDriftChartPanel(client, name, { compact: true }),
++  focus: (screen) => [screen.buildCompactFocusResult, (client, name) => screen.buildFocusCurvePanel(client, name, { compact: true })],
++  guider: (screen) => [
++    screen.buildCompactRms,
++    (client, name) => screen.buildGuidingChartPanel(client, name, { compact: true }),
++    (client, name) => screen.buildDriftChartPanel(client, name, { compact: true }),
+   ],
+ };
++// How wide each of those cards is, known before its screen arrives.
++const HOME_HORIZONTAL_COLUMNS = { focus: 2, guider: 3 };
++
++// Fills a card from its module's screen: at once if it has already arrived, else
++// when it does, unless the card is gone by then. A screen that can't load leaves
++// a line in the card; the module's own view says more (app.js).
++function fillFromScreen(template, slot, disposers, fill) {
++  const screen = templates.loaded(template);
++  if (screen) { fill(screen); return; }
++  let gone = false;
++  disposers.push(() => { gone = true; });
++  templates.load(template).then((loaded) => { if (!gone) fill(loaded); }, (e) => {
++    console.error("[views] home card", template, e);
++    if (gone) return;
++    slot.innerHTML = "";
++    slot.appendChild(el("div", { class: "muted small", text: t("views.homeScreenUnavailable") }));
++  });
++}
+ 
+ // Same touches[0]-or-clientX/Y split as panels.js's own pointXY() - not
+ // imported from there (it isn't exported, and this is two lines) but the
+@@ -389,7 +400,7 @@ function buildHomeCard(client, backendId, name, onSelect, onReorder) {
+   const mod = client.get(client.topics.module(name));
+   const template = mod && mod.infos.template;
+   const label = (mod && (mod.infos.modulelabel || mod.infos.label)) || name;
+-  const columnBuilders = HOME_HORIZONTAL_BUILDERS[template];
++  const columns = HOME_HORIZONTAL_COLUMNS[template];
+   // The card's own exposed identity (drag/drop ordering, dataset, click
+   // target) is this pair, not the bare module name alone — two backends
+   // can each have a module of the same name, same reasoning as
+@@ -422,7 +433,7 @@ function buildHomeCard(client, backendId, name, onSelect, onReorder) {
+   // a theme value, hence inline rather than a CSS class.
+   tintHeader(header, client.color);
+   const card = el("div", {
+-    class: "home-card" + (columnBuilders ? ` home-card-big home-card-cols-${columnBuilders.length}` : ""), title: t("views.homeGeneric"), onclick: () => onSelect(backendId, name),
++    class: "home-card" + (columns ? ` home-card-big home-card-cols-${columns}` : ""), title: t("views.homeGeneric"), onclick: () => onSelect(backendId, name),
+   }, [header]);
+   card.dataset.moduleName = cardId;
+   handle.addEventListener("mousedown", (ev) => startCardDrag(card, cardId, ev, onReorder));
+@@ -435,17 +446,19 @@ function buildHomeCard(client, backendId, name, onSelect, onReorder) {
+     if (state) updateStatusDot(dot, state.value);
+   }));
+ 
+-  if (columnBuilders) {
++  if (columns) {
+     // Side-by-side columns (results/RMS boxes + chart(s)), each the
+     // module's own panel-building function.
+     const row = el("div", { class: "home-card-columns" });
+-    for (const build of columnBuilders) {
+-      const node = build(client, name);
+-      node.classList.add("home-card-column");
+-      row.appendChild(node);
+-      disposers.push(node._dispose);
+-    }
+     card.appendChild(row);
++    fillFromScreen(template, row, disposers, (screen) => {
++      for (const build of HOME_HORIZONTAL_BUILDERS[template](screen)) {
++        const node = build(client, name);
++        node.classList.add("home-card-column");
++        row.appendChild(node);
++        disposers.push(node._dispose);
++      }
++    });
+     return { node: card, dispose: () => disposers.forEach((d) => d()) };
+   }
+ 
+@@ -533,16 +546,18 @@ function buildHomeCard(client, backendId, name, onSelect, onReorder) {
+   if (template === "inspector") {
+     body.classList.remove("muted", "small");
+     body.innerHTML = "";
+-    const grid = buildImageGridPanel(client, name, INSPECTOR_MAP_ITEMS);
+-    grid.classList.add("home-img-grid");
+-    // buildImageGridPanel's own thumbnail click (openImageViewer) has
+-    // nothing to stopPropagation against in its usual home (a floating
+-    // panel with no ancestor click handler) - here it bubbles straight
+-    // into the card's own onclick (navigate to the module), opening the
+-    // viewer AND navigating away at once. Caught live.
+-    grid.addEventListener("click", (ev) => ev.stopPropagation());
+-    body.appendChild(grid);
+-    disposers.push(grid._dispose);
++    fillFromScreen(template, body, disposers, (screen) => {
++      const grid = buildImageGridPanel(client, name, screen.MAP_ITEMS);
++      grid.classList.add("home-img-grid");
++      // buildImageGridPanel's own thumbnail click (openImageViewer) has
++      // nothing to stopPropagation against in its usual home (a floating
++      // panel with no ancestor click handler) - here it bubbles straight
++      // into the card's own onclick (navigate to the module), opening the
++      // viewer AND navigating away at once. Caught live.
++      grid.addEventListener("click", (ev) => ev.stopPropagation());
++      body.appendChild(grid);
++      disposers.push(grid._dispose);
++    });
+     return { node: card, dispose: () => disposers.forEach((d) => d()) };
+   }
+ 
+@@ -553,10 +568,12 @@ function buildHomeCard(client, backendId, name, onSelect, onReorder) {
+   if (template === "monitor") {
+     body.classList.remove("muted", "small");
+     body.innerHTML = "";
+-    const chart = buildMonitorGraphPanel(client, name, { compact: true });
+-    chart.classList.add("home-embedded-chart");
+-    body.appendChild(chart);
+-    disposers.push(chart._dispose);
++    fillFromScreen(template, body, disposers, (screen) => {
++      const chart = screen.buildMonitorGraphPanel(client, name, { compact: true });
++      chart.classList.add("home-embedded-chart");
++      body.appendChild(chart);
++      disposers.push(chart._dispose);
++    });
+     return { node: card, dispose: () => disposers.forEach((d) => d()) };
+   }
+ 
+-- 
+2.53.0
+

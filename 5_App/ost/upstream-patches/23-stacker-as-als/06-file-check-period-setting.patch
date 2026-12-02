@@ -1,0 +1,154 @@
+From 40ff93d5d5c6939feac89ccf651a66b3926fcce3 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Thu, 12 Nov 2026 06:09:16 +0100
+Subject: [PATCH] stacker: make the period of the file size check settable
+
+Problem: in superpixel, nothing saturates, yet the stack rate caps at
+5.95 frames/s.
+
+Root cause: IngestWorker waits for a file's size to stop changing by
+checking it every 100 ms, in series: each file waits one period at least,
+1 / (0.1 s + ~0.06 s of read) ~ 6 frames/s. ALS checks the same way
+(processing.py, FileReader) every 20 ms in its Visual profile (1.5 s in
+Photo).
+
+Fix: the module's property input.pollms (stacker.json, an integer in ms,
+1 to 10000) sets the period; by default 100 ms as before (a camera that
+writes slowly into the folder still needs the wait). It is given to the
+pre-processing with the input's other settings (applyInputConfiguration(),
+at Play and on a change while running); a period that is not positive is
+100 ms.
+
+Verification (m42, superpixel, alignment on): 100 ms caps at 5.95 frames/s;
+20 ms holds 10.0 at 10 and 10.6 at 12, RSS 0.54 GB, 24.9 W.
+
+OST's bench (5_App/ost of the Cyclops repository): a speed only, its guard
+the result: the pass stacker:poll reads input.pollms at 100 in the dump,
+stacks three frames of the field, then, input.pollms set to 20, a new
+session of the same three frames: the same stack, pixel for pixel (trial
+run 5053).
+
+Rebased on 2579a243 without change.
+
+Lot: L23
+Depends on: none
+---
+ src/modules/stacker/ingestworker.cpp | 17 ++++++++++++++---
+ src/modules/stacker/ingestworker.h   |  8 ++++++++
+ src/modules/stacker/stacker.cpp      |  2 ++
+ src/modules/stacker/stacker.json     | 10 ++++++++++
+ 4 files changed, 34 insertions(+), 3 deletions(-)
+
+diff --git a/src/modules/stacker/ingestworker.cpp b/src/modules/stacker/ingestworker.cpp
+index c6f10d9b..eab12f65 100644
+--- a/src/modules/stacker/ingestworker.cpp
++++ b/src/modules/stacker/ingestworker.cpp
+@@ -16,9 +16,15 @@ namespace
+ // same guard ALS's own FileReader relies on. BLOB input doesn't need
+ // this: newBLOB() only pushes a path once it has finished writing the
+ // FITS file itself.
+-bool waitUntilFileIsStable(const QString &path)
++//
++// pollMs is the period of the size check, the module's property
++// input.pollms (100 ms by default). ALS checks the same way
++// (processing.py, FileReader: the same size twice in a row, above 0),
++// every 20 ms in its Visual profile and 1.5 s in Photo (model/base.py,
++// file_read_size_polling_period). Each file waits one period at least,
++// in series in this stage: 100 ms caps it near 1 / (0.1 s + the read).
++bool waitUntilFileIsStable(const QString &path, int pollMs)
+ {
+-    const int pollMs = 100;
+     const int maxWaitMs = 10000;
+ 
+     qint64 lastSize = -1;
+@@ -237,6 +243,11 @@ bool subtractDark(cv::Mat &mono, const cv::Mat &dark, QString &error)
+ 
+ }
+ 
++void IngestWorker::setFileCheckPeriod(int periodMs)
++{
++    mFileCheckPeriodMs = periodMs > 0 ? periodMs : 100;
++}
++
+ void IngestWorker::setPreprocessConfig(bool hotPixelRemoval, bool useMasterDark, const QString &masterDarkPath)
+ {
+     QMutexLocker locker(&mConfigMutex);
+@@ -283,7 +294,7 @@ QVariant IngestWorker::process(const QVariant &item)
+ {
+     QString path = item.toString();
+ 
+-    if (!waitUntilFileIsStable(path))
++    if (!waitUntilFileIsStable(path, mFileCheckPeriodMs))
+     {
+         emit conversionFailed(path, "file never stabilized (still being written?)");
+         return QVariant();
+diff --git a/src/modules/stacker/ingestworker.h b/src/modules/stacker/ingestworker.h
+index 3173cd72..9474747c 100644
+--- a/src/modules/stacker/ingestworker.h
++++ b/src/modules/stacker/ingestworker.h
+@@ -5,6 +5,7 @@
+ #include <opencv2/core.hpp>
+ #include <QMutex>
+ #include <QString>
++#include <atomic>
+ 
+ // Pre-process stage, step 1: waits for the file at the given path to
+ // finish being written, reads it, and runs it through real
+@@ -32,6 +33,11 @@ class IngestWorker : public QueueWorker
+         // that frame's processing.
+         void setPreprocessConfig(bool hotPixelRemoval, bool useMasterDark, const QString &masterDarkPath);
+ 
++        // The period of the check of a file's size until it stops
++        // growing, in ms; 100 unless a positive one is given. Atomic:
++        // called from Stacker's own thread, read at each frame.
++        void setFileCheckPeriod(int periodMs);
++
+     signals:
+         void conversionFailed(QString path, QString reason);
+         // Diagnostic: lets Gilles confirm from the log whether a given
+@@ -51,6 +57,8 @@ class IngestWorker : public QueueWorker
+         // StackWorker's own mAccumulator/mReferenceFrame.
+         bool ensureMasterDarkLoaded(const QString &path, QString &error);
+ 
++        std::atomic<int> mFileCheckPeriodMs { 100 };
++
+         QMutex mConfigMutex;
+         bool mHotPixelRemovalEnabled = false;
+         bool mUseMasterDark = false;
+diff --git a/src/modules/stacker/stacker.cpp b/src/modules/stacker/stacker.cpp
+index 6b7d8b80..86dde3b6 100644
+--- a/src/modules/stacker/stacker.cpp
++++ b/src/modules/stacker/stacker.cpp
+@@ -370,6 +370,8 @@ void Stacker::applyInputConfiguration()
+     QString path = getString("input", "path");
+     QString camera = getString("devices", "camera");
+ 
++    mPreProcessWorker->setFileCheckPeriod(getInt("input", "pollms"));
++
+     if (wantFolder && !path.isEmpty())
+     {
+         startFolderWatch(path);
+diff --git a/src/modules/stacker/stacker.json b/src/modules/stacker/stacker.json
+index b7e4e0bf..6eae4727 100644
+--- a/src/modules/stacker/stacker.json
++++ b/src/modules/stacker/stacker.json
+@@ -84,6 +84,16 @@
+                 "directedit": true,
+                 "autoupdate": true
+             },
++            "pollms": {
++                "type": "int",
++                "label": "File size check period (ms)",
++                "order": "40",
++                "value": 100,
++                "min": 1,
++                "max": 10000,
++                "directedit": true,
++                "autoupdate": true
++            },
+             "path": {
+                 "type": "string",
+                 "label": "Watched folder path",
+-- 
+2.53.0
+

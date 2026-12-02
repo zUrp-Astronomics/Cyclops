@@ -1,0 +1,156 @@
+# SOURCE: cyclops — 4_Firmware/image/br2-external/configs/cyclops_phd2_zero2w_defconfig
+# AUTHOR: engineer
+# DATE: 2026-10-18 (#195)
+# STATUS: active
+#
+# The PHD2 measurement image for the Raspberry Pi Zero 2 W, 64-bit, on Buildroot 2026.08 (#195):
+# what PHD2 costs in CPU and memory on the Pi, alone and beside Cyclops's solver, before any
+# integration (4_Firmware/image/README.md, "The PHD2 measurement image"). PHD2 v2.6.14 runs without
+# a screen, on Xvfb, with the profile the build writes (camera Simulator, mount On-camera);
+# cyclops-phd2-bench (4_Firmware/bench/, package/cyclops-phd2-bench/) plays the scenarios through
+# PHD2's JSON-RPC API, each from a cold start of PHD2, samples every process and the board every
+# second, keeps the results on the card and serves them over http, as the measurement image does.
+#
+# Same base as the measurement image (cyclops_bench_zero2w_defconfig, derived from Buildroot's
+# raspberrypizero2w_64_defconfig): the same toolchain, kernel, firmware, image layout, board
+# files (board/zero2w/: config.txt with no UART and no camera, cmdline.txt, the wifi, ssh by key
+# only, no serial console), plus board/zero2w-phd2/ (the http announcement, the record, the PHD2
+# profile). Plus what PHD2 needs, every piece from Buildroot or from this BR2_EXTERNAL tree:
+# - X: the X.org server, modular, for its Xvfb alone (no Xorg driver is built), xkbcomp, which
+#   Xvfb runs at start to compile its keymap, and the DejaVu fonts GTK draws with;
+# - GTK 3, its X11 backend (no Broadway, no Wayland), and the OpenGL provider its X11 backend
+#   requires at build (BR2_PACKAGE_HAS_LIBGL): Mesa, GLX, the softpipe software driver — no GPU
+#   driver; PHD2 draws nothing with OpenGL. GTK 3 brings Buildroot's host Rust for its host
+#   librsvg: the Cyclops binaries are still built by the workspace's pinned rustc, which
+#   package/cyclops-phd2-bench/build.sh checks;
+# - wxWidgets 3.2.11, GTK 3 (package/wxwidgets/), OpenCV 4 (highgui, videoio), INDI 2.2.5 and
+#   libnova (the client library PHD2 links; no indiserver is started), cfitsio, eigen, libcurl,
+#   libusb, googletest (PHD2 builds its guider's tests);
+# - vcgencmd (package/rpi-vcgencmd/): the firmware's throttling bits;
+# - GNU time is not needed: the sampler reads /proc itself.
+# ci/build-image.sh checks that every option set here is still set in the resolved .config.
+
+# Architecture and toolchain: Buildroot's Bootlin aarch64 glibc toolchain.
+BR2_aarch64=y
+BR2_TOOLCHAIN_EXTERNAL=y
+BR2_TOOLCHAIN_EXTERNAL_BOOTLIN=y
+BR2_TOOLCHAIN_EXTERNAL_BOOTLIN_AARCH64_GLIBC_STABLE=y
+
+# Build: ccache at Buildroot's default place (~/.buildroot-ccache), kept by the `images` runner.
+BR2_CCACHE=y
+BR2_GLOBAL_PATCH_DIR="board/raspberrypi/patches"
+BR2_DOWNLOAD_FORCE_CHECK_HASHES=y
+
+# System.
+BR2_TARGET_GENERIC_HOSTNAME="cyclops-phd2"
+BR2_TARGET_GENERIC_ISSUE="Cyclops PHD2 measurement image (Buildroot)"
+# The measurements are kept on the card, in /var/lib/cyclops-phd2: the root filesystem is
+# read-write.
+BR2_TARGET_GENERIC_REMOUNT_ROOTFS_RW=y
+BR2_ROOTFS_DEVICE_CREATION_DYNAMIC_MDEV=y
+BR2_TARGET_GENERIC_GETTY_PORT="tty1"
+BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_CYCLOPS_PATH)/board/zero2w/overlay $(BR2_EXTERNAL_CYCLOPS_PATH)/board/zero2w-phd2/overlay"
+BR2_ROOTFS_POST_BUILD_SCRIPT="$(BR2_EXTERNAL_CYCLOPS_PATH)/board/zero2w/post-build.sh $(BR2_EXTERNAL_CYCLOPS_PATH)/board/zero2w-phd2/post-build.sh"
+BR2_ROOTFS_POST_IMAGE_SCRIPT="board/raspberrypizero2w-64/post-image.sh"
+# Passed to the post-build scripts: the image's name, its record directory (/etc/cyclops-phd2/).
+BR2_ROOTFS_POST_SCRIPT_ARGS="cyclops-phd2"
+
+# Kernel: the Raspberry Pi kernel Buildroot 2026.08 pins for this board, common to the images.
+BR2_LINUX_KERNEL=y
+BR2_LINUX_KERNEL_CUSTOM_TARBALL=y
+BR2_LINUX_KERNEL_CUSTOM_TARBALL_LOCATION="$(call github,raspberrypi,linux,21b410140c47ffab5668399f6f143c7d7b935c8b)/linux-21b410140c47ffab5668399f6f143c7d7b935c8b.tar.gz"
+BR2_LINUX_KERNEL_DEFCONFIG="bcm2711"
+BR2_LINUX_KERNEL_DTS_SUPPORT=y
+BR2_LINUX_KERNEL_INTREE_DTS_NAME="broadcom/bcm2710-rpi-zero-2-w"
+BR2_LINUX_KERNEL_NEEDS_HOST_OPENSSL=y
+
+# Packages: the board, the wifi, avahi, ssh — as in the measurement image.
+BR2_PACKAGE_BUSYBOX_SHOW_OTHERS=y
+BR2_PACKAGE_XZ=y
+BR2_PACKAGE_BRCMFMAC_SDIO_FIRMWARE_RPI=y
+BR2_PACKAGE_BRCMFMAC_SDIO_FIRMWARE_RPI_WIFI=y
+BR2_PACKAGE_RPI_FIRMWARE=y
+BR2_PACKAGE_RPI_FIRMWARE_BOOTCODE_BIN=y
+BR2_PACKAGE_RPI_FIRMWARE_VARIANT_PI=y
+BR2_PACKAGE_RPI_FIRMWARE_CONFIG_FILE="$(BR2_EXTERNAL_CYCLOPS_PATH)/board/zero2w/config.txt"
+BR2_PACKAGE_RPI_FIRMWARE_CMDLINE_FILE="$(BR2_EXTERNAL_CYCLOPS_PATH)/board/zero2w/cmdline.txt"
+BR2_PACKAGE_KMOD=y
+BR2_PACKAGE_KMOD_TOOLS=y
+BR2_PACKAGE_AVAHI=y
+BR2_PACKAGE_AVAHI_DAEMON=y
+BR2_PACKAGE_WPA_SUPPLICANT=y
+BR2_PACKAGE_WPA_SUPPLICANT_CLI=y
+BR2_PACKAGE_WPA_SUPPLICANT_DEBUG_SYSLOG=y
+# ssh: dropbear, as in the measurement image (board/zero2w/dropbear-localoptions.h, post-build.sh).
+BR2_PACKAGE_DROPBEAR=y
+# BR2_PACKAGE_DROPBEAR_CLIENT is not set
+BR2_PACKAGE_DROPBEAR_DISABLE_REVERSEDNS=y
+BR2_PACKAGE_DROPBEAR_LOCALOPTIONS_FILE="$(BR2_EXTERNAL_CYCLOPS_PATH)/board/zero2w/dropbear-localoptions.h"
+
+# Tools at the console and over ssh (#80), as in the measurement image.
+BR2_PACKAGE_IW=y
+BR2_PACKAGE_NANO=y
+BR2_PACKAGE_OPENSSL=y
+BR2_PACKAGE_CA_CERTIFICATES=y
+BR2_PACKAGE_LIBCURL=y
+BR2_PACKAGE_LIBCURL_CURL=y
+BR2_PACKAGE_LIBCURL_OPENSSL=y
+
+# X: the server's Xvfb, xkbcomp (Xvfb compiles its keymap with it at start), the fonts.
+BR2_PACKAGE_XORG7=y
+BR2_PACKAGE_XSERVER_XORG_SERVER=y
+BR2_PACKAGE_XSERVER_XORG_SERVER_MODULAR=y
+BR2_PACKAGE_XSERVER_XORG_SERVER_XVFB=y
+BR2_PACKAGE_XAPP_XKBCOMP=y
+BR2_PACKAGE_FONTCONFIG=y
+BR2_PACKAGE_DEJAVU=y
+# BR2_PACKAGE_DEJAVU_SERIF is not set
+# BR2_PACKAGE_DEJAVU_SANS_CONDENSED is not set
+# BR2_PACKAGE_DEJAVU_SERIF_CONDENSED is not set
+
+# OpenGL at build, for GTK's X11 backend: Mesa, GLX, the software rasterizer.
+BR2_PACKAGE_MESA3D=y
+BR2_PACKAGE_MESA3D_GALLIUM_DRIVER_SOFTPIPE=y
+BR2_PACKAGE_MESA3D_OPENGL_GLX=y
+
+# GTK 3, X11 only.
+BR2_PACKAGE_LIBGTK3=y
+BR2_PACKAGE_LIBGTK3_X11=y
+# BR2_PACKAGE_LIBGTK3_BROADWAY is not set
+
+# OpenCV for PHD2's webcam camera: highgui and videoio (V4L2), no GUI backend of its own.
+BR2_PACKAGE_OPENCV4=y
+BR2_PACKAGE_OPENCV4_LIB_HIGHGUI=y
+BR2_PACKAGE_OPENCV4_LIB_VIDEOIO=y
+BR2_PACKAGE_OPENCV4_GUI_NONE=y
+BR2_PACKAGE_OPENCV4_WITH_V4L=y
+# Its objdetect module comes too, with dnn, calib3d, features2d, flann, ml and protobuf: Buildroot
+# 2026.08's hidden BR2_PACKAGE_FREESWITCH_OPENCV4 (package/freeswitch/Config.in:31-42) is `default
+# y` whenever opencv4 is, FreeSWITCH or not, and selects objdetect; a defconfig cannot unset it.
+# PHD2 links every OpenCV module installed (CMakeLists.txt:827-829), as the PPA's PHD2 does with
+# Ubuntu's OpenCV: the measurement counts them.
+
+# PHD2 and what it links, from this BR2_EXTERNAL tree: wxWidgets, INDI (libnova, cfitsio).
+BR2_PACKAGE_WXWIDGETS=y
+BR2_PACKAGE_INDI=y
+BR2_PACKAGE_PHD2=y
+
+# The firmware's throttling bits (vcgencmd get_throttled).
+BR2_PACKAGE_RPI_VCGENCMD=y
+
+# Filesystem and SD card image (genimage, through Buildroot's post-image.sh).
+BR2_TARGET_ROOTFS_EXT2=y
+BR2_TARGET_ROOTFS_EXT2_4=y
+# 1 GB: X, GTK, wxWidgets, OpenCV, INDI and PHD2, the frames and the database, and room for the
+# measurements and PHD2's logs (ci/image-phd2.sh measures the filesystem built and fails below
+# 256 MB free).
+BR2_TARGET_ROOTFS_EXT2_SIZE="1G"
+# BR2_TARGET_ROOTFS_TAR is not set
+BR2_PACKAGE_HOST_DOSFSTOOLS=y
+BR2_PACKAGE_HOST_GENIMAGE=y
+BR2_PACKAGE_HOST_KMOD_XZ=y
+BR2_PACKAGE_HOST_MTOOLS=y
+
+# Ours: the scenarios, the sampler and the http page, cyclops-solve, the IMX296's frames and
+# database, built by the workspace's pinned rustc (package/cyclops-phd2-bench/).
+BR2_PACKAGE_CYCLOPS_PHD2_BENCH=y

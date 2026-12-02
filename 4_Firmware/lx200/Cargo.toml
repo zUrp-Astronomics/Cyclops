@@ -1,0 +1,43 @@
+# SOURCE: cyclops — 4_Firmware/lx200/Cargo.toml
+# AUTHOR: engineer
+# DATE: 2026-10-17
+# STATUS: active
+#
+# The LX200 server Cyclops serves to the apps (SkySafari, Stellarium Mobile PLUS, Luminos; INDI) on
+# ports 4030 and 9999 — for the trial E-3 on a simulated position, behind a boundary (src/mount.rs)
+# where the daemon puts its own state at point 3 — and the TCP spy that captures what an app and a
+# server say. Both run in the hand controller's image (image/README.md). TeenAstro's codec of the
+# values is ported into src/codec.rs (GPL-3.0-or-later upstream, this crate GPL-3.0-only).
+
+[package]
+name = "cyclops-lx200"
+version = "0.1.0"
+description = "The LX200 server of the apps, on a simulated position for the trial E-3, and the TCP spy"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "cyclops-lx200"
+path = "src/bin/cyclops-lx200.rs"
+
+[[bin]]
+name = "cyclops-lx200-spy"
+path = "src/bin/cyclops-lx200-spy.rs"
+
+[dependencies]
+# The runtime of the server's input-output: tokio, on one thread, `current_thread` — the loop each
+# process chooses, tokio kept for the LX200 server, which has many sockets (Q7 of the workshop's
+# `plans/architecture-processus.md`): the server's and the spy's sockets, several clients at once on
+# one thread. MIT. Only what the sockets need: the runtime, TCP, the async read and write
+# traits, the timer of the accept loop's back-off.
+tokio = { version = "1.47", default-features = false, features = ["rt", "net", "io-util", "time"] }
+
+[dev-dependencies]
+# The board itself, at the byte level: tests/codec_vs_board.rs sends it the frames it sends the
+# server, and compares.
+cyclops-fake-mount = { path = "../fake-mount" }
+
+[lints]
+workspace = true

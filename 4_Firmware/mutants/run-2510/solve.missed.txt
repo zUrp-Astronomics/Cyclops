@@ -1,0 +1,7 @@
+solve/src/image.rs:294:33: replace | with ^ in unpack_line
+solve/src/image.rs:296:33: replace | with ^ in unpack_line
+solve/src/image.rs:304:53: replace | with ^ in unpack_line
+solve/src/solver.rs:359:16: replace > with == in run
+solve/src/solver.rs:359:16: replace > with >= in run
+solve/src/solver.rs:406:78: replace / with * in convert
+solve/src/synthetic.rs:306:63: replace | with ^ in raw_frame

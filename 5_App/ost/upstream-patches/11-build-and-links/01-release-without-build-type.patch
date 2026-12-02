@@ -1,0 +1,58 @@
+From ac070e58f9a5010f0d85599aeabee8f17985ae0a Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Mon, 2 Nov 2026 15:38:34 +0100
+Subject: [PATCH] cmake: build a configuration without a type as Release
+
+Problem: OST configured without a build type - buildme.sh's plain
+`cmake ..` - is compiled at -O1. On OST's bench, the inspector's worker
+spends 126 to 135 ms of CPU per single shot built so, against 75 to 77 ms
+built as Release, and the stacker's worker 68 to 79 ms per stacked frame
+against 63 to 70 ms (the measure M7, both builds in one run).
+
+Root cause: cmake_modules/CMakeCommon.cmake adds -O1 to the flags of every
+build type but Release, MinSizeRel and Debug, the empty type included, and
+nothing gives CMAKE_BUILD_TYPE a value when the command line does not.
+
+Fix: when no type is given and the generator has a single configuration,
+CMAKE_BUILD_TYPE is set to Release in the cache, before CMakeCommon reads
+it. A type given on the command line is kept as it is: debhelper's cmake
+build system passes CMAKE_BUILD_TYPE=None, which this patch does not
+change (CMakeCommon still appends -O1 after dpkg's -O2 there).
+
+Verification: OST's bench (5_App/ost of the Cyclops repository).
+Configured without a type, src/controller.cpp and libs/fileio.cpp compile
+with `-g -O3 -DNDEBUG` with this patch, `-O1 -g` without it
+(compile_commands.json, trial run 3938). M7 on a build without a type
+against a Release build, in the same run (trial run 3938), the figures
+above. No expectation of the bench moves: it builds as Release. Proved on
+the base, stacked with the series, and at every position.
+
+Rebased on 2579a243 without change.
+
+Lot: L11
+Depends on: none
+---
+ CMakeLists.txt | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 36656d83..045fc05f 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1,5 +1,13 @@
+ cmake_minimum_required(VERSION 3.5...4.99)
+ PROJECT(OST C CXX)
++# A build without a type is a Release build. Left empty, cmake_modules/CMakeCommon.cmake
++# compiles every file at -O1 (it adds -O1 to any type but Release, MinSizeRel and Debug),
++# which is what buildme.sh's plain `cmake ..` gave. A type given on the command line, or by
++# a multi-configuration generator, is kept as it is.
++if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
++    set(CMAKE_BUILD_TYPE Release CACHE STRING
++        "Choose the type of build: Debug, Release, RelWithDebInfo, MinSizeRel or None" FORCE)
++endif()
+ LIST(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake_modules/")
+ set(CMAKE_INCLUDE_CURRENT_DIR ON)
+ set(CMAKE_AUTOMOC ON)
+-- 
+2.53.0
+

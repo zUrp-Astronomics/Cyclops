@@ -1,0 +1,306 @@
+From 0a9faab1d82ae3b2d2657936fefd37ba11f943f4 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Tue, 10 Nov 2026 16:20:20 +0100
+Subject: [PATCH] controller: build the payload of another module's event once,
+ for both sides
+
+Problem: the other modules receive a module's event (onOtherModuleEvent())
+with a payload computed twice: by Controller::onModuleEvent() for a module in
+ostserver's process, and by ModuleWorker::onModuleEvent() for an isolated
+one, a copy of the controller's switch to be "kept in sync by hand". The copy
+has no case el (an element's own list changed, PropertyMulti::OnLovChanged()):
+an isolated module's el reaches the others through its default branch, as a
+client receives it ({"p": {...}}), where the controller's switch gives the
+property alone.
+
+Root cause: the same switch written twice, the worker's copy missing a case.
+
+Fix: OtherModuleEventDumper() (libs/utils/modulejsondumper.*), the one
+definition of what the other modules receive of an event: its module,
+property, element, payload and grid line. The controller calls it for a
+module in its process, the worker for its own module. It keeps the worker's
+guards: an event without a property, or with one the module does not hold,
+carries no payload instead of a crash.
+
+Verification: OST's bench, part relay (relay.payloads_differ,
+relay.el_checked): the sequencer's filter wheel set again, its elements'
+lists of filters cleared and filled (refreshFilterLov(), an el each), then
+what ostserver writes to the workers that listen, each payload against the
+one the controller's switch gives for the same event as a client receives
+it. Without this patch the el of the sequencer's worker reach the planner,
+the monitor and the sequencer itself wrapped as a client receives them
+(relay.payloads_differ names el); every other type is the same.
+
+Rebased on 2579a243 without change.
+
+Lot: L5
+Depends on: L7.4 07-out-of-process-modules/04-isolate-every-module.patch (the worker's copy of the switch)
+---
+ libs/utils/modulejsondumper.cpp | 49 ++++++++++++++++++++++
+ libs/utils/modulejsondumper.h   | 21 ++++++++++
+ src/controller.cpp              | 73 +++------------------------------
+ src/moduleworker.cpp            | 72 +++++++-------------------------
+ 4 files changed, 90 insertions(+), 125 deletions(-)
+
+diff --git a/libs/utils/modulejsondumper.cpp b/libs/utils/modulejsondumper.cpp
+index d4209964..06c9be7d 100644
+--- a/libs/utils/modulejsondumper.cpp
++++ b/libs/utils/modulejsondumper.cpp
+@@ -2,6 +2,55 @@
+ namespace  OST
+ {
+ 
++OtherModuleEvent OtherModuleEventDumper(EvType evt, QVariant data, ElementBase *elt, PropertyBase *prp, LovBase *lov,
++                                        Basemodule *mod)
++{
++    OtherModuleEvent result;
++    if (mod) result.module = mod->getModuleName();
++    if (prp) result.prop = prp->key();
++    if (elt) result.elt = elt->key();
++    if (evt == EvType::gu) result.line = data.toInt();
++
++    switch (evt)
++    {
++        case EvType::dm: // "dm-delete/remove module"
++            result.payload = result.module;
++            break;
++        case EvType::ps: // "ps-only property state"
++            if (prp) result.payload = static_cast<int>(prp->state());
++            break;
++        case EvType::dp: // "dp-delete/remove property"
++            result.prop = data.toString();
++            break;
++        case EvType::de: // "de-delete/remove element"
++        case EvType::ee: // "ee"
++        case EvType::gc: // "gc-grid new line "
++        case EvType::gu: // "gu-grid update line"
++        case EvType::gd: // "gd-grid delete line"
++        case EvType::gr: // "gr-grid reset"
++        case EvType::aa: // "aa-dump all data"
++        case EvType::ev: // "ev-set one element value/min/max/format "
++        case EvType::el: // "el-one element's own local lov changed"
++        case EvType::ap: // "ap-dump all property data"
++        case EvType::ea: // "ea"
++            // The property alone, as PropertyJsonDumper gives it: what a
++            // module's onOtherModuleEvent() reads (the sequencer reads its
++            // "e"), not the {"p":{...}} a client receives. A module's own
++            // "aa" names no property: it carries nothing.
++            if (prp && mod && mod->getStore().contains(prp->key()))
++            {
++                PropertyJsonDumper d(evt, data, elt, prp);
++                mod->getStore()[prp->key()]->accept(&d);
++                result.payload = d.getResult();
++            }
++            break;
++        default:
++            result.payload = ModuleJsonDumper(evt, data, elt, prp, lov, mod);
++            break;
++    }
++    return result;
++}
++
+ QJsonValue ModuleJsonDumper(EvType evt, QVariant data, ElementBase *elt, PropertyBase *prp, LovBase *lov, Basemodule *mod)
+ {
+     QJsonObject result, properties, globlovs;
+diff --git a/libs/utils/modulejsondumper.h b/libs/utils/modulejsondumper.h
+index 540b5718..e2c925f9 100644
+--- a/libs/utils/modulejsondumper.h
++++ b/libs/utils/modulejsondumper.h
+@@ -7,6 +7,27 @@
+ namespace  OST
+ {
+ 
++/*!
++ * What the other modules receive of a module's event, through
++ * Controller::otherModuleEvent and Basemodule::onOtherModuleEvent(): the
++ * module, property and element it names, its payload and its grid line. Built
++ * by OtherModuleEventDumper() alone, for a module in ostserver's process
++ * (Controller::onModuleEvent()) as for an isolated one, whose worker builds it
++ * where the module's pointers are valid (ModuleWorker::onModuleEvent()) and
++ * hands it over as it is.
++ */
++struct OtherModuleEvent
++{
++    QString module;
++    QString prop;
++    QString elt;
++    QJsonValue payload;
++    int line = 0;
++};
++
++OtherModuleEvent OtherModuleEventDumper(OST::EvType evt, QVariant data, OST::ElementBase* elt, OST::PropertyBase* prp,
++                                        OST::LovBase* lov, Basemodule* mod);
++
+ QJsonValue ModuleJsonDumper(OST::EvType evt, QVariant data, OST::ElementBase* elt, OST::PropertyBase* prp,
+                             OST::LovBase* lov,
+                             Basemodule* mod);
+diff --git a/src/controller.cpp b/src/controller.cpp
+index 89f516d9..6f61463e 100644
+--- a/src/controller.cpp
++++ b/src/controller.cpp
+@@ -934,74 +934,11 @@ void Controller::onModuleEvent(OST::EvType evt, QVariant data, OST::ElementBase*
+         updateProfilesLovs(r);
+     }
+ 
+-    /* dispatch event to other modules */
+-    QString m, p, e;
+-    int line = 0;
+-    QJsonValue v;
+-    if (mod) m = mod->getModuleName();
+-    if (prp) p = prp->key();
+-    if (elt) e = elt->key();
+-    if (evt == OST::EvType::gu || evt == OST::EvType::gu  )
+-    {
+-        line = data.toInt();
+-    }
+-
+-    switch (evt)
+-    {
+-        case OST::EvType::dm: // "dm-delete/remove module"
+-        {
+-            v = m;
+-            break;
+-        }
+-        case OST::EvType::ps: // "ps-only property state"
+-        {
+-            v = static_cast<int>(prp->state());
+-            break;
+-        }
+-        case OST::EvType::dp: // "dp-delete/remove property"
+-        {
+-            p = data.toString();
+-            break;
+-        }
+-        case OST::EvType::de: // "de-delete/remove element"
+-        case OST::EvType::ee: // "ee"
+-        case OST::EvType::gc: // "gc-grid new line "
+-        case OST::EvType::gu: // "gu-grid update line"
+-        case OST::EvType::gd: // "gd-grid delete line"
+-        case OST::EvType::gr: // "gr-grid reset"
+-        case OST::EvType::aa: // "aa-dump all data"
+-        case OST::EvType::ev: // "ev-set one element value/min/max/format "
+-        case OST::EvType::el: // "el-one element's own local lov changed"
+-        case OST::EvType::ap: // "ap-dump all property data"
+-        case OST::EvType::ea: // "ea"
+-        {
+-            OST::PropertyJsonDumper d(evt, data, elt, prp);
+-            mod->getStore()[prp->key()]->accept(&d);
+-            v = d.getResult();
+-            break;
+-        }
+-        case OST::EvType::zz: // "zz-no dump"
+-        case OST::EvType::av: // "av-dump profile data"
+-        case OST::EvType::lc: // "lc-lov create"
+-        case OST::EvType::lu: // "lu-lov update"
+-        case OST::EvType::ld: // "ld-lov delete"
+-        case OST::EvType::am: // "am-add module"
+-        case OST::EvType::fs: // "fs-profile saved"
+-        case OST::EvType::fl: // "fl-profile loaded"
+-        case OST::EvType::fc: // "fc-profile changed"
+-        case OST::EvType::uc: // "uc-update controller data"
+-        case OST::EvType::qa: // "qa-query answer"
+-        {
+-            v = OST::ModuleJsonDumper(evt, data, elt, prp, lov, static_cast<Basemodule*>(mod));
+-            break;
+-        }
+-        default:
+-        {
+-            v = OST::ModuleJsonDumper(evt, data, elt, prp, lov, static_cast<Basemodule*>(mod));
+-        }
+-    };
+-
+-    emit otherModuleEvent(evt, m, p, e, v, line);
++    /* dispatch event to other modules: the same payload an isolated module's
++       worker builds for its own events (ModuleWorker::onModuleEvent()) */
++    const OST::OtherModuleEvent other = OST::OtherModuleEventDumper(evt, data, elt, prp, lov,
++                                        static_cast<Basemodule*>(mod));
++    emit otherModuleEvent(evt, other.module, other.prop, other.elt, other.payload, other.line);
+ }
+ void Controller::OnClientEvent(OST::ExtEvent event, QWebSocket* client, QString clientgrant)
+ {
+diff --git a/src/moduleworker.cpp b/src/moduleworker.cpp
+index 77e27694..4933e8a4 100644
+--- a/src/moduleworker.cpp
++++ b/src/moduleworker.cpp
+@@ -324,63 +324,21 @@ void ModuleWorker::onModuleEvent(OST::EvType evt, QVariant data, OST::ElementBas
+     wire[OST::EvToString(evt)] = inner;
+     envelope["clientJson"] = wire;
+ 
+-    // Issue #235 - exact replica of Controller::onModuleEvent()'s own
+-    // switch (controller.cpp), computed here because this is the one
+-    // place the live elt/prp/lov/mod pointers it needs are actually
+-    // valid - Controller relays the result via its existing
+-    // otherModuleEvent signal (already wired to every module,
+-    // isolated or not), it never reconstructs it. Deliberately
+-    // DIFFERENT values than clientJson above for several event types -
+-    // confirmed live, 2026-10-10, against Sequencer::onOtherModuleEvent's
+-    // own `data.toJsonValue().toObject()["e"]` read: it wants the bare
+-    // PropertyJsonDumper result for an "ea", not ModuleJsonDumper's
+-    // {"p":{...}}-wrapped one. Keep both switches in sync by hand if
+-    // either changes.
+-    QString otherEvtModule = mod ? mod->getModuleName() : QString();
+-    QString otherEvtProp = prp ? prp->key() : QString();
+-    QString otherEvtElt = elt ? elt->key() : QString();
+-    int otherEvtLine = 0;
+-    QJsonValue otherEvtPayload;
+-    switch (evt)
+-    {
+-        case OST::EvType::dm:
+-            otherEvtPayload = otherEvtModule;
+-            break;
+-        case OST::EvType::ps:
+-            otherEvtPayload = prp ? static_cast<int>(prp->state()) : 0;
+-            break;
+-        case OST::EvType::dp:
+-            otherEvtProp = data.toString();
+-            break;
+-        case OST::EvType::de:
+-        case OST::EvType::ee:
+-        case OST::EvType::gc:
+-        case OST::EvType::gu:
+-        case OST::EvType::gd:
+-        case OST::EvType::gr:
+-        case OST::EvType::aa:
+-        case OST::EvType::ev:
+-        case OST::EvType::ap:
+-        case OST::EvType::ea:
+-        {
+-            if (prp)
+-            {
+-                OST::PropertyJsonDumper d(evt, data, elt, prp);
+-                mod->getStore()[prp->key()]->accept(&d);
+-                otherEvtPayload = d.getResult();
+-            }
+-            break;
+-        }
+-        default:
+-            otherEvtPayload = clientDump;
+-            break;
+-    }
+-    if (evt == OST::EvType::gu) otherEvtLine = data.toInt();
+-    envelope["otherEvtModule"] = otherEvtModule;
+-    envelope["otherEvtProp"] = otherEvtProp;
+-    envelope["otherEvtElt"] = otherEvtElt;
+-    envelope["otherEvtLine"] = otherEvtLine;
+-    envelope["otherEvtPayload"] = otherEvtPayload;
++    // Issue #235 - what the other modules receive of this event, built here
++    // because this is the one place the live elt/prp/lov/mod pointers it
++    // needs are valid, by the same OtherModuleEventDumper() the controller
++    // calls for a module in its own process: Controller relays it via its
++    // otherModuleEvent signal (wired to every module, isolated or not), it
++    // never reconstructs it. Different from clientJson above for several
++    // event types: a module's onOtherModuleEvent() reads the bare property
++    // (Sequencer::onOtherModuleEvent()'s `data.toJsonValue().toObject()["e"]`
++    // for an "ea"), not ModuleJsonDumper's {"p":{...}}-wrapped one.
++    const OST::OtherModuleEvent other = OST::OtherModuleEventDumper(evt, data, elt, prp, lov, mod);
++    envelope["otherEvtModule"] = other.module;
++    envelope["otherEvtProp"] = other.prop;
++    envelope["otherEvtElt"] = other.elt;
++    envelope["otherEvtLine"] = other.line;
++    envelope["otherEvtPayload"] = other.payload;
+ 
+     sendEnvelope(envelope);
+ }
+-- 
+2.53.0
+

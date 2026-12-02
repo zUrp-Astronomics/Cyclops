@@ -1,0 +1,96 @@
+From ee29e5241572bda00ca7dbb61fe2283f16c54b0b Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Thu, 29 Oct 2026 09:53:02 +0100
+Subject: [PATCH] Start a module's worker without ostserver's INDI connection
+
+Problem: a module loaded by ML once OST runs - the reload of a module
+whose worker crashed among them - starts with ostserver's own connection
+to indiserver in its descriptors. Counted per process, its worker holds
+two connections to indiserver where a worker started with the
+configuration holds one, though its log says "Indi server connected"
+once: the second is ostserver's GlobalDatastore's, the same socket, held
+by both processes. That connection then outlives ostserver's use of it:
+when ostserver closes it (disconnectServer()), the worker still holds it,
+so indiserver keeps the client and goes on writing to a socket nobody
+reads, as long as the worker lives.
+
+Root cause: libindi creates an INDI client's socket without close-on-exec
+(TcpSocketPrivate::createSocket() in libindi 2.x: socket() without
+SOCK_CLOEXEC), and QProcess, before Qt 6.6 and by default after, leaves
+every inherited descriptor open in the child. ostserver's GlobalDatastore
+connects to indiserver 2 s after the start, through the timer; the
+workers of the configuration are started before it, every worker started
+by ML after it inherits the socket.
+
+Fix: ModuleProcessProxy starts the worker with a child-process modifier
+that marks every descriptor above stderr close-on-exec, with close_range()
+where the system has it, by fcntl() otherwise: the worker starts with its
+standard channels only, as with Qt 6.6's CloseFileDescriptors, which
+jammy's and noble's Qt do not have.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository), the drop
+of the inspector's worker (kill -9) then ML of the inspector: before, the
+bench sees one socket to indiserver held by ostserver and the new worker,
+which it counts in each (the worker 2, OST 4); after, the new worker holds
+its own connection only (1, OST 3, as at the start: the expectation
+drops.worker.remedies (ML) fails without it). Proved on the base, L7.1 and
+L7.2, and stacked with the series.
+
+Rebased on 2579a243 without change.
+
+Lot: L6
+Depends on: L7.2 07-out-of-process-modules/02-process-isolation-poc-dummy.patch (ModuleProcessProxy, which starts the worker)
+---
+ src/moduleprocessproxy.cpp | 22 ++++++++++++++++++++++
+ src/moduleprocessproxy.h   |  2 ++
+ 2 files changed, 24 insertions(+)
+
+diff --git a/src/moduleprocessproxy.cpp b/src/moduleprocessproxy.cpp
+index 75758eef..8b900a12 100644
+--- a/src/moduleprocessproxy.cpp
++++ b/src/moduleprocessproxy.cpp
+@@ -35,6 +35,28 @@ ModuleProcessProxy::ModuleProcessProxy(const QString &executablePath, const QStr
+     connect(_server, &QLocalServer::newConnection, this, &ModuleProcessProxy::onNewConnection);
+ 
+     _process = new QProcess(this);
++#ifdef Q_OS_UNIX
++    // The worker inherits nothing of ostserver but its standard channels.
++    // libindi opens an INDI client's connection without close-on-exec
++    // (TcpSocketPrivate::createSocket()), and QProcess closes nothing by
++    // default: a worker started once ostserver's own GlobalDatastore is
++    // connected to indiserver would hold that connection too, for as long
++    // as it lives - ostserver closing it would no longer end it, and
++    // indiserver would go on writing to a socket nobody reads. Marked
++    // close-on-exec here, in the child, every descriptor above stderr goes
++    // at exec() (what Qt 6.6's CloseFileDescriptors does; not every Qt OST
++    // builds against has it).
++    _process->setChildProcessModifier([]()
++    {
++        // Between fork() and exec(): async-signal-safe calls only.
++#ifdef CLOSE_RANGE_CLOEXEC
++        if (::close_range(3, ~0U, CLOSE_RANGE_CLOEXEC) == 0) return;
++#endif
++        const long maxFd = ::sysconf(_SC_OPEN_MAX);
++        for (long fd = 3; fd < maxFd; ++fd)
++            ::fcntl(int(fd), F_SETFD, FD_CLOEXEC);
++    });
++#endif
+     connect(_process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+             this, &ModuleProcessProxy::onProcessFinished);
+     // Isolated module's own stdout/stderr: left attached to this
+diff --git a/src/moduleprocessproxy.h b/src/moduleprocessproxy.h
+index 1546cdb9..82ee90af 100644
+--- a/src/moduleprocessproxy.h
++++ b/src/moduleprocessproxy.h
+@@ -2,6 +2,8 @@
+ #define MODULEPROCESSPROXY_h_
+ #include <QObject>
+ #include <QProcess>
++#include <fcntl.h>  // the worker's descriptors, ModuleProcessProxy's constructor
++#include <unistd.h>
+ #include <QLocalServer>
+ #include <QLocalSocket>
+ #include <QJsonObject>
+-- 
+2.53.0
+

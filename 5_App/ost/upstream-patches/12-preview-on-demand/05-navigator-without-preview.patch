@@ -1,0 +1,85 @@
+From 70e78d5d1cf4ebed68e069ffe685d6a82726da3f Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Wed, 4 Nov 2026 18:24:49 +0100
+Subject: [PATCH] navigator: write no image of a frame decoded without its
+ preview
+
+Problem: the navigator writes the JPEG of every frame it captures to
+solve, though a finder without a screen open needs only its solution:
+the position, orientation, scale and field of the frame, and the goto
+it corrects.
+
+Root cause: the navigator has no way to know that nobody looks at its
+images.
+
+Fix: the navigator gives itself imgparms.preview
+(giveMeAPreviewSwitch()). A frame decoded without its preview
+(fileio::hasPreview()) publishes its values without a URL and writes no
+JPEG; it is solved as before, the solver reading the frame's buffer and
+statistics, never its QImage nor its histogram, and its solution is
+published as before, without a URL. With the preview on, nothing
+changes.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository), its
+part preview: the same frame played by the CCD simulator, the
+navigator's capture after a goto publishes the same image values with
+the preview on and off, and writes no JPEG in the webroot with it off
+(trial run 4212); its solve fails on the bench, which has no index
+files, the same either way. Without this patch the part fails, the
+navigator having no imgparms.preview (trial run 4206). Proved on the
+base, stacked with the series, and alone on its dependencies.
+
+Rebased on 2579a243: giveMeAPreviewSwitch() after the
+constructor's refreshFilterLov() (81bd4454); refreshPreview() reads the
+frame through its snapshot and OnSucessSolve() through mAnalysisImage
+(03256253), in place of _image; the same checks.
+
+Lot: L12
+Depends on: L12.2 12-preview-on-demand/02-preview-profile-setting.patch (imgparms.preview)
+---
+ src/modules/navigator/navigator.cpp | 15 ++++++++++++++-
+ 1 file changed, 14 insertions(+), 1 deletion(-)
+
+diff --git a/src/modules/navigator/navigator.cpp b/src/modules/navigator/navigator.cpp
+index 48a169ef..567784eb 100644
+--- a/src/modules/navigator/navigator.cpp
++++ b/src/modules/navigator/navigator.cpp
+@@ -62,6 +62,7 @@ Navigator::Navigator(QString name, QString label, QString profile, QVariantMap a
+ 
+     defineMeAsNavigator();
+     refreshFilterLov();
++    giveMeAPreviewSwitch();
+ 
+     // Was unconditional here, ignoring "startup" entirely - now decided by
+     // IndiModule::onAfterInit() (indiatstart/devatstart/confsatstart),
+@@ -269,6 +270,15 @@ void Navigator::refreshPreview()
+     QSharedPointer<fileio> img = currentImage();
+     if (!img)
+         return;
++    if (!img->hasPreview())
++    {
++        // The frame decoded without its preview ("imgparms.preview" off):
++        // its values, no JPEG.
++        OST::ImgData dta = img->ImgStats();
++        dta.isSolved = false;
++        getEltImg("image", "image")->setValue(dta, true);
++        return;
++    }
+ 
+     QImage rawImage = img->getRawQImage();
+     QImage im = rawImage.convertToFormat(QImage::Format_RGB32);
+@@ -611,7 +621,10 @@ void Navigator::OnSucessSolve()
+     double solvedDEC = solution.dec;
+     // Update image with solve data
+     OST::ImgData dta = mAnalysisImage->ImgStats();
+-    dta.mUrlJpeg = getModuleName() + ".jpeg";
++    // The JPEG refreshPreview() wrote, none for a frame decoded without its
++    // preview.
++    if (mAnalysisImage->hasPreview())
++        dta.mUrlJpeg = getModuleName() + ".jpeg";
+     dta.solverRA = solvedRA;
+     dta.solverDE = solvedDEC;
+     dta.isSolved = true;
+-- 
+2.53.0
+

@@ -1,0 +1,31 @@
+# The fiche of the mount (ring 1, #352): the format 7_Docs/contrat-fiche.md writes — encoded,
+# decoded and validated (its § 2), the conduct of a reader before the format's version (§ 10.4),
+# the domain of a term and the phase it may apply (§§ 5.5, 6.2), and the store of a mount's
+# versions and its pointer (§ 11). It reads and writes the files it is named, nothing else: no
+# socket, no clock, no thread. Its JSON reader and its canonical writer are its own (README.md,
+# "Bytes").
+
+[package]
+name = "cyclops-fiche"
+version = "0.1.0"
+description = "The fiche of the mount: its format, its rules, its versions and their store"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+# sha2: SHA-256, the name of a version is the sum of its bytes (§ 11), which a third party
+# recomputes with `sha256sum`; the standard library has no hash. The same crate and version as
+# cyclops-stardb's, already in the lock. Licence: MIT OR Apache-2.0.
+sha2 = "0.10"
+
+[dev-dependencies]
+# serde_json: the tests forge the faulty variants of the contract's example (a `null`, a field
+# taken away, a value put under `not_measured`) by editing it as a JSON tree — what the crate
+# itself cannot produce, since it writes only what it validates. Already in the lock (the liaison,
+# the messages). Licence: MIT OR Apache-2.0.
+serde_json = "1"
+
+[lints]
+workspace = true

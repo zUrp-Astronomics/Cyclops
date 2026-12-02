@@ -1,0 +1,410 @@
+# The index of the series of patches for OST: the only source of its order and of its
+# dependencies. The bench applies the series in the order of this file, never in the order of the
+# files' names; `series.py prove` proves it before every build (5_App/ost/README.md, "The series of
+# patches", says how to add a patch).
+#
+# One entry per line; `#` starts a comment line.
+#   lot <Ln> <directory>                    a lot, and its directory: <nn>-<english-name>, nn = n
+#   patch <Lx.y> <Lx> <dependencies> <file> a patch, in the order of application: its identifier,
+#                                           its lot, its declared dependencies (identifiers placed
+#                                           before it, separated by commas, or `-`), its file
+#                                           <lot directory>/<yy>-<name>.patch, yy = y
+#   excluded <commit> <reason>              a commit kept out of the series, never applied, and why
+#                                           (an upstream commit whose matter is already in the base
+#                                           names the commit of the base that carries it)
+#
+# The lots, as set out for the start (the identifiers are provisional until the review of the series).
+lot L0 00-harness
+lot L1 01-isolated-fixes
+lot L2 02-module-indi-client
+lot L3 03-shared-devices
+lot L4 04-systemd
+lot L5 05-core-module-boundary
+lot L6 06-restart-without-repair
+lot L7 07-out-of-process-modules
+lot L8 08-service-classes
+lot L9 09-live-stacker
+lot L10 10-module-event-relay
+lot L11 11-build-and-links
+lot L12 12-preview-on-demand
+lot L13 13-extract-without-solving
+lot L14 14-sky-without-navigator
+lot L15 15-front-on-demand
+lot L16 16-thin-worker-host
+lot L17 17-workers-on-demand
+lot L20 20-stacker-integrity
+lot L21 21-stacker-continuity
+lot L22 22-module-library-descriptions
+lot L23 23-stacker-as-als
+#
+# The patches, in the order of application.
+#
+# L7: Gehelem's branch 234-no-fault-isolation-between-modules-a-crash-in-any-module-takes-down-the-whole-server
+# of OST's forge, df47f193..e7e53f55, rebased on the base (07-out-of-process-modules/README.md). Its
+# dependencies are the branch's own: each commit needs those it was written on, but L7.3 (logging) and
+# L7.6 (a fix of the base's StrToExtEvent), which nothing after them needs.
+patch L7.1 L7 - 07-out-of-process-modules/01-dummy-crash-trigger.patch
+patch L7.2 L7 - 07-out-of-process-modules/02-process-isolation-poc-dummy.patch
+patch L7.3 L7 L7.2 07-out-of-process-modules/03-log-critical-crashed-module.patch
+patch L7.4 L7 L7.1,L7.2 07-out-of-process-modules/04-isolate-every-module.patch
+patch L7.5 L7 L7.4 07-out-of-process-modules/05-forward-isolated-module-logs.patch
+patch L7.6 L7 - 07-out-of-process-modules/06-strtoextevent-qy-case.patch
+patch L7.7 L7 L7.5 07-out-of-process-modules/07-resync-globaldatastore-mirror.patch
+patch L7.8 L7 L7.7 07-out-of-process-modules/08-relay-globaldatastore-grid-reads.patch
+#
+# T1, the INDI client of each module (#431): L2.1, L2.3 and L2.4 in IndiModule, L6.6 in
+# ModuleProcessProxy. Their identifiers are those of the study of the series (#429, § 4.1 and 4.3); L2.2
+# is not in the series yet (02-module-indi-client/README.md). L2.9 (#546), the controller's own client of
+# the INDI bus (IndiBusClient, 13d54d53) reconnected to a restarted indiserver, as L2.3 does for the
+# modules' clients. L1.5, the controller's list of active drivers cleared when indiserver dies, is
+# retired: the base clears it when its bus client's connection drops (13d54d53), which with L2.9 it
+# does at every death of indiserver (01-isolated-fixes/README.md). L2.10 (#547), the lists of devices of a
+# module (DRIVER_INTERFACE-*) refreshed when a device's CONNECTION or DRIVER_INFO is defined: a device that
+# bus client connected before a module discovered it was listed only by chance. None needs another but
+# L6.6, which changes how L7.2's proxy starts a worker. L2.6, a device connected again when its driver comes
+# back, is retired at the move to 2579a243 (#613): the base connects a device whose CONNECTION is defined
+# disconnected, in every module's newProperty() (2e1736d0); L2.3 is reduced to its log, the base reconnecting
+# a module to a restarted indiserver itself (4bc4f301), 02-module-indi-client/README.md. L2.11 (#613), the
+# base's watchdog of a capture (ad8ed08b) ended when the camera refuses or fails its exposure: left running, it
+# ended the module's next capture as a timeout before that one had started; it needs nothing.
+patch L2.1 L2 - 02-module-indi-client/01-blobs-on-capture-only.patch
+patch L2.3 L2 - 02-module-indi-client/03-reconnect-restarted-indiserver.patch
+patch L2.9 L2 - 02-module-indi-client/09-reconnect-bus-client-to-restarted-indiserver.patch
+patch L2.10 L2 - 02-module-indi-client/10-device-lists-on-definition.patch
+patch L2.11 L2 - 02-module-indi-client/11-capture-watchdog-on-failed-exposure.patch
+patch L2.4 L2 - 02-module-indi-client/04-indi-client-for-device-modules.patch
+patch L6.6 L6 L7.2 06-restart-without-repair/06-worker-without-inherited-descriptors.patch
+#
+# T2, the plain defects (#433): L5.1, the configuration that saves the isolated modules, a brick of
+# the restart; L1.2 and L1.6, plain defects (the study's L1.3 split in three: the solver's log, the PHD2
+# guide log, the navigator's solver log); L2.5, the elements' values guarded as upstream's !273 guards
+# LovSingle and Datastore. L1.4 (SQLite's wait) waits for the measure M4. L1.1 (the navigator's
+# ::abort()), L1.3 (the solver's log at a fixed path) and L1.7 (the navigator's solver log) are retired
+# at the move to 2579a243 (#613): the base fixes the same defects (18950bcd; a8e73100 and 37faee31;
+# 7ad7b478), 01-isolated-fixes/README.md.
+patch L5.1 L5 L7.4 05-core-module-boundary/01-save-isolated-modules-with-profile.patch
+patch L1.2 L1 - 01-isolated-fixes/02-allsky-exposure-delay-from-envelope.patch
+patch L1.6 L1 - 01-isolated-fixes/06-guide-log-file-of-its-own.patch
+patch L2.5 L2 - 02-module-indi-client/05-element-value-mutex.patch
+#
+# L9: Gehelem's branch 247-new-stacker-module-c-live-stacking-pipeline-inspired-by-als-astro-live-stacker
+# of OST's forge, the stacker and the resident image moved into IndiModule, is in the base: merged into
+# OST's main as !280 (9d195676, whose second parent is the branch's last commit), its 30 commits excluded
+# below (09-live-stacker/README.md). The identifiers L9.1 to L9.30 stay reserved.
+#
+# T3, the masters and their delays (#456): L6.3, the sequencer's delays on WaitGuide and
+# FindingStars; L6.4, the planner's delay on its slaves and its reading of their errors; L6.9,
+# parkmanager's mode and phase kept across a restart. Written on the sequencer as L9 left it, in the
+# base since 9d195676; none needs another patch.
+patch L6.3 L6 - 06-restart-without-repair/03-sequencer-delays-on-guide-and-star-detection.patch
+patch L6.4 L6 - 06-restart-without-repair/04-planner-delays-and-slave-errors.patch
+patch L6.9 L6 - 06-restart-without-repair/09-parkmanager-keep-mode-and-phase.patch
+#
+# L10, the relay of the modules' events to the workers (#468): L10.1, the lists of devices written
+# again only when they change; L10.2, no list change (lc) relayed to the workers; L10.3, the other
+# modules' events relayed only to the workers whose module reads them. L10.1 needs nothing; L10.2 and
+# L10.3 need L7.4's relay to every worker (and L10.3 its worker's registration).
+patch L10.1 L10 - 10-module-event-relay/01-device-lists-only-on-change.patch
+patch L10.2 L10 L7.4 10-module-event-relay/02-no-list-change-to-workers.patch
+patch L10.3 L10 L7.4 10-module-event-relay/03-events-only-to-listeners.patch
+#
+# T3 bis, the images of a shared camera and the questions O-012 to O-017 (#470): L2.7, the modules'
+# own openings of the reception of images removed; L2.8, the reception a capture opened closed when
+# its exposure fails; both need L2.1's opening by the capture and its note. L1.8, the planner slave's
+# default of the navigator and parkmanager; L1.9, the unit of the sequencer's RMS alert in its log.
+patch L2.7 L2 L2.1 02-module-indi-client/07-images-only-through-own-captures.patch
+patch L2.8 L2 L2.1 02-module-indi-client/08-close-reception-on-failed-exposure.patch
+patch L1.8 L1 - 01-isolated-fixes/08-planner-slave-default-planner.patch
+patch L1.9 L1 - 01-isolated-fixes/09-sequencer-rms-alert-in-arcsec.patch
+#
+# L20, the stacker keeps its stack (#472): three defects of the stacker (L9's, in the base since
+# 9d195676) that lose or corrupt the user's stack. L20.1, a frame in pre-processing at a stop dropped,
+# not stacked after the reset; L20.2, a colour camera's frame given raw to the pre-processing, its dark
+# subtracted before it is debayered; L20.3, a frame of another size rejected before alignment. None
+# needs another.
+patch L20.1 L20 - 20-stacker-integrity/01-drop-in-flight-frame-on-stop.patch
+patch L20.2 L20 - 20-stacker-integrity/02-raw-blob-to-pre-processing.patch
+patch L20.3 L20 - 20-stacker-integrity/03-reject-other-size-before-alignment.patch
+#
+# L21, the stacker neither freezes nor falls behind (#474): four defects of the stacker (L9's, in the
+# base since 9d195676) that freeze a session or put it ever further behind. L21.1, only the latest
+# result of the stack post-processed, saved and re-read for the preview; L21.2, a frame a stage throws
+# on dropped, the stage going on (OpenCV's ORB throws on a session's first frame); L21.3, the camera's
+# images subscribed again on a new connection to indiserver; L21.4, the FITS file closed when its save
+# fails (fileio's). None needs another.
+patch L21.1 L21 - 21-stacker-continuity/01-latest-result-only.patch
+patch L21.2 L21 - 21-stacker-continuity/02-drop-frame-a-stage-throws-on.patch
+patch L21.3 L21 - 21-stacker-continuity/03-renew-blob-subscription.patch
+patch L21.4 L21 - 21-stacker-continuity/04-close-fits-on-failed-save.patch
+#
+# L11, the build and the links (#476): ostserver and each worker no longer load the third parties
+# none of their atoms calls. L11.1, a build without a type built as Release; L11.2, libindi linked as
+# a client only; L11.3, the sharpness of a frame (libs/imagequality.cpp, OpenCV) out of the base, in a
+# static library linked by focus and the inspector; L11.5, zeroconf behind a CMake option, on by
+# default. L11.4 (libnova to its users) is not in the series: libindi's client library loads libnova
+# itself, and nothing a process maps moves without it (11-build-and-links/README.md). None needs
+# another.
+patch L11.1 L11 - 11-build-and-links/01-release-without-build-type.patch
+patch L11.2 L11 - 11-build-and-links/02-indi-client-only.patch
+patch L11.3 L11 - 11-build-and-links/03-imagequality-out-of-the-base.patch
+patch L11.5 L11 - 11-build-and-links/05-zeroconf-option.patch
+#
+# L13, extract without solving (#479): the modules that only extract stars no longer load
+# StellarSolver (on e2f899ba; on 2579a243 the base extracts and solves in ostsolverhost, through
+# IndiModule: the lot, reduced at the move, #613, is written again by L13.8, #615).
+# L13.1, the solver (libs/solver.cpp) out of the base, in a static library linked by what holds a
+# Solver (ostsolverhost, the stacker, dummy); L13.2, a star extractor on SEP alone
+# (libs/starextractor.cpp, the target sep of libs/stellarsolver); L13.5, the stacker's alignment on it; L13.6, the analysis of a PHD2 log
+# (gsl) out of the base, for the guider, focus linking gsl itself; L13.7, Qt Widgets
+# linked by no target of OST's. L13.3 (the resolver's interface) is not in the series, and L13.4 (the
+# GlobalDatastore without the solver) comes with L13.1 (13-extract-without-solving/README.md). Each
+# needs the one before it, whose link lines its hunks take; L13.1 needs L11.3's. L13.6 and L13.7 no
+# longer touch BlindPEC's target, gone from the base (25ad450c). L13.8 (#615), StellarSolver linked by
+# ostsolverhost and not by the core: IndiModule writes the solver's parameters with StellarSolver's
+# parameters.cpp compiled into ostindimodule, the modules pick them in its built-in profiles copied
+# into solverprofiles.h; after L13.7, whose link lines it takes.
+patch L13.1 L13 L11.3 13-extract-without-solving/01-solver-out-of-the-base.patch
+patch L13.2 L13 L13.1 13-extract-without-solving/02-sep-star-extractor.patch
+patch L13.5 L13 L13.2 13-extract-without-solving/05-stacker-sep-star-extractor.patch
+patch L13.6 L13 L13.2 13-extract-without-solving/06-phd2-log-analysis-out-of-the-base.patch
+patch L13.7 L13 L13.5,L13.6 13-extract-without-solving/07-no-qt-widgets.patch
+patch L13.8 L13 L13.7 13-extract-without-solving/08-core-without-stellarsolver.patch
+#
+# L11 again (#481): the inspector links the OpenCV components its code calls instead of every one
+# (${OpenCV_LIBS}). L11.6, the inspector: core, imgproc, and geometry on OpenCV 5. The stacker is left as
+# it is. It needs L13.7, whose lines of the module's link list its hunk takes. L11.7, BlindPEC's
+# components, is retired: BlindPEC left the base (25ad450c; 11-build-and-links/README.md).
+patch L11.6 L11 L13.7 11-build-and-links/06-inspector-opencv-components.patch
+#
+# L12, the preview on demand (#488): a module whose preview is off decodes its frames without their
+# histogram nor their QImage, and writes no image of them. L12.1, the decoding without the preview
+# (libs/fileio.*: the headers, the debayer and the statistics the cores read kept); L12.2,
+# imgparms.preview, a profile setting on by default, read at each frame by loadImageFromBlob(), given
+# by giveMeAPreviewSwitch() to the modules that honour it; L12.3 to L12.5, the inspector, focus and
+# the navigator, which publish their values without a JPEG when it is off. L12.2 needs L12.1 (and
+# loadImageFromBlob(), in the base since 9d195676); each module's needs L12.2.
+patch L12.1 L12 - 12-preview-on-demand/01-decode-without-preview.patch
+patch L12.2 L12 L12.1 12-preview-on-demand/02-preview-profile-setting.patch
+patch L12.3 L12 L12.2 12-preview-on-demand/03-inspector-without-preview.patch
+patch L12.4 L12 L12.2 12-preview-on-demand/04-focus-without-preview.patch
+patch L12.5 L12 L12.2 12-preview-on-demand/05-navigator-without-preview.patch
+#
+# L16, the thin host (#491): a module's worker no longer is ostserver again. L16.1, ost-worker, an
+# executable of its own that links what ModuleWorker calls, started by the controller, installed beside
+# ostserver, its absence named by the log; L16.2, QCoreApplication in the host for the modules that
+# draw nothing. L16.1 needs the worker and its proxy as L7.8 leaves them; L16.2 needs L16.1.
+patch L16.1 L16 L7.8 16-thin-worker-host/01-worker-host.patch
+patch L16.2 L16 L16.1 16-thin-worker-host/02-core-application.patch
+#
+# T4, the disappearances and the restart (#493): the modules told of a module's disappearance, the
+# masters ending on it, a request without a target answered, the restart with its backoff and its cap
+# (06-restart-without-repair/README.md).
+patch L6.1 L6 L7.4 06-restart-without-repair/01-announce-removal-to-modules.patch
+patch L6.5 L6 L6.1,L6.3,L6.4 06-restart-without-repair/05-masters-end-on-lost-slave.patch
+patch L6.2 L6 L7.8,L6.4 06-restart-without-repair/02-answer-request-without-target.patch
+patch L6.7 L6 L7.8,L5.1,L6.6 06-restart-without-repair/07-restart-fallen-worker.patch
+#
+# L15, the front on demand (#498): a page loads its shell, then each screen and its libraries at their
+# first opening. L15.1, the registry as a table of import(), the shell waiting for a screen before reading
+# it; L15.2, the planetarium in a screen module of its own; L15.3, Chart.js with what draws a chart; L15.4,
+# the sky's catalogue kept in the page; L15.5, gzip in the site postinst installs; L15.6, the home cards from
+# their screens, on L15.1's load(); L15.7, Capacitor and zeroconf for the native app only.
+patch L15.1 L15 - 15-front-on-demand/01-screens-on-demand.patch
+patch L15.2 L15 - 15-front-on-demand/02-sky-screen.patch
+patch L15.3 L15 - 15-front-on-demand/03-chart-libraries-on-demand.patch
+patch L15.4 L15 - 15-front-on-demand/04-sky-catalog-kept.patch
+patch L15.5 L15 - 15-front-on-demand/05-gzip-static-files.patch
+patch L15.6 L15 L15.1 15-front-on-demand/06-home-cards-from-screens.patch
+patch L15.7 L15 - 15-front-on-demand/07-zeroconf-native-only.patch
+#
+# L14, the sky without a navigator (#516): the position, a service of the GlobalDatastore, and a page that
+# reads it. L14.1, the GPS reading guarded; L14.2, the position of the mount chosen, created and withdrawn with
+# what is real of it; L14.3, the location chosen, the GlobalDatastore given itself; L14.4, those choices kept in
+# its profile; L14.5, the time of the GPS chosen; L14.6, the page: a view of its own in the module bar, on the
+# sky's screen of L15.2 and the registry of L15.1.
+patch L14.1 L14 - 14-sky-without-navigator/01-gps-reading-guarded.patch
+patch L14.2 L14 L2.3 14-sky-without-navigator/02-mount-position.patch
+patch L14.3 L14 - 14-sky-without-navigator/03-location-chosen.patch
+patch L14.4 L14 L14.2,L14.3 14-sky-without-navigator/04-choices-kept.patch
+patch L14.5 L14 L14.2 14-sky-without-navigator/05-gps-time.patch
+patch L14.6 L14 L15.1,L15.2,L14.2,L14.3,L14.5 14-sky-without-navigator/06-sky-screen.patch
+#
+# L17, the workers on demand (#497): a module marked on demand rests, no process, after doing nothing
+# for its delay, and comes back when an order is given to it; 17-workers-on-demand/README.md.
+patch L17.1 L17 L7.8 17-workers-on-demand/01-dump-survives-a-worker-falling.patch
+patch L17.2 L17 L5.1,L6.1,L6.7,L16.1 17-workers-on-demand/02-on-demand-mark.patch
+patch L17.3 L17 L10.3,L17.2 17-workers-on-demand/03-modules-report-their-state.patch
+patch L17.4 L17 L6.2,L6.7,L7.8,L16.1,L17.2,L17.3 17-workers-on-demand/04-rest-and-wake.patch
+patch L17.5 L17 L17.4 17-workers-on-demand/05-keep-posed-values.patch
+patch L17.6 L17 L17.4 17-workers-on-demand/06-no-device-config-on-wake.patch
+patch L17.7 L17 - 17-workers-on-demand/07-focus-idle-after-abort.patch
+#
+# T6, the envelope between the core and the workers (#531): L5.2, the payload of another module's event
+# built once, for the controller and the worker; L5.3, the envelope defined once, versioned, a worker of
+# another version refused; L5.6 and L5.8, test hooks of the bench (a connection delayed, a first DU
+# answered late), each before the fix it proves (L5.7, O-040; L5.9, O-039); L5.10, the envelope
+# documented. L5.4 and L5.5 are the identifiers of the probe and of the asynchronous DU (05-core-module-boundary/README.md).
+patch L5.2 L5 L7.4 05-core-module-boundary/02-one-other-module-event-payload.patch
+patch L5.3 L5 L5.2,L10.2,L17.1,L17.4,L17.5 05-core-module-boundary/03-one-versioned-envelope.patch
+patch L5.6 L5 L5.3 05-core-module-boundary/06-hook-delayed-worker-connection.patch
+patch L5.7 L5 L5.3 05-core-module-boundary/07-keep-messages-before-connection.patch
+patch L5.8 L5 L5.3 05-core-module-boundary/08-hook-late-first-dump-answer.patch
+patch L5.9 L5 L5.3 05-core-module-boundary/09-dump-answer-to-its-request.patch
+patch L5.10 L5 L5.3,L5.9 05-core-module-boundary/10-envelope-documented.patch
+#
+# L5.4, the probe out of ostserver (#533): a library's description read by ost-worker in a process of its own
+# (--module-worker-probe), on the cache of the libraries' descriptions of #257 (in the base since d2a08f4b,
+# what the lot L22 imported); L5.11, the probe documented on the envelope's page.
+patch L5.4 L5 L5.9,L16.2,L6.6 05-core-module-boundary/04-probe-in-a-worker.patch
+patch L5.11 L5 L5.4,L5.10 05-core-module-boundary/11-probe-documented.patch
+#
+# L17.8, a rest accepted never read as a fall (#593): the worker's answer written whole before it ends, and read by
+# the proxy at the process's end when the end came first; after L5.3, whose envelope it reads in place (L17's README).
+patch L17.8 L17 L17.4,L5.3 17-workers-on-demand/08-rest-answer-read-at-the-end.patch
+#
+# L5.12, the contract of a module (#600): a page beside Gehelem's module guide, in the five languages, which says what
+# binds a module and the core as the series leaves it, classifies each public and protected member of Datastore,
+# DBManager, Basemodule and IndiModule, and says where the guide no longer says what OST does (05-core-module-boundary/README.md).
+patch L5.12 L5 L5.4,L5.10,L6.7,L10.3,L16.1,L17.4,L2.7,L13.2 05-core-module-boundary/12-module-contract-documented.patch
+#
+# L6.8, the heartbeat of the workers (#599): a registered worker beats from its event loop at the period ostserver gives
+# it, both values defined once in the envelope; a worker silent past the deadline killed, its end a fall that L6.7
+# restarts. L6.11, a test hook of the bench that silences a module, its worker alive, for the masters' delays (L6.3,
+# L6.4) once a stopped worker is killed; L6.12, a worker's standard error read into ostserver's log (O-060); L6.13, a
+# worker that does not start logged (O-061); L6.14, the heartbeat and the output documented, on the envelope's page and
+# the contract's (06-restart-without-repair/README.md).
+patch L6.8 L6 L5.3,L6.7,L16.1,L17.8,L17.1,L5.4,L5.7 06-restart-without-repair/08-worker-heartbeat.patch
+patch L6.11 L6 L17.4,L5.3 06-restart-without-repair/11-hook-silenced-worker.patch
+patch L6.12 L6 L17.8,L16.1 06-restart-without-repair/12-worker-output-in-log.patch
+patch L6.13 L6 L17.4 06-restart-without-repair/13-worker-not-started-logged.patch
+patch L6.14 L6 L5.11,L5.12,L6.8,L6.12,L6.13 06-restart-without-repair/14-heartbeat-and-output-documented.patch
+#
+# L11 again (#604), OST's tools out of its core: a process that uses no tool loads none. L11.8, fileio and what it calls
+# (stretch, the debayer, dms) in libosttools, which the core neither defines nor links: IndiModule's image members load it
+# at their first use, a module's host before a module library that names its symbols, the modules that build a fileio of
+# their own link it; on L12.2's loadImageFromBlob(), L16.1's host, L5.4's probe and the link lists and ostindimodule's
+# sources as L13.8 leaves them. L11.9, the guider's logs there too;
+# L11.10, the core and its tools on the contract's page (L5.12), in the five languages (11-build-and-links/README.md).
+patch L11.8 L11 L12.2,L16.1,L5.4,L13.8 11-build-and-links/08-image-code-out-of-the-core.patch
+patch L11.9 L11 L11.8 11-build-and-links/09-guide-logs-out-of-the-base.patch
+patch L11.10 L11 L5.12,L11.8,L11.9 11-build-and-links/10-core-and-tools-documented.patch
+#
+# L5.14, the module guide corrected (#608, O-095): each passage that the contract's page (L5.12, L11.10) listed as no
+# longer saying what OST does says it, in the five languages, HelloMaster's example calling listenToOtherModules(); the
+# list, "Where the guide says otherwise", removed from the page. After L11.10, the section's last row
+# (05-core-module-boundary/README.md).
+patch L5.14 L5 L5.12,L11.10 05-core-module-boundary/14-guide-says-what-ost-does.patch
+#
+# L4, indiserver under systemd (#588): L4.1, the controller's processes (indiserver, pgrep, iw, zip) started inheriting
+# nothing of ostserver (O-043), the FIFO made without a process, on L5.4's inheritNothing(); L4.2, an adopted indiserver
+# watched by a pidfd, its end logged, its state and its PID updated (O-044); L4.3, indiserver's absence logged once by a
+# module and its return once, on L2.3's loss and L2.4's timer (O-046), on the base's failure logged once (b09b8590);
+# L4.5, ostserver drives indiserver's systemd unit when its environment names it, YA, YZ and YT by systemctl, on L4.1's
+# start of a process and the base's guard against a second driver (a0c97bde); L4.6, the package: the unit, the file that
+# names it and its FIFO, the polkit rule, the dependencies (04-systemd/README.md). L4.4, no second driver started on an
+# indiserver that outlived ostserver (O-087), is retired at the move to 2579a243 (#613): the base has the same guard,
+# a0c97bde.
+patch L4.1 L4 L5.4 04-systemd/01-processes-without-inherited-descriptors.patch
+patch L4.2 L4 - 04-systemd/02-adopted-indiserver-watched.patch
+patch L4.3 L4 L2.3,L2.4 04-systemd/03-indiserver-absence-logged-once.patch
+patch L4.5 L4 L4.1 04-systemd/05-indiserver-unit.patch
+patch L4.6 L4 L4.5 04-systemd/06-indiserver-unit-package.patch
+#
+# L23, the stacker as ALS (#549): the series of the stacker ported from ALS by als-app and linbench, its
+# patches 0001 to 0006 as L23.1 to L23.6 (23-stacker-as-als/README.md). L23.1, the alignment's stars
+# detected as astroalign does, SEP called directly through L13.2's target sep, over L13.5's extraction;
+# L23.2, ALS's point match, astroalign's triangles as its fallback, on L23.1's detection; L23.3, a colour
+# frame debayered as ALS does, the property debayer; L23.4, the stack saved at most every 5 s and 1.5 s
+# after the last result, in the save stage's loop under L21.2's guard, beside L20.1's pop(); L23.5, the
+# stack's result copied only when no frame waits, the last one handed down at the reset, on L23.4's input()
+# and L20.1's drop of a stopped session's result; L23.6, the period of the file size check, the property
+# input.pollms.
+patch L23.1 L23 L13.2,L13.5,L13.7 23-stacker-as-als/01-detect-stars-as-astroalign.patch
+patch L23.2 L23 L23.1 23-stacker-as-als/02-als-point-match.patch
+patch L23.3 L23 - 23-stacker-as-als/03-debayer-as-als.patch
+patch L23.4 L23 L20.1,L21.2 23-stacker-as-als/04-save-at-most-every-5-s.patch
+patch L23.5 L23 L20.1,L23.4 23-stacker-as-als/05-result-only-when-no-frame-waits.patch
+patch L23.6 L23 - 23-stacker-as-als/06-file-check-period-setting.patch
+#
+# L5.13, a client's dump before the events made meanwhile (#607, O-098): what a client is sent while its DU is made
+# over L7.4's nested waits is kept and sent after its dump, which no longer puts back what they changed
+# (05-core-module-boundary/README.md).
+patch L5.13 L5 L7.4 05-core-module-boundary/13-dump-before-its-events.patch
+#
+# Upstream commits kept out of the series: their matter is already in the base.
+excluded 1c09de2d Gehelem's L7 branch, "Navigate back to Home when the currently-viewed module disappears": the same change is in the base, 791f7a18
+excluded 53131807 Gehelem's L7 branch, "UI3: toast notification for critical-level log entries": in the base as 9112570e, then extended by 12a64980 (error-level toasts too) and affa6338 (no replay on connect)
+excluded 7ddec78c L9.1, Gehelem's branch 247 (!280): in the base, merged by 9d195676
+excluded 87db23b4 L9.2, Gehelem's branch 247 (!280): in the base, merged by 9d195676
+excluded 0bce4dcc L9.3, Gehelem's branch 247 (!280): in the base, merged by 9d195676
+excluded c6d594f1 L9.4, Gehelem's branch 247 (!280): in the base, merged by 9d195676
+excluded f882e179 L9.5, Gehelem's branch 247 (!280): in the base, merged by 9d195676
+excluded 62b57ae6 L9.6, Gehelem's branch 247 (!280): in the base, merged by 9d195676
+excluded d40364c6 L9.7, Gehelem's branch 247 (!280): in the base, merged by 9d195676
+excluded b268c6d8 L9.8, Gehelem's branch 247 (!280): in the base, merged by 9d195676
+excluded 3516fe5d L9.9, Gehelem's branch 247 (!280): in the base, merged by 9d195676
+excluded d9275618 L9.10, Gehelem's branch 247 (!280): in the base, merged by 9d195676
+excluded f9fab55a L9.11, Gehelem's branch 247 (!280): in the base, merged by 9d195676
+excluded 18232d57 L9.12, Gehelem's branch 247 (!280): in the base, merged by 9d195676
+excluded 0461a0d2 L9.13, Gehelem's branch 247 (!280): in the base, merged by 9d195676
+excluded bc751919 L9.14, Gehelem's branch 247 (!280): in the base, merged by 9d195676
+excluded e7399d86 L9.15, Gehelem's branch 247 (!280): in the base, merged by 9d195676
+excluded 1ccc8726 L9.16, Gehelem's branch 247 (!280): in the base, merged by 9d195676
+excluded 2fb5bad4 L9.17, Gehelem's branch 247 (!280): in the base, merged by 9d195676
+excluded e4250cca L9.18, Gehelem's branch 247 (!280): in the base, merged by 9d195676
+excluded 661d764b L9.19, Gehelem's branch 247 (!280): in the base, merged by 9d195676
+excluded 33f47f46 L9.20, Gehelem's branch 247 (!280): in the base, merged by 9d195676
+excluded b01b3814 L9.21, Gehelem's branch 247 (!280): in the base, merged by 9d195676
+excluded 64490fc2 L9.22, Gehelem's branch 247 (!280): in the base, merged by 9d195676
+excluded 0e227153 L9.23, Gehelem's branch 247 (!280): in the base, merged by 9d195676
+excluded 11a336bb L9.24, Gehelem's branch 247 (!280): in the base, merged by 9d195676
+excluded a3e5f5fd L9.25, Gehelem's branch 247 (!280): in the base, merged by 9d195676
+excluded 384303f6 L9.26, Gehelem's branch 247 (!280): in the base, merged by 9d195676
+excluded 50c53c4f L9.27, Gehelem's branch 247 (!280): in the base, merged by 9d195676
+excluded 01ce80c3 L9.28, Gehelem's branch 247 (!280): in the base, merged by 9d195676
+excluded c4ab4e39 L9.29, Gehelem's branch 247 (!280): in the base, merged by 9d195676
+excluded 1f1a49c5 L9.30, Gehelem's branch 247 (!280): in the base, merged by 9d195676
+excluded 681164ed L22.1, upstream's !286 (#257): in the base, merged by d2a08f4b
+excluded 5a48232c L22.2, upstream's !286 (#257): in the base, merged by d2a08f4b
+#
+# L4 again (#617), indiserver's FIFO: L4.7, the controller holds one end of the FIFO open for writing from the moment it
+# finds indiserver reading it, and writes every command through it: indiserver, which closes its end and opens it again
+# at each end of file, no longer reads one after each command, and no driver of a configuration falls in the gap where
+# the FIFO had no reader (« FIFO not available », the starts' intermittent red of `CI / ost-bench` since 2579a243). On
+# L4.2's stopIndi() and L4.5's FIFO path and unit probe; last of the index, after every patch that changes
+# src/controller.cpp (04-systemd/README.md).
+patch L4.7 L4 L4.2,L4.5 04-systemd/07-fifo-held-open.patch
+#
+# L1 again (#617), the navigator's goto: L1.10, the end of a goto read on the mount's state after the goto: a state
+# that is no longer Busy once the mount was seen Busy since the goto was sent, or the mount at the position asked; a
+# position the mount sent at rest before it read the goto no longer ends it at once (« Slew finished » during the
+# slew, the planner's `navigatorerror` where `CI / ost-bench` waits for `slavelost`). Last of the index, after every
+# patch that changes src/modules/navigator/ (01-isolated-fixes/README.md).
+patch L1.10 L1 - 01-isolated-fixes/10-goto-end-after-the-goto.patch
+#
+# L4 again (#622), ostserver under systemd (T9b): L4.8, READY=1 from the event loop's first turn and WATCHDOG=1 from a
+# timer of that loop at a quarter of WATCHDOG_USEC, systemd's protocol spoken by hand, NOTIFY_SOCKET and the watchdog's
+# variables kept from ostserver's children, nothing without NOTIFY_SOCKET; L4.9, a test hook that holds the event loop
+# (OST_TEST_HOLD_LOOP_MS), for L4.8's proof; L4.10, an MR's probes on a thread of their own, the loop free meanwhile (a
+# probe that hangs held it 30 s), on L5.4's probe and L11.8's list of the libraries that are no module; L4.11,
+# ostserver.service in Type=notify, NotifyAccess=all, TimeoutStartSec=, WatchdogSec=, a restart with a backoff,
+# OOMPolicy=continue, on L4.6's unit (04-systemd/README.md). Last of the index, after every patch that changes
+# src/controller.cpp and ostserver.service.
+patch L4.8 L4 - 04-systemd/08-ready-and-watchdog.patch
+patch L4.9 L4 L4.8 04-systemd/09-hook-held-event-loop.patch
+patch L4.10 L4 L5.4,L11.8 04-systemd/10-rescan-off-the-loop.patch
+patch L4.11 L4 L4.6,L4.8 04-systemd/11-ostserver-unit-notify.patch
+#
+# L5 again (#627, O-074, O-075), the core's two falls an author's mistake caused: L5.15, getProperty() on a key the store
+# does not hold gives nullptr and leaves the store without it (it inserted an entry with no property, which the next
+# walk of the store, a DU, a PS, a rest, dereferenced in the worker); setStateEvent() on a module without `signals`
+# logs a warning and does nothing else; the contract's page (L5.12) says both, and that a correction is not a break
+# (05-core-module-boundary/README.md).
+patch L5.15 L5 L5.12 05-core-module-boundary/15-absent-key-and-undeclared-state.patch
+#
+# L4 again (#634, O-106), the drop-ins left after a purge: L4.12, the two local.conf the installing scripts write under
+# /etc/systemd/system/ (ostserver.service's, the base's, 5c23a681; ostserver-indiserver.service's, L4.6's) removed at
+# the package's final removal, Debian's postrm at « purge », RPM's postun at 0, Arch's post_remove, never while either
+# unit file of a variant is on disk; their directories only when empty. On L4.6's second drop-in
+# (04-systemd/README.md).
+patch L4.12 L4 L4.6 04-systemd/12-dropins-removed-at-final-removal.patch

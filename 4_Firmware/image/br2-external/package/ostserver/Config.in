@@ -1,0 +1,63 @@
+# SOURCE: cyclops — 4_Firmware/image/br2-external/package/ostserver/Config.in
+# AUTHOR: engineer
+# DATE: 2026-10-15 (the product image: 2026-10-16, #101)
+# STATUS: active
+
+config BR2_PACKAGE_OSTSERVER
+	bool "ostserver"
+	depends on BR2_PACKAGE_QT6
+	depends on BR2_INSTALL_LIBSTDCPP
+	depends on BR2_TOOLCHAIN_HAS_THREADS
+	depends on BR2_USE_MMU
+	depends on !BR2_STATIC_LIBS
+	select BR2_PACKAGE_CFITSIO
+	select BR2_PACKAGE_GSL
+	select BR2_PACKAGE_HOST_QT6TOOLS
+	select BR2_PACKAGE_HOST_QT6TOOLS_LINGUIST_TOOLS # lrelease
+	select BR2_PACKAGE_INDI
+	select BR2_PACKAGE_LIBNOVA
+	select BR2_PACKAGE_OPENCV4 # focus: libs/imagequality.cpp, the Laplacian of a frame
+	select BR2_PACKAGE_OPENCV4_LIB_IMGPROC
+	select BR2_PACKAGE_OPENSSL # Qt's SSL classes: OST's WebSocket server offers wss (--ssl)
+	select BR2_PACKAGE_QT6BASE_CONCURRENT
+	select BR2_PACKAGE_QT6BASE_GUI
+	select BR2_PACKAGE_QT6BASE_NETWORK
+	select BR2_PACKAGE_QT6BASE_SQL
+	select BR2_PACKAGE_QT6BASE_SQLITE
+	select BR2_PACKAGE_QT6BASE_WIDGETS
+	select BR2_PACKAGE_QT6BASE_XML
+	select BR2_PACKAGE_QT6SCXML
+	select BR2_PACKAGE_QT6WEBSOCKETS
+	select BR2_PACKAGE_WCSLIB
+	select BR2_PACKAGE_ZLIB
+	help
+	  OST, "Observatoire Sans Tete", Gilles's headless
+	  astrophotography server (Qt6, INDI, a web front over a
+	  WebSocket), built from the tree CYCLOPS_OST_SRC names — the
+	  commit of 5_App/ost/upstream.txt with the series of
+	  5_App/ost/upstream-patches/ applied, ci/image-ostlite.sh
+	  makes it: ostserver, ost-worker (the host of a module's
+	  process), the base and INDI module libraries, OST's tools,
+	  ostsolverhost (the solver's process, which a module's worker
+	  starts) and StellarSolver, which it alone links, the modules
+	  listed in BR2_PACKAGE_OSTSERVER_MODULES, and the static files
+	  of the web front. The OST-lite measurement image,
+	  4_Firmware/image/README.md.
+
+	  https://gitlab.ostserver.fr/ost/ostserver
+
+if BR2_PACKAGE_OSTSERVER
+
+config BR2_PACKAGE_OSTSERVER_MODULES
+	string "modules"
+	default "navigator"
+	help
+	  The OST modules built and installed, by their name in OST's
+	  CMakeLists.txt without the "ost" prefix (navigator, focus,
+	  ...). ostserver loads every libost*.so it finds, so this list
+	  is what the image offers.
+
+endif
+
+comment "ostserver needs Qt6"
+	depends on !BR2_PACKAGE_QT6

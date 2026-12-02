@@ -1,0 +1,61 @@
+#!/bin/sh
+# SOURCE: cyclops — 4_Firmware/image/br2-external/board/zero2w-shc/overlay/etc/init.d/S20isp
+# AUTHOR: engineer
+# DATE: 2026-10-17 (#145)
+# STATUS: active
+#
+# Loads the ISP of the Zero 2 W's SoC, `bcm2835-isp`, at boot, before anything opens the camera.
+# libcamera's pipeline for this SoC, rpi/vc4, needs it beside unicam: without it, `cam --list`
+# lists no camera (`RPI vc4.cpp:200 Unable to acquire ISP instance`, on the card, #145). Nothing
+# else loads it: mdev loads unicam and the sensor's driver from the device tree, not the ISP, which
+# hangs from the VideoCore's VCHIQ service — the same trap as spidev, which shc-run loads by name.
+# modprobe brings its dependencies (bcm2835_mmal_vchiq, vc_sm_cma) with it.
+#
+# After syslogd (S01) and mdev (S10, which creates the ISP's nodes as they appear); before the hand
+# controller (S35) and the LX200 server (S50), neither of which opens the camera: the procedures on
+# the card that do (capture/README.md, solve/README.md) are run by hand, after the boot.
+#
+# Journal (/var/log/messages, tag `isp`): the module loaded and the ISP's first node,
+# /dev/video13 (ISP_DEVICE), present — or why not: modprobe's failure and its message, or the node
+# still missing ISP_WAIT seconds after the load. Either failure prints FAIL on the console and the
+# script exits 1; the boot goes on, the camera without its ISP. Stopping does nothing: the ISP stays.
+#
+# The variables are for the tests on a PC (ci/shc-isp-check.sh); the card uses the defaults.
+
+MODPROBE="${MODPROBE:-modprobe}"
+LOGGER="${LOGGER:-logger}"
+ISP_DEVICE="${ISP_DEVICE:-/dev/video13}"
+ISP_WAIT="${ISP_WAIT:-5}"
+
+say() { "$LOGGER" -t isp "$*"; }
+
+start() {
+	printf 'Loading the ISP (bcm2835-isp): '
+	if ! out="$("$MODPROBE" bcm2835-isp 2>&1)"; then
+		say "modprobe bcm2835-isp failed: ${out:-no message}; libcamera will see no camera"
+		echo FAIL
+		return 1
+	fi
+	waited=0
+	while [ ! -c "$ISP_DEVICE" ] && [ "$waited" -lt "$ISP_WAIT" ]; do
+		sleep 1
+		waited=$((waited + 1))
+	done
+	if [ -c "$ISP_DEVICE" ]; then
+		say "bcm2835-isp loaded, $ISP_DEVICE present"
+		echo OK
+	else
+		say "bcm2835-isp loaded, but $ISP_DEVICE missing after ${ISP_WAIT} s; libcamera may see no camera"
+		echo FAIL
+		return 1
+	fi
+}
+
+case "$1" in
+start | restart | reload) start ;;
+stop) ;;
+*)
+	echo "Usage: $0 {start|stop|restart}"
+	exit 1
+	;;
+esac

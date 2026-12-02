@@ -1,0 +1,134 @@
+From 995455611637f43787025b67bd60a95d32e0603c Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Thu, 29 Oct 2026 14:49:45 +0100
+Subject: [PATCH] controller: save the isolated modules, with their current
+ profile
+
+Problem: with every module in a worker process of its own, saving a
+configuration (CS) writes an empty one over it. A configuration saved
+from the front, then loaded again (CL, or ostserver started on it),
+loads no module at all.
+
+Root cause: Controller::saveConf() lists the modules to save with
+findChildren<Basemodule *>(), the modules living in ostserver's own
+process. An isolated module is no Basemodule there, only a
+ModuleProcessProxy: the only Basemodule left is the GlobalDatastore,
+which saveConf() leaves out. saveDbConfiguration() starts by deleting
+the configuration's rows, then writes none. The controller could not
+have saved an isolated module anyway: it does not know its current
+profile - a module's worker loads the profile it was started with, then
+any profile the front loads (PL) or saves (PS), and tells nobody.
+
+Fix: the worker reports its module's current profile when it registers
+and with each profile loaded or saved (the fl and fs events); its
+ModuleProcessProxy keeps it, with the module's library and label as it
+was loaded. saveConf() saves each isolated module from its proxy - its
+label, its class (its library until the worker has registered), its
+current profile - beside the in-process ones, as before.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository), the
+part conf: OST on its configuration bench (the navigator and the
+inspector, each on its profile bench), the inspector given another
+profile by PL, then CS of a new configuration; its rows in the
+database, then ostserver started again on it. With this change: the
+two modules, each with its current profile (the inspector on the one
+PL loaded), and the restarted OST loads both, the inspector with that
+profile's values. Without it: no row, and the restarted OST loads no
+module (the expectation conf fails). Proved on the base with L7.1, L7.2
+and L7.4, and stacked with the series.
+
+Rebased on 2579a243 without change.
+
+Lot: L5
+Depends on: L7.4 07-out-of-process-modules/04-isolate-every-module.patch (every module isolated, in the controller's mIsolatedModules)
+---
+ src/controller.cpp         | 12 ++++++++++++
+ src/moduleprocessproxy.cpp |  4 ++++
+ src/moduleprocessproxy.h   |  8 ++++++++
+ src/moduleworker.cpp       |  6 ++++++
+ 4 files changed, 30 insertions(+)
+
+diff --git a/src/controller.cpp b/src/controller.cpp
+index 921f53a1..fb42b3be 100644
+--- a/src/controller.cpp
++++ b/src/controller.cpp
+@@ -654,6 +654,18 @@ void Controller::saveConf(const QString &pConf)
+             ms[m->getModuleName()] = n;
+         }
+     }
++    // An isolated module is no child of this Controller: the controller
++    // keeps what saving it needs (ModuleProcessProxy) - its label, its
++    // class (its library, until its worker has registered) and its
++    // current profile.
++    for (auto it = mIsolatedModules.constBegin(); it != mIsolatedModules.constEnd(); ++it)
++    {
++        QVariantMap n;
++        n["label"] = it.value()->label();
++        n["profile"] = it.value()->profile();
++        n["type"] = it.value()->className().isEmpty() ? it.value()->lib() : it.value()->className();
++        ms[it.key()] = n;
++    }
+     if (!dbmanager->saveDbConfiguration(pConf, ms))
+     {
+         logError("Save configuration %1 failed", {pConf});
+diff --git a/src/moduleprocessproxy.cpp b/src/moduleprocessproxy.cpp
+index 8b900a12..debbceed 100644
+--- a/src/moduleprocessproxy.cpp
++++ b/src/moduleprocessproxy.cpp
+@@ -113,6 +113,10 @@ void ModuleProcessProxy::handleIncomingLine(const QByteArray &line)
+     }
+     QJsonObject obj = doc.object();
+ 
++    // The module's current profile, reported by the worker at its
++    // registration and with each profile loaded or saved (fl, fs).
++    if (obj.contains("profile")) _profile = obj["profile"].toString();
++
+     if (obj["evt"].toString() == "register")
+     {
+         _className = obj["className"].toString();
+diff --git a/src/moduleprocessproxy.h b/src/moduleprocessproxy.h
+index 82ee90af..94a8af7a 100644
+--- a/src/moduleprocessproxy.h
++++ b/src/moduleprocessproxy.h
+@@ -66,6 +66,14 @@ class ModuleProcessProxy : public QObject
+         // own direct signal/slot connection to it.
+         void sendOtherModuleEvent(OST::EvType evt, const QString &mod, const QString &prp,
+                                   const QString &elt, const QVariant &data, int line);
++        // What the controller knows of the module without asking its
++        // worker, for saveConf(): its library and label, as it was loaded,
++        // and its current profile - the one it was loaded with, then the
++        // one its worker reports at its registration and at each profile
++        // load or save ("profile" in the worker's messages).
++        QString lib() const { return _lib; }
++        QString label() const { return _label; }
++        QString profile() const { return _profile; }
+         // Asks the worker to exit cleanly (graceful "cmd":"terminate"
+         // message, same socket); falls back to QProcess::terminate()/
+         // kill() after a short grace period if it doesn't.
+diff --git a/src/moduleworker.cpp b/src/moduleworker.cpp
+index 4096932e..848fb0e2 100644
+--- a/src/moduleworker.cpp
++++ b/src/moduleworker.cpp
+@@ -214,6 +214,9 @@ void ModuleWorker::onModuleEvent(OST::EvType evt, QVariant data, OST::ElementBas
+     envelope["prop"] = prp ? prp->key() : QString();
+     envelope["elt"] = elt ? elt->key() : QString();
+     envelope["line"] = (evt == OST::EvType::gu) ? data.toInt() : 0;
++    // A profile loaded or saved changes the module's current profile:
++    // the controller keeps it (ModuleProcessProxy::profile()).
++    if (evt == OST::EvType::fl || evt == OST::EvType::fs) envelope["profile"] = mod->getCurrentProfile();
+     // Exactly what WShandler::onModuleEvent (wshandler.cpp) would have
+     // sent to every connected client for an in-process module - built
+     // here, in this process, because this is the one place the live
+@@ -330,6 +333,9 @@ void ModuleWorker::sendRegistration()
+     obj["module"] = _name;
+     obj["className"] = _mod->getClassName();
+     obj["lib"] = _lib;
++    // The profile the module runs on, as it loaded it: the controller
++    // keeps it, saveConf() saves it (ModuleProcessProxy::profile()).
++    obj["profile"] = _mod->getCurrentProfile();
+     QJsonArray families;
+     for (const QString &f : _mod->getFamilies()) families.append(f);
+     obj["families"] = families;
+-- 
+2.53.0
+

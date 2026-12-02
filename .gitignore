@@ -1,5 +1,6 @@
 # build / artefacts
 build/
+target/
 dist/
 *.log
 *.o

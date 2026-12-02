@@ -1,0 +1,2 @@
+lx200/src/codec.rs:264:23: replace != with == in double_to_hms
+lx200/src/journal.rs:68:19: delete - in system_unix_now

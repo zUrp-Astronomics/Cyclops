@@ -1,0 +1,68 @@
+# SOURCE: cyclops — .gitea/workflows/image-ost.yml
+# AUTHOR: engineer
+# DATE: 2026-10-15 (the product image: 2026-10-16, #101; the procedures on the card moved to
+# image-shc: 2026-10-17, #124)
+# STATUS: active
+#
+# THE PRODUCT IMAGE — packaging, not CI. It builds the product image, `cyclops`, for the Raspberry
+# Pi Zero 2 W (4_Firmware/image/, script `4_Firmware/ci/build-image.sh ost`; the files keep the
+# name `ost`, the OST test image's it once was): the transport of Cyclops on the bench's Pi. At
+# boot, the card joins the wifi and its supervisor starts the liaison, the only process on the UART
+# of GPIO 14/15, the collector, which records the liaison's socket on the card, and the ported hand
+# controller on the OLED HAT, on the liaison's relay, each under its own user, their output to the
+# journal; it carries the camera's stack (libcamera at its tag,
+# cyclops-capture and cyclops-solve built against it, the databases). No OST, no INDI, no INDI
+# driver, no nginx since #334. It publishes the image as an artifact, compressed, with its
+# BUILD-INFO.txt (the commit, rustc, libcamera, the checks of the processes, of the users and of
+# the camera's programs, the start-up run under qemu on the root filesystem's image, the root
+# filesystem's use, the sizes).
+#
+# ⚠ THE NAME IS A GUARD. It is not `CI`: the jobs of the `CI` workflow (`CI / *`) are statuses
+# required on `main`, and a build of an hour or two must neither block nor gate a PR. For the
+# same reason it is started by hand only (`workflow_dispatch`), never on a push or a PR.
+#
+# It runs on the `images` runner, dedicated to long builds (`BR2_DL_DIR` and the ccache kept
+# between jobs, 3 hours at most per job), so that the single runner of the code CI stays free.
+# `ubuntu:24.04` has no node, which `actions/checkout` and `actions/upload-artifact` need: the
+# first step installs it, as image.yml does.
+#
+# The wifi credentials come from the repository's secrets WIFI_SSID and WIFI_PSK. They are written
+# into the image (on purpose: it joins the network by itself), never into the repository, never
+# into the log: the script does not print them, and Gitea masks secrets in the log.
+# SSH_AUTHORIZED_KEYS, a secret too, is optional: the public keys allowed to log in as root over
+# ssh. Absent or empty, the image has no ssh server and says `ssh: off`.
+#
+# 180 minutes, kept: this form of the image (#334) has no Qt and no OST, the longest parts of the
+# old one (about 80 minutes cold); the camera's stack took 15 to 21 minutes on warm caches. A run
+# that comes near them says to raise it.
+
+name: image-ost
+
+on:
+  workflow_dispatch:
+
+jobs:
+  zero2w-ost:
+    runs-on: images
+    container: ubuntu:24.04
+    timeout-minutes: 180
+    steps:
+      - name: node and git for actions/checkout
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            nodejs git ca-certificates >/dev/null
+      - uses: actions/checkout@v4
+      - name: Buildroot product image, checked, its start-up and the camera's programs run under qemu
+        env:
+          WIFI_SSID: ${{ secrets.WIFI_SSID }}
+          WIFI_PSK: ${{ secrets.WIFI_PSK }}
+          SSH_AUTHORIZED_KEYS: ${{ secrets.SSH_AUTHORIZED_KEYS }}
+        run: bash 4_Firmware/ci/build-image.sh ost
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cyclops-zero2w
+          path: 4_Firmware/target/image-ost/artifact/
+          if-no-files-found: error
+          # The image is already xz-compressed.
+          compression-level: 0

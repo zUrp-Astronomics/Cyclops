@@ -1,0 +1,53 @@
+#!/bin/sh
+#
+# Starts the states at boot, in the background (cyclops-ostlite-bench run): no keyboard, screen or
+# ssh needed. It waits 30 s for the boot to settle, then plays the states (a) to (e) and writes the
+# report: about 15 minutes (image/README.md). The page (S90cyclops-ostlite) shows the progress, then the
+# report; /results.json gives the same to a program.
+#
+# A run already complete on the card is kept, and a boot plays nothing: `again` (by ssh:
+# /etc/init.d/S95cyclops-ostlite-run again) starts a new one, the previous one kept beside it. A run
+# that a reboot or a power cut interrupted is kept, marked interrupted, and the boot starts a new
+# one. Its messages go to syslog (/var/log/messages).
+
+DAEMON=/usr/bin/cyclops-ostlite-bench
+PIDFILE=/var/run/cyclops-ostlite-run.pid
+
+# Kills the processes whose command line is exactly "$*" (busybox has no pkill).
+kill_command() {
+	for proc in /proc/[0-9]*; do
+		[ "$(tr '\0' ' ' <"$proc/cmdline" 2>/dev/null)" = "$* " ] && kill "${proc#/proc/}" 2>/dev/null
+	done
+	return 0
+}
+
+run() {
+	start-stop-daemon -S -q -b -m -p "$PIDFILE" -x /bin/sh -- \
+		-c "exec $DAEMON run --settle 30 $1 2>&1 | logger -t cyclops-ostlite-run" &&
+		echo OK || echo FAIL
+}
+
+case "$1" in
+start)
+	printf 'Starting the OST-lite measurement: '
+	run ""
+	;;
+again)
+	printf 'Starting a new run of the OST-lite measurement: '
+	run --again
+	;;
+stop)
+	printf 'Stopping the OST-lite measurement: '
+	start-stop-daemon -K -q -p "$PIDFILE" && rm -f "$PIDFILE"
+	kill_command "$DAEMON" run --settle 30
+	kill_command "$DAEMON" run --settle 30 --again
+	# What the run had started, and what OST starts by itself (ostsolverhost: a module's worker, for
+	# its stars or its solve).
+	killall ostserver ost-worker ostsolverhost indiserver indi_simulator_telescope indi_simulator_ccd indi_simulator_focus cyclops-solve cyclops-capture 2>/dev/null
+	echo OK
+	;;
+*)
+	echo "Usage: $0 {start|again|stop}"
+	exit 1
+	;;
+esac

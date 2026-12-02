@@ -1,0 +1,70 @@
+From 986b7fd384f6489504714d1f0cc1708db0527508 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Mon, 2 Nov 2026 06:31:20 +0100
+Subject: [PATCH] indimodule: close a capture's reception of images when its
+ exposure fails
+
+Problem: a module's capture whose exposure the camera refuses or fails
+gives no image, and the reception of that camera's images the capture
+opened (L2.1) stays open: the next image of the camera, another
+module's capture, goes to this module too, which takes it for its own -
+the inspector, still waiting for its single shot, publishes the focus
+module's frame.
+
+Root cause: with L2.1, only the image of the capture closes the
+reception (updateProperty(), on the camera's BLOB). A failed exposure
+sends none; the driver says it failed by its CCD_EXPOSURE in alert
+(INDI's CCD::ISNewNumber() on an exposure out of its bounds, or a
+StartExposure() that fails), which nothing reads in IndiModule.
+
+Fix: updateProperty() closes the reception (B_NEVER) and forgets the
+camera when its CCD_EXPOSURE comes in alert while a capture of the
+module is noted for it, as the image does. The modules that act on a
+camera's alert (the sequencer, the focus module) end their capture on
+the same alert.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository), the
+part poses: the inspector's shot with an exposure of 0.001 s, below the
+CCD simulator's minimum of 0.01 s, which the driver refuses
+(CCD_EXPOSURE in alert); then the focus module's loop on the same
+camera. With this patch its image goes to the focus module alone
+(poses.cases.refused). Without it, to the focus module and the
+inspector, and poses.strays names the inspector. Proved on the base
+with L2.1 and stacked with the series.
+
+Rebased on 2579a243 without change.
+
+Lot: L2
+Depends on: L2.1 02-module-indi-client/01-blobs-on-capture-only.patch (the reception a capture opens, and its note)
+---
+ libs/indimodule.cpp | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/libs/indimodule.cpp b/libs/indimodule.cpp
+index e7253307..f04a0f50 100644
+--- a/libs/indimodule.cpp
++++ b/libs/indimodule.cpp
+@@ -696,6 +696,20 @@ void IndiModule::updateProperty (INDI::Property property)
+             setBLOBMode(B_NEVER, property.getDeviceName(), nullptr);
+     }
+ 
++    // A capture of this module that ends without an image: the camera
++    // refused its exposure (out of its bounds) or failed it, and says so
++    // with CCD_EXPOSURE in alert. No image will close the reception the
++    // capture opened (sendModNewNumber()), so it is closed here; otherwise
++    // the next image of that camera - another module's capture - would
++    // come to this one, which would take it for its own.
++    if (property.getType() == INDI_NUMBER && property.getState() == IPS_ALERT
++            && strcmp(property.getName(), "CCD_EXPOSURE") == 0)
++    {
++        QMutexLocker locker(&mCaptureBlobsMutex);
++        if (mCaptureBlobs.remove(QString(property.getDeviceName())))
++            setBLOBMode(B_NEVER, property.getDeviceName(), nullptr);
++    }
++
+     // A device's CONNECTION switch changing - by any client, not just this
+     // module's own connectDevice()/disconnectDevice() - is the only thing
+     // devices.<x>'s LOV (DRIVER_INTERFACE-*, see refreshDeviceslovs()) still
+-- 
+2.53.0
+

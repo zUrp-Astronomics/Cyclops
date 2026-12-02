@@ -1,0 +1,27 @@
+# The system packages of the job `corpus` (4_Firmware/ci/real-corpus.sh): posed in CI by the apt
+# recipe (scripts/ci/recettes/apt.sh, the step `Outils — apt` of .gitea/workflows/ci.yml), resolved
+# once per content of this file and identity of the image, then read again from the cache; installed
+# by apt-get from the same lines when the script runs outside CI, in a fresh debian:trixie.
+#
+# netpbm: how solve-field reads a JPEG. (gcc and libc6-dev, the linker Rust needs, are not here: their
+# set carries the libc and the dynamic loader the image already has, at a newer version, which the
+# recipe refuses to publish — scripts/ci/recettes/apt.sh, « le jeu porterait la libc ou le chargeur
+# dynamique de l'image », trial run 6750 —, so the job's Amorce installs them by apt-get, and
+# real-corpus.sh asks for them beside this set.)
+paquet netpbm
+# The reference: astrometry.net and its Tycho-2 index files for quads of 60′ to 2000′ (fields of a
+# few degrees to tens of degrees), both in Debian trixie's `main`. Pinned: another version could
+# solve differently, so it is re-pinned on purpose, never floated.
+paquet astrometry.net=0.97+dfsg-2
+paquet astrometry-data-tycho2-10-19-littleendian=2-5
+# What the set does not find by itself, its files living under the entry and not under /:
+# astrometry.net's Python modules are not on the image's python3's path; `file`, which solve-field's
+# image2pnm asks for the type of an image, reads its magic database at a path compiled in libmagic
+# (trial run 6751: « Image type not recognized: Could not determine file type »).
+env PYTHONPATH usr/lib/python3/dist-packages
+env MAGIC usr/lib/file/magic.mgc
+# numpy, which removelines asks for, links libblas.so.3 and liblapack.so.3, that only the links of
+# update-alternatives (a postinst) put in the library directory: their own directories are named,
+# with that directory, which the recipe puts there itself (trial run 6764: « libblas.so.3: cannot
+# open shared object file »). This line replaces the recipe's own LD_LIBRARY_PATH, so it names it.
+env LD_LIBRARY_PATH usr/lib/{multiarch}:usr/lib/{multiarch}/blas:usr/lib/{multiarch}/lapack

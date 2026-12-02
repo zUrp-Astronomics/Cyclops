@@ -1,0 +1,53 @@
+{
+  "socket": "/run/cyclops-supervisor/supervisor.sock",
+  "watchdog": {"device": "/dev/watchdog0", "timeout_s": 15},
+  "processes": [
+    {
+      "name": "liaison",
+      "program": "/usr/lib/cyclops/run",
+      "args": [
+        "liaison", "cyclops-liaison", "007",
+        "/usr/bin/cyclops-liaison",
+        "--serial", "/dev/ttyAMA0",
+        "--socket", "/run/cyclops/liaison.sock",
+        "--relay", "127.0.0.1:4031",
+        "--time-origin", "/run/cyclops-liaison/time-origin.json",
+        "--rate-offset-mark", "/run/cyclops-liaison/rate-offset.json"
+      ],
+      "heartbeat_ms": 1000,
+      "fallback": {"stop": ["shc"], "start": ["shc-serial"]}
+    },
+    {
+      "name": "collector",
+      "program": "/usr/lib/cyclops/run",
+      "args": [
+        "collector", "cyclops-collector", "027",
+        "/usr/bin/cyclops-collector",
+        "--dir", "/var/lib/cyclops-collector",
+        "--socket", "/run/cyclops/liaison.sock",
+        "--floor-bytes", "167772160"
+      ],
+      "heartbeat_ms": 1000
+    },
+    {
+      "name": "shc",
+      "program": "/usr/lib/cyclops/run",
+      "args": [
+        "shc", "cyclops-shc", "077",
+        "/usr/bin/shc_cyclops_teenastro",
+        "--relay", "127.0.0.1:4031",
+        "--eeprom", "/var/lib/cyclops-shc/eeprom.bin"
+      ]
+    },
+    {
+      "name": "shc-serial",
+      "program": "/usr/lib/cyclops/run",
+      "args": [
+        "shc", "cyclops-shc", "077",
+        "/usr/bin/shc_cyclops_teenastro-serial",
+        "--serial", "/dev/ttyAMA0",
+        "--eeprom", "/var/lib/cyclops-shc/eeprom.bin"
+      ]
+    }
+  ]
+}

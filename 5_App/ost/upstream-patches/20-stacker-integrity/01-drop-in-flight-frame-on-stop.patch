@@ -1,0 +1,219 @@
+From 9f109b186d7b7365c4928ff7670d979c23813ec0 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Mon, 2 Nov 2026 09:34:34 +0100
+Subject: [PATCH] stacker: drop a frame still in pre-processing when the
+ session stops
+
+Problem: a frame the stacker is pre-processing when the user presses
+Stop is stacked after the stop, as the first frame of a new stack: stack
+size goes from 0 to 1 with the module idle, its stack overwrites
+<module>_stack.fits - the only result left of the stopped session - and
+at the next Play the first frame is aligned against it, a frame of the
+stopped session (with another target, every frame is then rejected).
+
+Root cause: stop() clears the queues and pushes the StackResetSentinel
+onto the align+stack queue, but cannot take back the frame IngestWorker
+is processing - it can wait up to 10 s for a watched file to stop
+growing. QueueWorker::run() forwards its result unconditionally, so it
+reaches the align+stack queue behind the sentinel. Only ingestion is
+gated by mRunning; and newBLOB(), on the INDI thread, reads mRunning
+before it writes and queues its frame, while stop() runs on the module's
+thread.
+
+Fix: StackQueue::clear() starts a new generation of the queue, and
+pop() says which generation an item was taken in; QueueWorker::run()
+does not forward the result of an item taken before its input was
+cleared - it belongs to the stopped session, as the items the clear
+discarded do. newBLOB() holds a mutex from its check of mRunning until
+its frame is queued, and stop() takes it to clear mRunning: a frame the
+INDI thread took is queued before stop() clears the queues, never after.
+The save queue is still left to drain.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository), the
+pass stacker:stop: the stacker on a watched folder, aligned; two frames
+stacked, then a third written slowly, Stop while IngestWorker waits for
+its last bytes. With this patch: stack size 0 after the stop, no stack
+update, the stack file's content and date unchanged, and at the next
+Play the first frame is stacked alone (stack size 1) with no alignment
+check (trial run 3857). Without it, the expectations
+stacker.stop.after_stop and stacker.stop.next_session fail, and only
+they (trial run 3867): after "Stacker stopped", the frame's pre-process
+check, then "Stack updated: 1 frame(s)", stack size 1 and the stack file
+replaced; at the next Play, the first frame aligned against that frame
+of the stopped session and stacked as the second (stack size 2). Proved
+on the base with L9, stacked with the series, and with the other
+patches of the lot.
+
+Rebased on 2579a243 without change.
+
+Lot: L20
+Depends on: none
+---
+ src/modules/stacker/queueworker.cpp | 12 +++++++++++-
+ src/modules/stacker/stacker.cpp     |  6 +++++-
+ src/modules/stacker/stacker.h       |  6 ++++++
+ src/modules/stacker/stackqueue.cpp  | 13 ++++++++++++-
+ src/modules/stacker/stackqueue.h    | 14 +++++++++++---
+ 5 files changed, 45 insertions(+), 6 deletions(-)
+
+diff --git a/src/modules/stacker/queueworker.cpp b/src/modules/stacker/queueworker.cpp
+index 524105d0..09142975 100644
+--- a/src/modules/stacker/queueworker.cpp
++++ b/src/modules/stacker/queueworker.cpp
+@@ -15,7 +15,8 @@ void QueueWorker::run()
+ {
+     for (;;)
+     {
+-        QVariant item = mInput->pop();
++        quint64 generation = 0;
++        QVariant item = mInput->pop(&generation);
+         if (!item.isValid())
+         {
+             break;
+@@ -25,6 +26,15 @@ void QueueWorker::run()
+         QVariant result = process(item);
+         emit idle();
+ 
++        // The input was cleared (Stop) while this item was being
++        // processed: it belongs to the stopped session, as the items
++        // the clear discarded did - forwarding it would put it behind
++        // the StackResetSentinel, into the next session's stack.
++        if (mInput->generation() != generation)
++        {
++            continue;
++        }
++
+         if (result.isValid() && mOutput)
+         {
+             mOutput->push(result);
+diff --git a/src/modules/stacker/stacker.cpp b/src/modules/stacker/stacker.cpp
+index c519d415..e03fbccd 100644
+--- a/src/modules/stacker/stacker.cpp
++++ b/src/modules/stacker/stacker.cpp
+@@ -222,7 +222,10 @@ void Stacker::pause()
+ void Stacker::stop()
+ {
+     logInfo("Stacker stopped");
+-    mRunning = false;
++    {
++        QMutexLocker ingestion(&mIngestionMutex);
++        mRunning = false;
++    }
+     getEltString("status", "state")->setValue("idle", true);
+     stopFolderWatch();
+     mPreProcessQueue->clear();
+@@ -256,6 +259,7 @@ void Stacker::updateProperty(INDI::Property property)
+ 
+ void Stacker::newBLOB(INDI::PropertyBlob pblob)
+ {
++    QMutexLocker ingestion(&mIngestionMutex);
+     if (!mRunning)
+     {
+         return;
+diff --git a/src/modules/stacker/stacker.h b/src/modules/stacker/stacker.h
+index 12510489..5a827c47 100644
+--- a/src/modules/stacker/stacker.h
++++ b/src/modules/stacker/stacker.h
+@@ -2,6 +2,7 @@
+ #define STACKER_MODULE_h_
+ #include <indimodule.h>
+ #include <fileio.h>
++#include <QMutex>
+ 
+ #include <QFileSystemWatcher>
+ #include <QSet>
+@@ -104,6 +105,11 @@ class MODULE_INIT Stacker : public IndiModule
+         void ingestPath(const QString &path);
+ 
+         bool mRunning = false;
++        // Held by newBLOB(), on the INDI thread, from its check of
++        // mRunning until its frame is queued, and by stop() to clear
++        // mRunning: a frame newBLOB() took is then queued before stop()
++        // clears the queues, never after.
++        QMutex mIngestionMutex;
+         QFileSystemWatcher mFolderWatcher;
+         QSet<QString> mKnownFiles;
+         QString mBlobSubscribedCamera;
+diff --git a/src/modules/stacker/stackqueue.cpp b/src/modules/stacker/stackqueue.cpp
+index 64ea62f2..3b326d66 100644
+--- a/src/modules/stacker/stackqueue.cpp
++++ b/src/modules/stacker/stackqueue.cpp
+@@ -17,7 +17,7 @@ void StackQueue::push(const QVariant &item)
+     emit sizeChanged(newSize);
+ }
+ 
+-QVariant StackQueue::pop()
++QVariant StackQueue::pop(quint64 *generation)
+ {
+     QMutexLocker locker(&mMutex);
+     while (mItems.isEmpty() && !mStopping)
+@@ -32,6 +32,10 @@ QVariant StackQueue::pop()
+ 
+     QVariant item = mItems.dequeue();
+     int newSize = mItems.size();
++    if (generation)
++    {
++        *generation = mGeneration;
++    }
+     locker.unlock();
+     emit sizeChanged(newSize);
+     return item;
+@@ -48,10 +52,17 @@ void StackQueue::clear()
+ {
+     QMutexLocker locker(&mMutex);
+     mItems.clear();
++    mGeneration++;
+     locker.unlock();
+     emit sizeChanged(0);
+ }
+ 
++quint64 StackQueue::generation() const
++{
++    QMutexLocker locker(&mMutex);
++    return mGeneration;
++}
++
+ int StackQueue::size() const
+ {
+     QMutexLocker locker(&mMutex);
+diff --git a/src/modules/stacker/stackqueue.h b/src/modules/stacker/stackqueue.h
+index f0d7751d..10a9011b 100644
+--- a/src/modules/stacker/stackqueue.h
++++ b/src/modules/stacker/stackqueue.h
+@@ -21,15 +21,22 @@ class StackQueue : public QObject
+ 
+         // Blocks until an item is available or stop() is called.
+         // Returns an invalid QVariant once stopped and drained - the
+-        // caller must treat that as "exit now".
+-        QVariant pop();
++        // caller must treat that as "exit now". generation, when
++        // given, receives the queue's generation the item was taken in
++        // (see clear()).
++        QVariant pop(quint64 *generation = nullptr);
+ 
+         // Wakes any blocked pop() so its worker thread can exit.
+         void stop();
+ 
+-        // Discards every pending item without processing it.
++        // Discards every pending item without processing it, and
++        // starts a new generation: an item popped before the clear and
++        // still being processed is of the old one (generation() no
++        // longer its own), so its worker drops it too.
+         void clear();
+ 
++        quint64 generation() const;
++
+         int size() const;
+ 
+     signals:
+@@ -40,6 +47,7 @@ class StackQueue : public QObject
+         mutable QMutex mMutex;
+         QWaitCondition mNotEmpty;
+         bool mStopping = false;
++        quint64 mGeneration = 0;
+ };
+ 
+ #endif
+-- 
+2.53.0
+

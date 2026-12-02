@@ -1,0 +1,3365 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OST contributor <noreply@localhost>
+Date: Sun, 8 Nov 2026 17:11:24 +0100
+Subject: [PATCH] Rewrite the dummy module as a working feature catalogue
+
+Each group of properties now shows one concept a module author needs:
+element types, permission, directedit, autoupdate, bool group rules, LOV
+scopes, grids, profiles, graphs, communication between two instances, INDI
+specifics, translated logs, status and signals, device and slave guards,
+action buttons, images, the life cycle, dynamic properties, enable and
+disable, progress, icon clicks and families. Every group has real behaviour
+behind it, driven by the event handler that was fully commented out.
+
+dummy.json no longer teaches keys the factories ignore, and keeps one
+export macro (CMake now defines the one the header tests). A second
+instance of the module is the peer the communication examples talk to.
+The module stays out of OST_RUNTIME_TARGETS: it runs from the build.
+
+Changelog: changed
+---
+ CMakeLists.txt                |    2 +-
+ src/modules/dummy/dummy.cpp   | 1244 ++++++++++++++----------
+ src/modules/dummy/dummy.fr.md |    1 -
+ src/modules/dummy/dummy.h     |   89 +-
+ src/modules/dummy/dummy.json  | 1664 +++++++--------------------------
+ src/modules/dummy/dummy.qrc   |    1 -
+ src/translations/ost_de.ts    |    4 +
+ src/translations/ost_en.ts    |    4 +
+ src/translations/ost_es.ts    |    4 +
+ src/translations/ost_fr.ts    |    4 +
+ src/translations/ost_it.ts    |    4 +
+ 11 files changed, 1164 insertions(+), 1857 deletions(-)
+ delete mode 100644 src/modules/dummy/dummy.fr.md
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index bf692367..c590e3b5 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -378,7 +378,7 @@ target_link_libraries(ostdummy PRIVATE
+     Threads::Threads
+     z
+ )
+-target_compile_definitions(ostdummy PRIVATE dummy_LIBRARY)
++target_compile_definitions(ostdummy PRIVATE DUMMY_MODULE)
+ 
+ # Indipanel module
+ add_library(ostindipanel SHARED
+diff --git a/src/modules/dummy/dummy.cpp b/src/modules/dummy/dummy.cpp
+index 6a2fb5e1..2390b906 100644
+--- a/src/modules/dummy/dummy.cpp
++++ b/src/modules/dummy/dummy.cpp
+@@ -1,5 +1,7 @@
+ #include "dummy.h"
+ #include "version.cc"
++#include <QThread>
++#include <cstring>
+ 
+ Dummy *initialize(QString name, QString label, QString profile, QVariantMap availableModuleLibs)
+ {
+@@ -10,591 +12,823 @@ Dummy *initialize(QString name, QString label, QString profile, QVariantMap avai
+ Dummy::Dummy(QString name, QString label, QString profile, QVariantMap availableModuleLibs)
+     : IndiModule(name, label, profile, availableModuleLibs)
+ {
+-
+-    //Q_INIT_RESOURCE(dummy);
++    // The constructor declares; onAfterInit() acts. It also runs when the server only inspects
++    // the library: no INDI connection, no file, no thread here. Everything a profile must
++    // restore has to exist when it returns.
+     loadOstPropertiesFromFile(":dummy.json");
+ 
+     setMetadata("thisGithash", QString::fromStdString(Version::GIT_SHA1));
+     setMetadata("thisGitdate", QString::fromStdString(Version::GIT_DATE));
+     setMetadata("thisGitmessage", QString::fromStdString(Version::GIT_COMMIT_SUBJECT));
+-    setMetadata("description", "Dummy module to show what we can do and not");
++    setMetadata("description", "Dummy module: a working catalogue of what a module can do");
+     setMetadata("thisversion", QString::fromStdString(Version::GIT_TAG));
+ 
+-    getEltString("extextRO", "extext1")->setValue("Text read only 1");
+-    getEltString("extextRO", "extext2")->setValue("Text read only 2");
+-    getEltString("extextRO", "extext3")->setValue("Text read only 3");
+-    getEltString("extextRO", "extext4")->setValue("Text read only 4", true);
+-
+-
+-    getEltBool("boolsRW0", "b1")->setValue(true, true);
+-    getEltBool("boolsRW1", "b1")->setValue(false);
+-    getEltBool("boolsRW1", "b2")->setValue(false);
+-    getEltBool("boolsRW1", "b3")->setValue(false);
+-    getEltBool("boolsRW1", "b4")->setValue(false, true);
+-    getEltBool("boolsRW2", "b1")->setValue(true);
+-    getEltBool("boolsRW2", "b2")->setValue(true);
+-    getEltBool("boolsRW2", "b3")->setValue(true);
+-    getEltBool("boolsRW2", "b4")->setValue(false, true);
+-    getEltInt("numbersRW", "n1")->setValue(0);
+-    getEltInt("numbersRW", "n2")->setValue(-1000);
+-    getEltFloat("numbersRW", "n3")->setValue(3.14);
+-    getEltInt("numbersRW", "n4")->setValue(-20.23);
+-    getEltBool("mixedRW", "b3")->setValue(true, true);
+-    getEltInt("mixedRW", "n1")->setValue(10);
+-    getEltInt("mixedRW", "n2")->setValue(11);
+-    getEltString("mixedRW", "t1")->setValue("Mixed text value", true);
+-
+-    getEltString("extextRW", "extext4")->lovUpdate("i1", "i1 label modified");
+-    //addOstElementLov("extextRW", "extext4", "i1", "i1 label modified"); // should give a warning
+-    getEltString("extextRW", "extext4")->lovAdd("i3", "i3 label");
+-    getEltString("extextRW", "extext4")->lovAdd("i4", "i4 label");
+-    getEltString("extextRW", "extext4")->lovDel("i4");
+-    getEltString("extextRW", "extext4")->lovDel("i4444");
+-
+-    OST::PropertyMulti *n = getProperty("numbersRW");
+-    n->setState(OST::State::Error, true);
+-    OST::ElementFloat *numbersRWn3 = getEltFloat("numbersRW", "n3");
+-    numbersRWn3->setValue(999666, true);
+-
+-    //getText("extextRW", "extext1")->setValue("Value modified");
+-    //OST::ElementJsonDumper d;
+-    //getText("extextRW", "extext1")->accept(&d);
+-    //qDebug() << d.getResult();
+-    OST::PropertyMulti *p = getProperty("extextRW");
+-    p->setState(OST::State::Busy, true);
+-    static_cast<OST::ElementString*>(p->getElt("extext1"))->setValue("Value modified2", false);
+-    static_cast<OST::ElementString*>(p->getElt("extext4"))->lovUpdate("i3", "another label");
+-
+-    dynprop = new OST::PropertyMulti("dynprop", "Dynamic", OST::Permission::ReadWrite, "Examples",
+-                                     "Dynamically instanciated", "", true, false);
+-    dynlight = new OST::ElementLight("dynlight", "Dyn light", "", "");
+-    dynlight->setValue(OST::State::Busy, true);
+-    dynprop->addElt( dynlight);
+-    dyntext = new OST::ElementString("dyntext", "Dyn text", "", "");
+-    dynprop->addElt(dyntext);
+-    createProperty(dynprop);
+-    dynprop->setState(OST::State::Busy, true);
+-    dyntext->setValue("Okydoky", false);
+-    dynlight->setValue(OST::State::Ok, true);
+-
+-    dynbool = new OST::ElementBool("dynbool", "Dyn bool", "", "");
+-    dynprop->addElt(dynbool);
+-    dynbool->setValue(false, false);
+-
+-    dyntext2 = getEltString("extextRW", "extext1");
+-    dyntext2->setValue("torototo", true);
+-
+-    giveMeADevice("camera", "Multipurpose camera", INDI::BaseDevice::CCD_INTERFACE);
+-    giveMeADevice("mount", "Multipurpose mount", INDI::BaseDevice::TELESCOPE_INTERFACE);
+-    defineMeAsFocuser();
+-    defineMeAsGuider();
+-    defineMeAsSequencer();
+-    defineMeAsNavigator();
+-
+-    getProperty("timesRWgrid")->push();
+-    getProperty("timesRWgrid")->push();
+-    getProperty("datesRWgrid")->push();
+-    getProperty("datesRWgrid")->push();
+-
+-    connect(this, &Dummy::newImage, this, &Dummy::OnNewImage);
+-
+-
+-    QTimer *timer = new QTimer(this);
+-    connect(timer, &QTimer::timeout, this, &Dummy::onTimer);
+-    timer->start(5000);
+-
+-}
+-
+-void Dummy::onTimer()
+-{
+-
+-    //    zz = 0,    /*!< no dump       */
+-    //        aa,        /*!< dump all data */
+-    //        ee,        /*!< set one element value */
+-    //        ea,        /*!< set all elements values (prop level) */
+-    //        ev,        /*!< set one element value/min/max/format */
+-    //        ps,        /*!< only property state */
+-    //        gc,        /*!< grid new line */
+-    //        gu,        /*!< grid update line  */
+-    //        gd,        /*!< grid delete line  */
+-    //        gr,        /*!< grid reset */
+-    //        lc,        /*!< lov create */
+-    //        lu,        /*!< lov udpate */
+-    //        ld,        /*!< lov delete */
+-    //        dp,        /*!< delete/remove property */
+-    //        de,        /*!< delete/remove element  */
+-    //        dm,        /*!< delete/remove module   */
+-    //        am,        /*!< add module   */
+-    //
+-
+-    //logDebug("ee :");
+-    //usleep(50);
+-    //getEltInt("numbersRW", "n1")->setValue(12, true);
+-
+-    //logDebug("ea :");
+-    //usleep(50);
+-    //QVariantMap j;
+-    //j["n1"] = 1;
+-    //j["n2"] = 2;
+-    //j["n3"] = 3;
+-    //j["n4"] = 4;
+-    //j["n5"] = 5;
+-    //getProperty("numbersRW")->setAll(j);
+-
+-    //logDebug("ev :");
+-    //usleep(50);
+-    //getEltInt("numbersRW", "n1")->setMinMax(0, 100, true);
+-
+-    //logDebug("ps x3 :");
+-    //usleep(50);
+-    //getProperty("numbersRW")->disable();
+-    //getProperty("numbersRW")->setState(OST::State::Ok, true);
+-    //getProperty("numbersRW")->enable();
+-
+-    //logDebug("gc x2:");
+-    //usleep(50);
+-    //getProperty("numbersRW")->newLine(j);
+-    //getProperty("numbersRW")->newLine(j);
+-
+-    //logDebug("gu :");
+-    //usleep(50);
+-    //getProperty("numbersRW")->updateLine(1, j);
+-
+-    //logDebug("gd :");
+-    //usleep(50);
+-    //getProperty("numbersRW")->deleteLine(1);
+-
+-    //logDebug("fetch ?? :");
+-    //usleep(50);
+-    //getProperty("numbersRW")->fetchLine(3);
+-
+-    //logDebug("updateline ?? :");
+-    //usleep(50);
+-    //getProperty("numbersRW")->updateLine(3);
+-
+-
+-
+-    //logInfo("Test log %1", {100});
+-    //logDebug("Available indi drivers");
+-    //logDebug("Debug");
+-    //logInfo("Info");
+-    //logWarning("Warning");
+-    //logError("Error");
+-    //logCritical("Critical");
+-    //getEltInt("totoRW", "toto")->setValue(12);
++    giveMeADevice("camera", "Camera", INDI::BaseDevice::CCD_INTERFACE);
++    giveMeADevice("mount", "Mount", INDI::BaseDevice::TELESCOPE_INTERFACE);
++    defineMeAsImager();
++    // "signals": every role already asks for it, a module without a role calls this itself.
++    giveMeAState();
++    declareFamily("catalogue");
++
++    // Icons on a boolean are only reachable in C++: the JSON factory does not read them.
++    giveMeAnActions();
++    OST::PropertyMulti *actions = getProperty("actions");
++    actions->setRule(OST::SwitchsRule::AtMostOne);
++    OST::ElementBool *start = new OST::ElementBool("start", "Start", "10", "");
++    start->setValue(false, false);
++    start->setDirectEdit(true);
++    start->setPreIcon("play_arrow");
++    actions->addElt(start);
++    OST::ElementBool *abort = new OST::ElementBool("abort", "Abort", "20", "");
++    abort->setValue(false, false);
++    abort->setDirectEdit(true);
++    abort->setPreIcon("stop");
++    actions->addElt(abort);
++
++    // In the constructor the profile is not loaded yet: this is the JSON default.
++    getEltInt("lifeinfo", "inconstructor")->setValue(getInt("lifeparm", "value"), false);
++
++    connect(&mJobTimer, &QTimer::timeout, this, &Dummy::onJobTick);
++    mWatchdog.setSingleShot(true);
++    connect(&mWatchdog, &QTimer::timeout, this, &Dummy::onWatchdog);
++    connect(this, &Dummy::newImage, this, &Dummy::onNewImage);
++}
+ 
+-    //getEltInt("numbersRW", "n1")->setValue(12);
+-    ////getEltInt("numbersRW", "n1")->setValue(200);
+-    //getProperty("timesRWgrid")->push();
+-    //getProperty("timesRWgrid")->deleteLine(0);
++Dummy::~Dummy()
++{
++}
+ 
+-    //getProperty("dynprop")->disable();
+-    //getProperty("dynprop")->enable();
++void Dummy::onAfterInit()
++{
++    // Without this chain the "startup" flags are skipped.
++    IndiModule::onAfterInit();
++    // The profile is loaded now: this is the value it restored.
++    getEltInt("lifeinfo", "inafterinit")->setValue(getInt("lifeparm", "value"), false);
++    getEltBool("lifeinfo", "webroot")->setValue(!getWebroot().isEmpty(), false);
++    recordThread("afterinit");
++}
+ 
++// Records the thread a callback came on, once: a string always emits, even unchanged.
++void Dummy::recordThread(const QString &callback)
++{
++    const QString name = QThread::currentThread() == thread() ? "module thread" : "other thread";
++    if (getString("threadinfo", callback) != name)
++    {
++        getEltString("threadinfo", callback)->setValue(name, true);
++    }
++}
+ 
+-    //logDebug("createprop :");
+-    //dynprop = new OST::PropertyMulti("dynprop2", "Dynamic", OST::Permission::ReadWrite, "Examples",
+-    //                                 "Dynamically instanciated", "", true, false);
+-    //dynlight = new OST::ElementLight("dynlight", "Dyn light", "", "");
+-    //dynlight->setValue(OST::State::Busy, false);
+-    //dynprop->addElt( dynlight);
+-    //dyntext = new OST::ElementString("dyntext", "Dyn text", "", "");
+-    //dynprop->addElt(dyntext);
+-    //createProperty(dynprop);
++// The base lit the button on the click. The module releases it when what it started is over,
++// through setElt so the rule of the property holds.
++void Dummy::releaseButton(const QString &property, const QString &element, OST::State state)
++{
++    getProperty(property)->setElt(element, false, true);
++    getProperty(property)->setState(state, true);
++}
+ 
+-    //logDebug("deleteprop :");
+-    //deleteOstProperty("dynprop2");
++// Hook 3 of 3: the base has already applied the value, when it was to be applied.
++void Dummy::onExternalEvent(OST::ExtEvent event)
++{
++    recordThread("event");
++    const QJsonObject elts = event.data["m"].toObject()[getModuleName()].toObject()["p"].toObject()
++                             [event.prpkey].toObject()["e"].toObject();
++    switch (event.ev)
++    {
++        case OST::ExtEvType::SV:
++            onSetValue(event, elts.begin().value().toVariant());
++            break;
++        case OST::ExtEvType::SA:
++            onSetAll(event);
++            break;
++        case OST::ExtEvType::GC:
++        case OST::ExtEvType::GU:
++        case OST::ExtEvType::GF:
++        case OST::ExtEvType::GD:
++        case OST::ExtEvType::GH:
++        case OST::ExtEvType::GB:
++        case OST::ExtEvType::GR:
++            onGridEvent(event);
++            break;
++        case OST::ExtEvType::I1:
++        case OST::ExtEvType::I2:
++        case OST::ExtEvType::I3:
++        case OST::ExtEvType::I4:
++        case OST::ExtEvType::J1:
++        case OST::ExtEvType::J2:
++            onIconEvent(event);
++            break;
++        default:
++            break;
++    }
++}
+ 
+-    //logDebug("profile ");
++void Dummy::onSetValue(const OST::ExtEvent &event, const QVariant &value)
++{
++    const QString p = event.prpkey;
++    const QString e = event.eltkey;
+ 
+-    //QJsonDocument d(this->getProfile().toObject());
+-    //QByteArray ba = d.toJson(QJsonDocument::Compact);
+-    //logDebug(QString(ba));
++    if (p == "types")
++    {
++        refreshTypes();
++    }
++    else if (p == "permrw")
++    {
++        getEltString("permro", "value")->setValue(getString("permrw", "value"), true);
++    }
++    else if (p == "permwo")
++    {
++        getEltString("permro", "lastwrite")->setValue(getString("permwo", "value"), true);
++    }
++    else if (p == "direct")
++    {
++        getEltInt("directresult", "alone")->setValue(getInt("direct", "alone"), true);
++    }
++    else if (p == "autooff" && e == "even")
++    {
++        onAutoOffValue(value);
++    }
++    else if (p == "ruleone" || p == "ruleatmost" || p == "ruleany")
++    {
++        refreshRuleResult();
++    }
++    else if (p == "ruleactions" && e == "next" && value.toBool())
++    {
++        const QStringList order { "a", "b", "c" };
++        int current = 0;
++        for (int i = 0; i < order.size(); i++)
++        {
++            if (getBool("ruleone", order[i]))
++            {
++                current = i;
++            }
++        }
++        getProperty("ruleone")->setElt(order[(current + 1) % order.size()], true, true);
++        refreshRuleResult();
++        releaseButton("ruleactions", "next");
++    }
++    else if (p == "lovactions" && value.toBool())
++    {
++        changeLovs(e == "add");
++        releaseButton("lovactions", e);
++    }
++    else if (p == "graphactions" && value.toBool())
++    {
++        if (e == "add")
++        {
++            feedGraphs();
++        }
++        else
++        {
++            clearGraphs();
++        }
++        releaseButton("graphactions", e);
++    }
++    else if (p == "profiled")
++    {
++        getEltInt("profileinfo", "handlercalls")->setValue(getInt("profileinfo", "handlercalls") + 1, true);
++    }
++    else if (p == "peerinbox")
++    {
++        getEltString("peerresult", "received")->setValue(getString("peerinbox", "text"), true);
++    }
++    else if (p == "peeractions" && value.toBool())
++    {
++        onPeerButton(e);
++    }
++    else if (p == "indiactions" && value.toBool())
++    {
++        if (e == "readmount")
++        {
++            readMount();
++        }
++        else if (e == "settemp")
++        {
++            setCcdTemperature();
++        }
++        else if (e == "toggleframe")
++        {
++            toggleFrameType();
++        }
++        else if (e == "shoot")
++        {
++            startCapture();
++        }
++    }
++    else if (p == "actions" && value.toBool())
++    {
++        if (e == "start")
++        {
++            startJob();
++        }
++        else if (e == "abort")
++        {
++            abortJob();
++        }
++    }
++    else if (p == "dynactions" && value.toBool())
++    {
++        changeDynamicProperty(e);
++        releaseButton("dynactions", e);
++    }
++    else if (p == "lockactions" && value.toBool())
++    {
++        if (e == "lock")
++        {
++            getProperty("lockable")->disable();
++        }
++        else
++        {
++            getProperty("lockable")->enable();
++        }
++        releaseButton("lockactions", e);
++    }
++    else if (p == "logactions" && value.toBool())
++    {
++        logLine(e);
++        releaseButton("logactions", e);
++    }
++}
+ 
++void Dummy::onSetAll(const OST::ExtEvent &event)
++{
++    if (event.prpkey == "direct")
++    {
++        getEltInt("directresult", "alone")->setValue(getInt("direct", "alone"), false);
++        getEltInt("directresult", "sum")->setValue(getInt("direct", "first") + getInt("direct", "second"), true);
++    }
++}
+ 
++// Element types: the values a client writes drive the elements only the module writes.
++void Dummy::refreshTypes()
++{
++    const int count = getInt("types", "count");
++    getEltLight("types", "lamp")->setValue(getBool("types", "flag") ? OST::Ok : OST::Idle, false);
++    getEltPrg("types", "meter")->setPrgValue(count, false);
++    getEltPrg("types", "meter")->setDynLabel(QString::number(count) + " %", false);
++
++    OST::VideoData clip;
++    clip.url = getString("types", "text");
++    getEltVideo("types", "clip")->setValue(clip, false);
++
++    QImage card(64, 64, QImage::Format_RGB32);
++    card.fill(qRgb(count * 2, 0, 128));
++    const QString file = getModuleName() + "-types.jpeg";
++    atomicSaveJpeg(card, getWebroot() + "/" + file);
++    OST::ImgData picture;
++    picture.mUrlJpeg = file;
++    picture.width = card.width();
++    picture.height = card.height();
++    getEltImg("types", "picture")->setValue(picture, false);
++
++    // The values just written travel with the whole property: a change of any element of the
++    // batch must reach the client, so the batch ends on an element known to change.
++    getEltString("types", "summary")->setValue(QString("%1 %2 %3 %4")
++            .arg(count)
++            .arg(getFloat("types", "ratio"))
++            .arg(getDate("types", "day").toString(Qt::ISODate))
++            .arg(getTime("types", "hour").toString(Qt::ISODate)), true);
++}
+ 
+-    //dynprop->setState(OST::State::Busy, true);
+-    //dyntext->setValue("Okydoky", false);
+-    //dynlight->setValue(OST::State::Ok, true);
++// The property says "autoupdate": false, so the base did not write: the module decides.
++void Dummy::onAutoOffValue(const QVariant &value)
++{
++    const int v = value.toInt();
++    if (v % 2 != 0)
++    {
++        logWarning("autooff refuses the odd value %1", {v});
++        getProperty("autooff")->setState(OST::Error, true);
++        return;
++    }
++    getEltInt("autooff", "even")->setValue(v, true);
++    getProperty("autooff")->setState(OST::Ok, true);
++}
+ 
+-    //dynbool = new OST::ElementBool("dynbool", "Dyn bool", "", "");
+-    //dynprop->addElt(dynbool);
+-    //dynbool->setValue(false, true);
++void Dummy::refreshRuleResult()
++{
++    for (const QString &k : QStringList { "a", "b", "c" })
++    {
++        if (getBool("ruleone", k))
++        {
++            getEltString("ruleresult", "one")->setValue(k, true);
++        }
++    }
++}
+ 
+-    //deleteOstProperty("dynprop2");
++void Dummy::changeLovs(bool add)
++{
++    OST::ElementString *local = getEltString("lovs", "local");
++    OST::LovString *colours = getGlovString("colours");
++    if (add)
++    {
++        local->lovAdd("c", "Gamma");
++        colours->lovAdd("blue", "Blue");
++    }
++    else
++    {
++        local->lovDel("c");
++        colours->lovDel("blue");
++    }
++}
+ 
++// Grids: the base applied the edit, the module reacts to what it did, and feeds its own grid.
++void Dummy::onGridEvent(const OST::ExtEvent &event)
++{
++    if (event.prpkey != "gridedit")
++    {
++        return;
++    }
++    refreshGridSum();
++    if (event.ev == OST::ExtEvType::GF)
++    {
++        getEltString("gridsum", "fetched")->setValue(getString("gridedit", "name"), true);
++    }
++    getEltString("gridlog", "op")->setValue(OST::ExtEvToString(event.ev), false);
++    getEltInt("gridlog", "line")->setValue(event.line, false);
++    getProperty("gridlog")->push();
++}
+ 
++void Dummy::refreshGridSum()
++{
++    const int rows = getProperty("gridedit")->getGrid().size();
++    long total = 0;
++    for (int i = 0; i < rows; i++)
++    {
++        total += getInt("gridedit", "qty", static_cast<long>(i));
++    }
++    // Each write publishes: the rows can change with the total staying put.
++    getEltInt("gridsum", "rows")->setValue(rows, true);
++    getEltInt("gridsum", "total")->setValue(total, true);
++}
+ 
++void Dummy::feedGraphs()
++{
++    mGraphPoint++;
++    const double x = mGraphPoint;
++    const double y = x * x;
++    const QDateTime now = QDateTime::currentDateTime();
++
++    getEltFloat("graphxy", "x")->setValue(x, false);
++    getEltFloat("graphxy", "y")->setValue(y, false);
++    getProperty("graphxy")->push();
++
++    getEltDateTime("graphdy", "time")->setValue(now, false);
++    getEltFloat("graphdy", "y")->setValue(y, false);
++    getProperty("graphdy")->push();
++
++    getEltFloat("graphphd", "time")->setValue(x, false);
++    getEltFloat("graphphd", "RA")->setValue(x / 10, false);
++    getEltFloat("graphphd", "DE")->setValue(-x / 10, false);
++    getEltFloat("graphphd", "pRA")->setValue(x, false);
++    getEltFloat("graphphd", "pDE")->setValue(-x, false);
++    getEltFloat("graphphd", "SNR")->setValue(50, false);
++    getEltFloat("graphphd", "RMS")->setValue(0.5, false);
++    getProperty("graphphd")->push();
++
++    getEltString("graphsxy", "s")->setValue("square", false);
++    getEltFloat("graphsxy", "x")->setValue(x, false);
++    getEltFloat("graphsxy", "y")->setValue(y, false);
++    getProperty("graphsxy")->push();
++
++    getEltString("graphsdy", "s")->setValue("square", false);
++    getEltDateTime("graphsdy", "d")->setValue(now, false);
++    getEltFloat("graphsdy", "y")->setValue(y, false);
++    getProperty("graphsdy")->push();
++}
+ 
++void Dummy::clearGraphs()
++{
++    for (const QString &graph : QStringList { "graphxy", "graphdy", "graphphd", "graphsxy", "graphsdy" })
++    {
++        getProperty(graph)->clearGrid();
++    }
++    mGraphPoint = 0;
+ }
+ 
+-Dummy::~Dummy()
++// Every module hears every event of every module, its own included: filter first.
++void Dummy::onOtherModuleEvent(OST::EvType ev, QString mod, QString prp, QString elt, QVariant data, int line)
+ {
+-    //Q_CLEANUP_RESOURCE(dummy);
++    Q_UNUSED(elt)
++    Q_UNUSED(line)
++    if (mod == getModuleName())
++    {
++        onOwnEvent(ev);
++        return;
++    }
++    if (mod == getString("slaves", "peermodule"))
++    {
++        recordThread("other");
++        onPeerEvent(ev, prp, data);
++    }
+ }
+ 
+-/**
+- * @brief Dummy module custom event handler (Hook 3/3)
+- *
+- * Override of Basemodule's hook for Dummy-specific events.
+- * Called automatically after onExternalEventBase() and onExternalEventIndi().
+- *
+- * NO need to call IndiModule::onExternalEvent() - it's empty!
+- * Orchestration is automatic via Basemodule::onExternalEventRoot() final.
+- */
+-void Dummy::onExternalEvent(OST::ExtEvent event)
++// A loaded profile writes the values without calling the handler: this is the only way to know.
++void Dummy::onOwnEvent(OST::EvType ev)
+ {
+-    //qDebug() << "Dummy::onExternalEvent" << event.data;
+-    //if (getModuleName() != e.module ) return;
+-    //foreach(const QString &keyprop, e.data.keys())
+-    //{
+-    //    if ((e.type == "Fpropposticon1") && (keyprop == "modulesstatus"))
+-    //    {
+-    //        getProperty("modulesstatus")->clearGrid();
+-    //        emit moduleStatusRequest();
+-    //    }
+-    //    foreach(const QString &keyelt, e.data[keyprop].toMap()["elements"].toMap().keys())
+-    //    {
+-    //        if (keyprop == "dynprop")
+-    //        {
+-    //            if (keyelt == "dyntext")
+-    //            {
+-
+-    //                dyntext->setValue(e.data[keyprop].toMap()["elements"].toMap()[keyelt].toString(), true);
+-    //            }
+-    //            if (keyelt == "dynbool")
+-    //            {
+-    //                bool val = e.data["dynprop"].toMap()["elements"].toMap()["dynbool"].toBool();
+-    //                if (val)
+-    //                {
+-
+-    //                    dyntext->setValue("Changed from dynamic switch", true);
+-    //                }
+-
+-    //            }
+-    //        }
+-    //        if (keyprop == "boolsRW2")
+-    //        {
+-    //            if (keyelt == "b1")
+-    //            {
+-    //                // test max gridlimit
+-    //                getProperty("secondtestgrid")->clearGrid();
+-    //                getProperty("secondtestgrid")->setGridLimit(1010);
+-    //                //for ( int i = 0; i < 1010; i++)getProperty("secondtestgrid")->push();
+-    //            }
+-    //        }
+-    //        if (keyprop == "devices")
+-    //        {
+-    //            if (keyelt == "camera")
+-    //            {
+-    //                if (getEltString(keyprop, keyelt)->setValue(
+-    //                            e.data[keyprop].toMap()["elements"].toMap()[keyelt].toString(), false))
+-    //                {
+-    //                    getProperty(keyprop)->setState(OST::Ok, true);
+-    //                    _camera = getString("devices", "camera");
+-    //                }
+-    //            }
+-    //        }
+-    //        if (keyprop == "actions2")
+-    //        {
+-    //            if (keyelt == "blob")
+-    //            {
+-    //                if (getEltBool(keyprop, keyelt)->setValue(false, false))
+-    //                {
+-    //                    connectIndi();
+-    //                    getProperty(keyprop)->setState(OST::Ok, true);
+-    //                    _camera = getString("devices", "camera");
+-    //                    connectDevice(_camera);
+-    //                    setBLOBMode(B_ALSO, _camera.toStdString().c_str(), nullptr);
+-    //                    enableDirectBlobAccess(_camera.toStdString().c_str(), nullptr);
+-    //                }
+-    //            }
+-    //            if (keyelt == "shoot")
+-    //            {
+-
+-    //                if (getEltBool(keyprop, keyelt)->setValue(false, false))
+-    //                {
+-    //                    getProperty(keyprop)->setState(OST::Busy, true);
+-    //                    _camera = getString("devices", "camera");
+-    //                    double d = getPixelSize(_camera);
+-    //                    if (_camera == "CCD Simulator")
+-    //                    {
+-    //                        sendModNewNumber(_camera, "SIMULATOR_SETTINGS", "SIM_TIME_FACTOR", 0.02 );
+-    //                    }
+-    //                    setFocalLengthAndDiameter();
+-    //                    if (!requestCapture(_camera, getFloat("parms", "exposure"), getInt("parms", "gain"), getInt("parms", "offset")))
+-    //                    {
+-    //                        getProperty(keyprop)->setState(OST::Error, true);
+-    //                    }
+-    //                }
+-    //            }
+-    //            if (keyelt == "extract")
+-    //            {
+-    //                if (getEltBool(keyprop, keyelt)->setValue(false, false))
+-    //                {
+-    //                    getProperty(keyprop)->setState(OST::Busy, true);
+-    //                    stats = _image->getStats();
+-    //                    _solver.ResetSolver(stats, _image->getImageBuffer());
+-    //                    connect(&_solver, &Solver::successSEP, this, &Dummy::OnSucessSEP);
+-    //                    connect(&_solver, &Solver::solverLog, this, &Dummy::OnSolverLog);
+-    //                    _solver.FindStars(_solver.stellarSolverProfiles[0]);
+-    //                }
+-    //            }
+-    //            if (keyelt == "solve")
+-    //            {
+-    //                if (getEltBool(keyprop, keyelt)->setValue(false, false))
+-    //                {
+-    //                    getProperty(keyprop)->setState(OST::Busy, true);
+-    //                    double ra, dec;
+-    //                    if (
+-    //                        !getModNumber(getString("devices", "mount"), "EQUATORIAL_EOD_COORD", "DEC", dec)
+-    //                        || !getModNumber(getString("devices", "mount"), "EQUATORIAL_EOD_COORD", "RA", ra)
+-    //                    )
+-    //                    {
+-    //                        getProperty(keyprop)->setState(OST::Error, true);
+-    //                        logWarning("Can't find mount device %1 solve aborted", {getString("devices", "mount")});
+-    //                    }
+-    //                    else
+-    //                    {
+-    //                        stats = _image->getStats();
+-    //                        _solver.ResetSolver(stats, _image->getImageBuffer());
+-    //                        QStringList folders;
+-    //                        folders.append(getString("parameters", "indexfolderpath"));
+-    //                        _solver.stellarSolver.setIndexFolderPaths(folders);
+-    //                        connect(&_solver, &Solver::successSolve, this, &Dummy::OnSucessSolve);
+-    //                        connect(&_solver, &Solver::solverLog, this, &Dummy::OnSolverLog);
+-    //                        _solver.stellarSolver.setSearchPositionInDegrees(ra * 360 / 24, dec);
+-    //                        _solver.SolveStars(_solver.stellarSolverProfiles[0]);
+-    //                    }
+-    //                }
+-    //            }
+-    //        }
+-    //        if (keyprop == "search")
+-    //        {
+-    //            if (keyelt == "searchbtn")
+-    //            {
+-    //                if (getEltBool(keyprop, keyelt)->setValue(true, true))
+-    //                {
+-    //                    updateSearchList();
+-
+-    //                }
+-    //            }
+-    //        }
+-    //        if (keyprop == "lovevents")
+-    //        {
+-    //            if (keyelt == "btn")
+-    //            {
+-    //                getEltString("lovevents", "code")->lovClear();
+-    //                getEltString("lovevents", "code")->lovAdd("V1", "Value1");
+-    //                getEltString("lovevents", "code")->lovAdd("V2", "Value2");
+-    //            }
+-    //        }
+-
+-
+-    //    }
+-
+-    //    if (e.type == "Fldelete")
+-    //    {
+-    //        double line = e.data[keyprop].toMap()["line"].toDouble();
+-    //        getStore()[keyprop]->deleteLine(line);
+-    //    }
+-    //    if (e.type == "Flcreate")
+-    //    {
+-    //        getStore()[keyprop]->newLine(e.data[keyprop].toMap()["elements"].toMap());
+-    //    }
+-    //    if (e.type == "Flupdate")
+-    //    {
+-    //        double line = e.data[keyprop].toMap()["line"].toDouble();
+-    //        getStore()[keyprop]->updateLine(line, e.data[keyprop].toMap()["elements"].toMap());
+-    //    }
+-    //    if (e.type == "Flselect" && keyprop == "results")
+-    //    {
+-    //        double line = e.data[keyprop].toMap()["line"].toDouble();
+-    //        QString code = getString("results", "code", line);
+-    //        float ra = getFloat("results", "RA", line);
+-    //        float dec = getFloat("results", "DEC", line);
+-    //        QString ns = getString("results", "NS", line);
+-    //        getEltString("selection", "code")->setValue(code);
+-    //        getEltFloat("selection", "RA")->setValue(ra);
+-    //        getEltFloat("selection", "DEC")->setValue(dec);
+-    //        getEltString("selection", "NS")->setValue(ns, true);
+-    //    }
+-
+-    //}
+-}
+-
+-void Dummy::newBLOB(INDI::PropertyBlob pblob)
+-{
+-
+-    if (
+-        (QString(pblob.getDeviceName()) == _camera)
+-    )
+-    {
+-
+-
+-        delete _image;
+-        _image = new fileio();
+-        _image->loadBlob(pblob, 0);
+-
+-        getProperty("actions2")->setState(OST::Ok, true);
+-        QList<fileio::Record> rec = _image->getRecords();
+-        stats = _image->getStats();
+-        _image->saveAsFITS(getWebroot() + "/" + getModuleName() + QString(pblob.getDeviceName()) + ".FITS", stats,
+-                           _image->getImageBuffer(),
+-                           FITSImage::Solution(), rec, false);
+-
+-        QImage rawImage = _image->getRawQImage();
+-        atomicSaveJpeg(rawImage, getWebroot() + "/" + getModuleName() + QString(pblob.getDeviceName()) + ".jpeg");
+-        OST::ImgData dta = _image->ImgStats();
+-        dta.mUrlJpeg = getModuleName() + QString(pblob.getDeviceName()) + ".jpeg";
+-        dta.mUrlFits = getModuleName() + QString(pblob.getDeviceName()) + ".FITS";
+-        dta.mAlternates.clear();
+-        dta.mAlternates.append(getModuleName() + QString(pblob.getDeviceName()) + ".jpeg");
+-        dta.mAlternates.append(getModuleName() + QString(pblob.getDeviceName()) + ".jpeg");
+-        dta.isSolved = false;
+-        getEltImg("testimage", "image1")->setValue(dta, true);
++    if (ev == OST::EvType::fs)
++    {
++        getEltInt("profileinfo", "saves")->setValue(getInt("profileinfo", "saves") + 1, false);
++    }
++    else if (ev == OST::EvType::fl)
++    {
++        getEltInt("profileinfo", "loads")->setValue(getInt("profileinfo", "loads") + 1, false);
++    }
++    else if (ev == OST::EvType::fc)
++    {
++        getEltInt("profileinfo", "changes")->setValue(getInt("profileinfo", "changes") + 1, false);
++    }
++    else
++    {
++        return;
++    }
++    getEltString("profileinfo", "current")->setValue(getCurrentProfile(), true);
++}
+ 
+-        emit newImage();
++// The slave guard: an empty name would reach the controller, which logs and drops the request.
++bool Dummy::peerName(QString &peer)
++{
++    peer = getString("slaves", "peermodule");
++    if (peer.isEmpty() || peer == "--")
++    {
++        logError("No peer module selected");
++        setStateEvent(OST::Error, "error", "noslave", "no peer module selected");
++        return false;
+     }
+-    getProperty("actions2")->setState(OST::Ok, true);
+-    getProperty("testimage")->push();
++    return true;
++}
+ 
++void Dummy::onPeerButton(const QString &button)
++{
++    QString peer;
++    if (!peerName(peer))
++    {
++        releaseButton("peeractions", button, OST::Error);
++        return;
++    }
++    if (button == "sendvalue")
++    {
++        otherModuleSetValue(peer, "peerinbox", "text", getString("peerparms", "text"));
++    }
++    else if (button == "createline")
++    {
++        QVariantMap values;
++        values["text"] = getString("peerparms", "text");
++        otherModuleCreateLine(peer, "peerlines", values);
++    }
++    else if (button == "askdump")
++    {
++        otherModuleRequestPropertyDump(peer, "peerinbox");
++    }
++    else if (button == "askquery")
++    {
++        QVariantMap params;
++        params["value"] = getFloat("peerparms", "number");
++        otherModuleQuery(peer, "double", params);
++    }
++    else if (button == "loadprofile")
++    {
++        otherModuleRequestProfileLoad(peer, getString("peerparms", "profile"));
++    }
++    else if (button == "startpeer")
++    {
++        otherModuleSetValue(peer, "actions", "start", true);
++    }
++    releaseButton("peeractions", button);
++}
+ 
++void Dummy::onPeerEvent(OST::EvType ev, const QString &prp, const QVariant &data)
++{
++    const QJsonObject o = data.toJsonValue().toObject();
++    if (ev == OST::EvType::ea && prp == "signals")
++    {
++        const QJsonObject e = o["e"].toObject();
++        const QString description = e["statedescription"].toString();
++        getEltString("peerresult", "signal")->setValue(description, true);
++        getEltBool("peerresult", "ready")->setValue(OST::IntToState(e["state"].toInt()) == OST::Ok
++                && description == "ready", true);
++    }
++    else if (ev == OST::EvType::ap && prp == "peerinbox")
++    {
++        getEltBool("peerresult", "dumpseen")->setValue(true, true);
++    }
++    else if (ev == OST::EvType::qa)
++    {
++        const QJsonObject q = o["q"].toObject();
++        if (q["query"].toString() == "double")
++        {
++            getEltFloat("peerresult", "queryanswer")->setValue(q["result"].toObject()["value"].toDouble(), true);
++        }
++    }
++    else if (ev == OST::EvType::gc && prp == "peerlines")
++    {
++        getEltInt("peerresult", "linecount")->setValue(getInt("peerresult", "linecount") + 1, true);
++    }
+ }
+-void Dummy::updateProperty(INDI::Property property)
++
++QVariantMap Dummy::onModuleQuery(const QString &queryName, const QVariantMap &params)
+ {
+-    // Chain up: IndiModule::updateProperty() refreshes devices.*'s own LOV
+-    // on a CONNECTION change (issue #231) - overriding this method
+-    // entirely, as this one does, otherwise silently skips that.
+-    IndiModule::updateProperty(property);
++    QVariantMap answer;
++    if (queryName == "double")
++    {
++        answer["value"] = params["value"].toDouble() * 2;
++    }
++    return answer;
++}
+ 
+-    if (strcmp(property.getName(), "CCD Simulator") == 0)
++void Dummy::onIconEvent(const OST::ExtEvent &event)
++{
++    QString last = OST::ExtEvToString(event.ev);
++    if (event.prpkey != "icons")
+     {
+-        //qDebug() << "updateProperty " << property.getName();
++        return;
+     }
+-    if (strcmp(property.getName(), "CCD1") == 0)
++    if (event.ev == OST::ExtEvType::J1 || event.ev == OST::ExtEvType::J2)
+     {
+-        //qDebug() << "updateProperty " << property.getName();
+-        newBLOB(property);
++        last += " " + event.eltkey;
+     }
++    getEltString("iconresult", "last")->setValue(last, true);
+ }
+ 
+-void Dummy::OnSucessSEP()
++// The device guard: each helper of the base logs and returns false when it can't do it. The
++// module tests the return and turns a failure into an Error status.
++bool Dummy::requireDevice(const QString &element, QString &device)
+ {
+-    getProperty("actions2")->setState(OST::Ok, true);
+-    OST::ImgData dta = getEltImg("testimage", "image1")->value();
+-    dta.HFRavg = _solver.HFRavg;
+-    dta.starsCount = _solver.stars.size();
+-    getEltImg("testimage", "image1")->setValue(dta, true);
+-    disconnect(&_solver, &Solver::successSEP, this, &Dummy::OnSucessSEP);
+-    disconnect(&_solver, &Solver::solverLog, this, &Dummy::OnSolverLog);
++    device = getString("devices", element);
++    if (device.isEmpty() || device == "--")
++    {
++        logError("No %1 device selected", {element});
++        setStateEvent(OST::Error, "error", "nodevice", "no device selected");
++        return false;
++    }
++    return true;
++}
+ 
++void Dummy::readMount()
++{
++    QString mount;
++    double ra = 0;
++    double dec = 0;
++    QString driver;
++    if (!requireDevice("mount", mount))
++    {
++        releaseButton("indiactions", "readmount", OST::Error);
++        return;
++    }
++    if (!getModNumber(mount, "EQUATORIAL_EOD_COORD", "RA", ra)
++            || !getModNumber(mount, "EQUATORIAL_EOD_COORD", "DEC", dec)
++            || !getModText(mount, "DRIVER_INFO", "DRIVER_NAME", driver))
++    {
++        setStateEvent(OST::Error, "error", "readfailed", "can't read the mount");
++        releaseButton("indiactions", "readmount", OST::Error);
++        return;
++    }
++    getEltFloat("indistatus", "ra")->setValue(ra, false);
++    getEltFloat("indistatus", "dec")->setValue(dec, false);
++    getEltString("indistatus", "driver")->setValue(driver, true);
++    releaseButton("indiactions", "readmount");
+ }
+-void Dummy::OnNewImage()
++
++void Dummy::setCcdTemperature()
+ {
+-    logDebug("New image");
++    QString camera;
++    if (!requireDevice("camera", camera))
++    {
++        releaseButton("indiactions", "settemp", OST::Error);
++        return;
++    }
++    if (!sendModNewNumber(camera, "CCD_TEMPERATURE", "CCD_TEMPERATURE_VALUE", getFloat("indiparms", "temperature")))
++    {
++        setStateEvent(OST::Error, "error", "sendfailed", "can't set the temperature");
++        releaseButton("indiactions", "settemp", OST::Error);
++        return;
++    }
++    releaseButton("indiactions", "settemp");
++}
+ 
+-    double ra, dec;
+-    if (
+-        !getModNumber(getString("devices", "mount"), "EQUATORIAL_EOD_COORD", "DEC", dec)
+-        || !getModNumber(getString("devices", "mount"), "EQUATORIAL_EOD_COORD", "RA", ra)
+-    )
++void Dummy::toggleFrameType()
++{
++    QString camera;
++    bool flat = false;
++    if (!requireDevice("camera", camera))
+     {
+-        logWarning("Can't find mount device %1 solve aborted", {getString("devices", "mount")});
++        releaseButton("indiactions", "toggleframe", OST::Error);
++        return;
+     }
+-    else
++    if (!getModSwitch(camera, "CCD_FRAME_TYPE", "FRAME_FLAT", flat)
++            || !sendModNewSwitch(camera, "CCD_FRAME_TYPE", flat ? "FRAME_LIGHT" : "FRAME_FLAT", ISS_ON))
+     {
++        setStateEvent(OST::Error, "error", "sendfailed", "can't change the frame type");
++        releaseButton("indiactions", "toggleframe", OST::Error);
++        return;
++    }
++    getEltBool("indistatus", "frameflat")->setValue(!flat, true);
++    releaseButton("indiactions", "toggleframe");
++}
+ 
+-        //stats = _image->getStats();
+-        //_solver.ResetSolver(stats, _image->getImageBuffer());
+-        //QStringList folders;
+-        //folders.append(getString("parameters", "indexfolderpath"));
+-        //_solver.stellarSolver.setIndexFolderPaths(folders);
+-        //connect(&_solver, &Solver::successSolve, this, &Dummy::OnSucessSolve);
+-        //connect(&_solver, &Solver::solverLog, this, &Dummy::OnSolverLog);
+-        //_solver.stellarSolver.setSearchPositionInDegrees(ra * 360 / 24, dec);
+-        //_solver.SolveStars(_solver.stellarSolverProfiles[0]);
++void Dummy::startCapture()
++{
++    if (mCapturing)
++    {
++        logWarning("A capture is already running");
++        return;
+     }
++    QString camera;
++    if (!requireDevice("camera", camera))
++    {
++        releaseButton("indiactions", "shoot", OST::Error);
++        return;
++    }
++    setStateEvent(OST::Busy, "busy", "capture", "capture started");
++    if (!requestCapture(camera, getFloat("parms", "exposure"), getInt("parms", "gain"), getInt("parms", "offset")))
++    {
++        setStateEvent(OST::Error, "error", "capturefailed", "capture request failed");
++        releaseButton("indiactions", "shoot", OST::Error);
++        return;
++    }
++    mCapturing = true;
++    mWatchdog.start(getInt("guardparms", "watchdog") * 1000);
+ }
+ 
+-void Dummy::OnSolveFinished()
++// A device can also stay silent: only a timer tells.
++void Dummy::onWatchdog()
+ {
+-    logInfo("Solver finished");
++    if (!mCapturing)
++    {
++        return;
++    }
++    mCapturing = false;
++    logError("No frame from the camera after %1 s", {QString::number(getInt("guardparms", "watchdog"))});
++    setStateEvent(OST::Error, "error", "timeout", "camera timeout");
++    releaseButton("indiactions", "shoot", OST::Error);
+ }
+-void Dummy::OnSucessSolve()
++
++// INDI callbacks run on the INDI client's own thread, not the module's.
++void Dummy::onUpdateProperty(INDI::Property property)
+ {
+-    logInfo("Solver sucess");
++    recordThread("indi");
+ 
+-    if (_solver.stellarSolver.failed())
++    if (strcmp(property.getName(), "CCD1") == 0 && mCapturing && QString(property.getDeviceName()) == getString("devices", "camera"))
+     {
+-        logWarning("Solver failed");
+-        getProperty("actions2")->setState(OST::Error, true);
+-        OST::ImgData dta = getEltImg("testimage", "image1")->value();
+-        dta.isSolved = false;
+-        dta.solverRA = 0;
+-        dta.solverDE = 0;
+-        getEltImg("testimage", "image1")->setValue(dta, true);
++        loadImageFromBlob(property, 64, [this]()
++        {
++            refreshPreview();
++        });
++        // A QTimer can only be stopped on its own thread: the rest happens in onNewImage().
++        emit newImage();
+     }
+-    else
++    if (QString(property.getDeviceName()) == getString("devices", "camera") && strcmp(property.getName(), "CCD_TEMPERATURE") == 0)
+     {
+-        getProperty("actions2")->setState(OST::Ok, true);
+-        OST::ImgData dta = getEltImg("testimage", "image1")->value();
+-        dta.isSolved = true;
+-        dta.solverRA = _solver.stellarSolver.getSolution().ra;
+-        dta.solverDE = _solver.stellarSolver.getSolution().dec;
+-        getEltImg("testimage", "image1")->setValue(dta, true);
++        INDI::PropertyNumber number = property;
++        auto *value = number.isValid() ? number.findWidgetByName("CCD_TEMPERATURE_VALUE") : nullptr;
++        if (value)
++        {
++            getEltFloat("indistatus", "temperature")->setValue(value->value, true);
++        }
++    }
++    if (QString(property.getDeviceName()) == getString("devices", "mount") && strcmp(property.getName(), "EQUATORIAL_EOD_COORD") == 0)
++    {
++        INDI::PropertyNumber number = property;
++        auto *ra = number.isValid() ? number.findWidgetByName("RA") : nullptr;
++        auto *dec = number.isValid() ? number.findWidgetByName("DEC") : nullptr;
++        if (ra && dec)
++        {
++            getEltFloat("indistatus", "ra")->setValue(ra->value, true);
++            getEltFloat("indistatus", "dec")->setValue(dec->value, true);
++        }
+     }
+-    disconnect(&_solver, &Solver::successSolve, this, &Dummy::OnSucessSolve);
+-    disconnect(&_solver, &Solver::solverLog, this, &Dummy::OnSolverLog);
+-
+ }
+-void Dummy::OnSolverLog(QString text)
++
++void Dummy::onNewImage()
+ {
+-    //sendMessage(text);
+-    qDebug() << text;
++    mWatchdog.stop();
++    mCapturing = false;
++    setStateEvent(OST::Ok, "ready", "capturedone", "capture done");
++    releaseButton("indiactions", "shoot");
+ }
+-void Dummy::updateSearchList(void)
+-{
+-    QString s = getString("search", "search");
+-    logInfo("Searching %1", {s});
+ 
+-    getStore()["results"]->clearGrid();
+-    QList<catalogResult> results;
++// Called after each frame and when imgparms.stretch changes (the base calls it). _image is the
++// base's: never redeclare it, or the stretch then acts on nothing.
++void Dummy::refreshPreview()
++{
++    if (!_image)
++    {
++        return;
++    }
++    QImage raw = _image->getRawQImage();
++    QImage im = raw.convertToFormat(QImage::Format_RGB32);
++    im.setColorTable(raw.colorTable());
++    atomicSaveJpeg(im, getWebroot() + "/" + getModuleName() + ".jpeg", getInt("imgparms", "jpegquality"));
++    OST::ImgData dta = _image->ImgStats();
++    dta.mUrlJpeg = getModuleName() + ".jpeg";
++    getEltImg("image", "image")->setValue(dta, true);
++    getEltInt("indistatus", "previews")->setValue(getInt("indistatus", "previews") + 1, true);
++}
+ 
+-    searchCatalog(s, results);
+-    if (results.count() == 0)
++// The operation behind the action buttons. A status event marks each start, failure and end:
++// a success and an abort end on "ready", a failure on "error", and callers test those strings.
++void Dummy::startJob()
++{
++    if (mJobRunning)
+     {
+-        logWarning("Searching %1 gives no result", {s});
++        logWarning("The operation is already running");
+         return;
+     }
++    mJobRunning = true;
++    mJobStep = 0;
++    getProperty("jobparms")->disable();
++    getEltInt("job", "runs")->setValue(getInt("job", "runs") + 1, true);
++    getEltPrg("job", "bar")->setPrgValue(0, false);
++    getEltPrg("job", "bar")->setDynLabel("Running", false);
++    getEltPrg("job", "spinner")->setDynLabel("Running", true);
++    getProperty("actions")->setState(OST::Busy, true);
++    setStateEvent(OST::Busy, "busy", "started", "operation started");
++    mJobTimer.start(getInt("jobparms", "stepms"));
++}
+ 
+-    int max = 20;
+-    if (max < results.count())
++void Dummy::onJobTick()
++{
++    recordThread("timer");
++    mJobStep++;
++    const int steps = getInt("jobparms", "steps");
++    const int failat = getInt("jobparms", "failat");
++    getEltPrg("job", "bar")->setPrgValue(100.0 * mJobStep / steps, false);
++    getEltPrg("job", "bar")->setDynLabel("Step " + QString::number(mJobStep) + "/" + QString::number(steps), true);
++    if (mJobStep == failat)
+     {
+-        logWarning("updateSearchList more than %1 objects found, limiting result to %2", {max, max});
++        endJob(OST::Error, "error", "jobfailed", "operation failed");
++        return;
+     }
+-    else
++    if (mJobStep >= steps)
+     {
+-        max = results.count();
++        endJob(OST::Ok, "ready", "done", "operation done");
+     }
++}
+ 
+-    for (int i = 0; i < max; i++)
++void Dummy::abortJob()
++{
++    if (!mJobRunning)
+     {
+-        getEltString("results", "catalog")->setValue(results[i].catalog);
+-        getEltString("results", "code")->setValue(results[i].code);
+-        getEltFloat("results", "RA")->setValue(results[i].RA);
+-        getEltString("results", "NS")->setValue(results[i].NS);
+-        getEltFloat("results", "DEC")->setValue(results[i].DEC);
+-        getEltFloat("results", "diam")->setValue(results[i].diam);
+-        getEltFloat("results", "mag")->setValue(results[i].mag);
+-        getEltString("results", "name")->setValue(results[i].name);
+-        getEltString("results", "alias")->setValue(results[i].alias);
+-        getStore()["results"]->push();
++        releaseActions(OST::Ok);
++        return;
+     }
++    endJob(OST::Ok, "ready", "abort", "operation aborted");
++}
+ 
++void Dummy::endJob(OST::State state, const QString &statedescription, const QString &event, const QString &eventdescription)
++{
++    mJobTimer.stop();
++    mJobRunning = false;
++    getEltPrg("job", "spinner")->setDynLabel("Idle", true);
++    getProperty("jobparms")->enable();
++    releaseActions(state);
++    setStateEvent(state, statedescription, event, eventdescription, 0.0, mJobStep);
+ }
+-void Dummy::newDevice(INDI::BaseDevice bd)
++
++// The single helper that releases the buttons: the rule AtMostOne clears the other one.
++void Dummy::releaseActions(OST::State state)
+ {
+-    Q_UNUSED(bd);
++    releaseButton("actions", "start", state);
++    releaseButton("actions", "abort", state);
+ }
+ 
++void Dummy::changeDynamicProperty(const QString &button)
++{
++    if (button == "create" && !getStore().contains("dynprop"))
++    {
++        OST::PropertyMulti *dynprop = new OST::PropertyMulti("dynprop", "A property created at run time",
++                OST::ReadWrite, "Life cycle", "Dynamic properties", "151", false, false);
++        OST::ElementString *text = new OST::ElementString("text", "Text", "10", "");
++        text->setDirectEdit(true);
++        text->setValue("created at run time", false);
++        dynprop->addElt(text);
++        createProperty(dynprop);
++    }
++    else if (button == "delete" && getStore().contains("dynprop"))
++    {
++        deleteOstProperty("dynprop");
++    }
++    else if (button == "send" && getStore().contains("dynprop"))
++    {
++        getProperty("dynprop")->sendDump();
++    }
++}
++
++// The text is a key: it is translated client by client, so a value goes in as an argument.
++void Dummy::logLine(const QString &level)
++{
++    if (level == "debug")
++    {
++        logDebug("Catalogue message %1", {level});
++    }
++    else if (level == "info")
++    {
++        logInfo("Catalogue message %1", {level});
++    }
++    else if (level == "warning")
++    {
++        logWarning("Catalogue message %1", {level});
++    }
++    else if (level == "error")
++    {
++        logError("Catalogue message %1", {level});
++    }
++}
+diff --git a/src/modules/dummy/dummy.fr.md b/src/modules/dummy/dummy.fr.md
+deleted file mode 100644
+index ffa808f5..00000000
+--- a/src/modules/dummy/dummy.fr.md
++++ /dev/null
+@@ -1 +0,0 @@
+- Help content of dummy module
+diff --git a/src/modules/dummy/dummy.h b/src/modules/dummy/dummy.h
+index 5d148b0d..b22a135c 100644
+--- a/src/modules/dummy/dummy.h
++++ b/src/modules/dummy/dummy.h
+@@ -1,8 +1,7 @@
+ #ifndef DUMMY_MODULE_h_
+ #define DUMMY_MODULE_h_
+ #include <indimodule.h>
+-#include <fileio.h>
+-#include <solver.h>
++#include <atomic>
+ 
+ #if defined(DUMMY_MODULE)
+ #  define MODULE_INIT Q_DECL_EXPORT
+@@ -10,6 +9,10 @@
+ #  define MODULE_INIT Q_DECL_IMPORT
+ #endif
+ 
++/*!
++ * A working catalogue of what a module can do: one group of properties per concept, each with
++ * real behaviour behind it. A new module starts from a copy of the part it needs.
++ */
+ class MODULE_INIT Dummy : public IndiModule
+ {
+         Q_OBJECT
+@@ -17,52 +20,62 @@ class MODULE_INIT Dummy : public IndiModule
+     public:
+         Dummy(QString name, QString label, QString profile, QVariantMap availableModuleLibs);
+         ~Dummy();
+-        void onNewDevice      (INDI::BaseDevice dp) override     {} ;
+-        void onRemoveDevice   (INDI::BaseDevice dp) override     {} ;
+-        void onNewProperty    (INDI::Property property) override {} ;
+-        void onRemoveProperty (INDI::Property property) override {} ;
+-        void onUpdateProperty (INDI::Property property) override {} ;
+-
++        void onAfterInit(void) override;
++        void onUpdateProperty(INDI::Property property) override;
+ 
+     public slots:
+-        void OnSucessSEP();
+-        void OnSucessSolve();
+-        void OnSolveFinished();
+-        void OnSolverLog(QString text);
+-        void OnNewImage();
+-    private:
+-        void newBLOB(INDI::PropertyBlob pblob);
+-        void newDevice(INDI::BaseDevice bd) override;
++        void onOtherModuleEvent(OST::EvType ev, QString mod, QString prp, QString elt, QVariant data, int line) override;
+ 
+-        QString _camera;
+-        QPointer<fileio> _image;
+-        Solver _solver;
+-        FITSImage::Statistic stats;
+-        void updateProperty(INDI::Property property) override;
+-        void updateSearchList(void);
++    protected:
++        void onExternalEvent(OST::ExtEvent event) override;
++        QVariantMap onModuleQuery(const QString &queryName, const QVariantMap &params) override;
++        void refreshPreview() override;
+ 
+-        OST::PropertyMulti *dynprop;
+-        OST::ElementLight *dynlight;
+-        OST::ElementString *dyntext;
+-        OST::ElementBool *dynbool;
+-        OST::ElementString *dyntext2;
+     signals:
+         void newImage();
+-    protected:
+-        /**
+-         * @brief Custom module event handler (Hook 3/3)
+-         *
+-         * Override of Basemodule's hook for Dummy-specific events.
+-         * Called automatically after onExternalEventBase() and onExternalEventIndi().
+-         *
+-         * NO need to call parent - orchestration is automatic!
+-         */
+-        void onExternalEvent(OST::ExtEvent event) override;
+ 
+     private slots:
+-        void onTimer(void);
++        void onJobTick();
++        void onWatchdog();
++        void onNewImage();
++
++    private:
++        void onSetValue(const OST::ExtEvent &event, const QVariant &value);
++        void onSetAll(const OST::ExtEvent &event);
++        void onGridEvent(const OST::ExtEvent &event);
++        void onIconEvent(const OST::ExtEvent &event);
+ 
++        void releaseButton(const QString &property, const QString &element, OST::State state = OST::Ok);
++        void refreshTypes();
++        void onAutoOffValue(const QVariant &value);
++        void refreshRuleResult();
++        void changeLovs(bool add);
++        void refreshGridSum();
++        void feedGraphs();
++        void clearGraphs();
++        void onOwnEvent(OST::EvType ev);
++        bool peerName(QString &peer);
++        void onPeerButton(const QString &button);
++        void onPeerEvent(OST::EvType ev, const QString &prp, const QVariant &data);
++        void readMount();
++        void setCcdTemperature();
++        void toggleFrameType();
++        bool requireDevice(const QString &element, QString &device);
++        void startCapture();
++        void startJob();
++        void abortJob();
++        void endJob(OST::State state, const QString &statedescription, const QString &event, const QString &eventdescription);
++        void releaseActions(OST::State state);
++        void changeDynamicProperty(const QString &button);
++        void logLine(const QString &level);
++        void recordThread(const QString &callback);
+ 
++        QTimer mJobTimer;
++        QTimer mWatchdog;
++        int mJobStep = 0;
++        bool mJobRunning = false;
++        std::atomic<bool> mCapturing { false };
++        int mGraphPoint = 0;
+ };
+ 
+ extern "C" MODULE_INIT Dummy *initialize(QString name, QString label, QString profile, QVariantMap availableModuleLibs);
+diff --git a/src/modules/dummy/dummy.json b/src/modules/dummy/dummy.json
+index 70a86954..092a4e21 100644
+--- a/src/modules/dummy/dummy.json
++++ b/src/modules/dummy/dummy.json
+@@ -1,1403 +1,445 @@
+ {
+-"globallov":{
+-    "dummylov":{
+-        "type":"string",
+-        "label":"Global dummy list of strings",
+-        "values":    [
+-        ["glob1","Global string 1"],
+-        ["glob2","Global string 2"]
+-        ]
+-    }
+-    ,
+-    "dummylov2":{
+-        "type":"int",
+-        "label":"Global dummy list of ints",
+-        "values":    [
+-        [1,"Global int 1"],
+-        [2,"Global int 2"]
+-        ]
+-    }
+-    ,
+-    "dummylov3":{
+-        "type":"float",
+-        "label":"Global dummy list of floats",
+-        "values":    [
+-        [1.1,"Global float 1"],
+-        [2.2,"Global float 2"]
++"globallov": {
++    "colours": {
++        "type": "string",
++        "label": "Colours",
++        "values": [
++            ["red", "Red"],
++            ["green", "Green"]
+         ]
+     }
+ },
+-"p":{
+-    "modulesstatus": {
+-        "devcat": "Status",
+-        "group": "",
+-        "badge": true,
+-        "hasGrid":true,
+-        "showGrid":true,
+-        "showElts":false,
+-        "posticon1":"autorenew",
++"p": {
++    "types": {
++        "devcat": "Elements", "group": "Element types", "order": "010",
++        "label": "One element of each type", "permission": 2,
++        "e": {
++            "flag":   { "type": "bool",     "label": "Boolean",     "order": "01", "directedit": true, "value": false },
++            "count":  { "type": "int",      "label": "Integer",     "order": "02", "directedit": true, "value": 0, "min": 0, "max": 100, "step": 1, "format": "%d" },
++            "ratio":  { "type": "float",    "label": "Float",       "order": "03", "directedit": true, "value": 1.5, "min": 0, "max": 10, "step": 0.1, "format": "%.2f" },
++            "text":   { "type": "string",   "label": "String",      "order": "04", "directedit": true, "value": "hello" },
++            "day":    { "type": "date",     "label": "Date",        "order": "05", "directedit": true, "year": 2026, "month": 1, "day": 15 },
++            "hour":   { "type": "time",     "label": "Time",        "order": "06", "directedit": true, "hh": 21, "mm": 30, "ss": 0 },
++            "moment": { "type": "datetime", "label": "Date and time", "order": "07", "directedit": true, "year": 2026, "month": 1, "day": 15, "hh": 21, "mm": 30, "ss": 0, "ms": 0 },
++            "lamp":   { "type": "light",    "label": "Light",       "order": "08" },
++            "meter":  { "type": "prg",      "label": "Progress",    "order": "09", "prgtype": "bar", "value": 0, "dynlabel": "0 %" },
++            "picture": { "type": "img",     "label": "Image",       "order": "10" },
++            "clip":   { "type": "video",    "label": "Video",       "order": "11" },
++            "summary": { "type": "string",  "label": "What the module read", "order": "12" }
++        }
++    },
++    "permro": {
++        "devcat": "Writing", "group": "Permission", "order": "020",
++        "label": "Read only", "permission": 0,
+         "e": {
+-            "module": {
+-                "type":"string",
+-                "order": "99",
+-                "label": "Module"
+-            },
+-            "status": {
+-                "type":"light",
+-                "order": "99",
+-                "label": "Status"
+-            }
+-        },
+-        "permission": 2,
+-        "label": "Modules status",
+-        "order":"00"
++            "value":     { "type": "string", "label": "Copy of the read-write value", "order": "01" },
++            "lastwrite": { "type": "string", "label": "Last write-only value",        "order": "02" }
++        }
+     },
+-    "extextRO": {
+-        "devcat": "Examples",
+-        "badge": true,
++    "permwo": {
++        "devcat": "Writing", "group": "Permission", "order": "021",
++        "label": "Write only", "permission": 1,
+         "e": {
+-            "extext1": {
+-                "type":"string",
+-                "order": "99",
+-                "label": "Text 1"
+-            },
+-            "extext2": {
+-                "type":"string",
+-                "order": "99",
+-                "label": "Text 2"
+-            },
+-            "extext3": {
+-                "type":"string",
+-                "order": "99",
+-                "label": "Text 3"
+-            },
+-            "extext4": {
+-                "type":"string",
+-                "order": "99",
+-                "label": "Text 4"
+-            }
+-        },
+-        "group": "Texts",
+-        "permission": 0,
+-        "label": "Text example - read only",
+-        "order":"00"
++            "value": { "type": "string", "label": "Value", "order": "01", "directedit": true }
++        }
+     },
+-    "extextRW": {
+-        "hasprofile":true,
+-        "devcat": "Examples",
++    "permrw": {
++        "devcat": "Writing", "group": "Permission", "order": "022",
++        "label": "Read and write", "permission": 2,
+         "e": {
+-            "extext1": {
+-                "autoupdate":true,
+-                "type":"string",
+-                "label": "Text 1",
+-                "value":"aaaa",
+-                "order": "99",
+-                "directedit":true
+-            },
+-            "extext2": {
+-                "autoupdate":true,
+-                "type":"string",
+-                "label": "Text 2",
+-                "order": "99",
+-                "value":"bbbb"
+-            },
+-            "extext3": {
+-                "autoupdate":true,
+-                "type":"string",
+-                "label": "Text 3",
+-                "value":"cccc",
+-                "listOfValues":"DRIVER_INTERFACE-CCD_INTERFACE",
+-                "order": "99",
+-                "directedit":true
+-            },
+-            "extext4": {
+-                "autoupdate":true,
+-                "type":"string",
+-                "label": "Text 4",
+-                "value":"i1",
+-                "order": "99",
+-                "listOfValues":[
+-                    ["i1","Value 1"],
+-                    ["i2","Value 2"]
+-                ]
+-            }
+-        },
+-        "group": "Texts",
+-        "permission": 2,
+-        "label": "Text example - read/write",
+-        "order":"01"
+-
++            "value": { "type": "string", "label": "Value", "order": "01", "directedit": true }
++        }
+     },
+-    "numbersRW": {
+-        "hasprofile":true,
+-        "hasGrid":true,
+-        "devcat": "Examples",
++    "direct": {
++        "devcat": "Writing", "group": "Direct edit", "order": "030",
++        "label": "Direct edit", "permission": 2,
+         "e": {
+-            "n1": {
+-                "autoupdate":true,
+-                "type":"int",
+-                "label": "Number 1",
+-                "order": "99",
+-                "min": 0,
+-                "max": 100,
+-                "slider":1,
+-                "step": 1,
+-                "directedit":true
+-            },
+-            "n2": {
+-                "autoupdate":true,
+-                "type":"int",
+-                "label": "Number 2",
+-                "order": "99",
+-                "min": -100,
+-                "max": 100,
+-                "step": 10
+-            },
+-            "n3": {
+-                "autoupdate":true,
+-                "type":"float",
+-                "label": "Number 3",
+-                "order": "99",
+-                "listOfValues":[
+-                    [0.0,"Zéro virgule zéro"],
+-                    [0.1,"Zéro virgule un"],
+-                    [0.2,"Zéro virgule deux"]
+-                ]
+-            },
+-            "n4": {
+-                "autoupdate":true,
+-                "type":"int",
+-                "label": "Number 4",
+-                "order": "99",
+-                "listOfValues":[
+-                    [0,"Zéro"],
+-                    [1,"Un"],
+-                    [2,"Deux"]
+-                ],
+-                "directedit":true
+-            },
+-            "n5": {
+-                "autoupdate":true,
+-                "type":"float",
+-                "label": "Number 5",
+-                "order": "99",
+-                "listOfValues":"dummylov3"
+-            }
+-        },
+-        "group": "Numbers",
+-        "permission": 2,
+-        "order": "99",
+-        "label": "Numbers example - read/write"
++            "alone":  { "type": "int", "label": "Independent, SV or SA", "order": "01", "directedit": true, "value": 0 },
++            "first":  { "type": "int", "label": "Form, SA only", "order": "02", "value": 0 },
++            "second": { "type": "int", "label": "Form, SA only", "order": "03", "value": 0 }
++        }
+     },
+-    "boolsRW0": {
+-        "hasprofile":true,
+-        "devcat": "Examples",
+-        "rule":0,
++    "directresult": {
++        "devcat": "Writing", "group": "Direct edit", "order": "031",
++        "label": "Direct edit result", "permission": 0,
+         "e": {
+-            "b1": {
+-                "autoupdate":true,
+-                "type":"bool",
+-                "order": "99",
+-                "label": "Bool 1"
+-            },
+-            "b2": {
+-                "autoupdate":true,
+-                "type":"bool",
+-                "order": "99",
+-                "label": "Bool 2"
+-            },
+-            "b3": {
+-                "autoupdate":true,
+-                "type":"bool",
+-                "order": "99",
+-                "label": "Bool 3"
+-            },
+-            "b4": {
+-                "autoupdate":true,
+-                "type":"bool",
+-                "order": "99",
+-                "label": "Bool 4"
+-            }
+-        },
+-        "group": "Booleans",
+-        "permission": 2,
+-        "label": "One of many",
+-        "order": "99"
++            "alone": { "type": "int", "label": "Independent value", "order": "01", "value": 0 },
++            "sum":   { "type": "int", "label": "first + second", "order": "02", "value": 0 }
++        }
+     },
+-    "boolsRW1": {
+-        "hasprofile":true,
+-        "devcat": "Examples",
+-        "rule":1,
++    "autodefault": {
++        "devcat": "Writing", "group": "Auto update", "order": "040",
++        "label": "Element flag alone: inert", "permission": 2,
+         "e": {
+-            "b1": {
+-                "autoupdate":true,
+-                "type":"bool",
+-                "order": "99",
+-                "label": "Bool 1"
+-            },
+-            "b2": {
+-                "autoupdate":true,
+-                "type":"bool",
+-                "order": "99",
+-                "label": "Bool 2"
+-            },
+-            "b3": {
+-                "autoupdate":true,
+-                "type":"bool",
+-                "order": "99",
+-                "label": "Bool 3"
+-            },
+-            "b4": {
+-                "autoupdate":true,
+-                "type":"bool",
+-                "order": "99",
+-                "label": "Bool 4"
+-            }
+-        },
+-        "group": "Booleans",
+-        "permission": 2,
+-        "order": "99",
+-        "label": "At most one"
++            "value": { "type": "int", "label": "autoupdate false here, applied anyway", "order": "01", "directedit": true, "autoupdate": false, "value": 0 }
++        }
+     },
+-    "boolsRW2": {
+-        "hasprofile":true,
+-        "devcat": "Examples",
+-        "rule":2,
+-        "order": "99",
++    "autooff": {
++        "devcat": "Writing", "group": "Auto update", "order": "041",
++        "label": "Property opts out", "permission": 2, "autoupdate": false,
+         "e": {
+-            "b1": {
+-                "autoupdate":true,
+-                "type":"bool",
+-                "order": "99",
+-                "label": "Bool 1"
+-            },
+-            "b2": {
+-                "autoupdate":true,
+-                "type":"bool",
+-                "order": "99",
+-                "label": "Bool 2"
+-            },
+-            "b3": {
+-                "autoupdate":true,
+-                "type":"bool",
+-                "order": "99",
+-                "label": "Bool 3"
+-            },
+-            "b4": {
+-                "autoupdate":true,
+-                "type":"bool",
+-                "order": "99",
+-                "label": "Bool 4"
+-            }
+-        },
+-        "group": "Booleans",
+-        "permission": 2,
+-        "order": "99",
+-        "label": "Any"
+-    }
+-    ,
+-    "mixedRW": {
+-        "hasprofile":true,
+-        "devcat": "Examples",
+-        "rule":0,
++            "even":   { "type": "int", "label": "Even values only, written by the module", "order": "01", "directedit": true, "value": 0 },
++            "forced": { "type": "int", "label": "Element flag true: the base still writes", "order": "02", "directedit": true, "autoupdate": true, "value": 0 }
++        }
++    },
++    "ruleone": {
++        "devcat": "Writing", "group": "Bool group rules", "order": "050",
++        "label": "One of many", "permission": 2, "rule": 0,
++        "e": {
++            "a": { "type": "bool", "label": "A", "order": "01", "directedit": true, "value": true },
++            "b": { "type": "bool", "label": "B", "order": "02", "directedit": true, "value": false },
++            "c": { "type": "bool", "label": "C", "order": "03", "directedit": true, "value": false }
++        }
++    },
++    "ruleatmost": {
++        "devcat": "Writing", "group": "Bool group rules", "order": "051",
++        "label": "At most one", "permission": 2, "rule": 1,
++        "e": {
++            "a": { "type": "bool", "label": "A", "order": "01", "directedit": true, "value": false },
++            "b": { "type": "bool", "label": "B", "order": "02", "directedit": true, "value": false },
++            "c": { "type": "bool", "label": "C", "order": "03", "directedit": true, "value": false }
++        }
++    },
++    "ruleany": {
++        "devcat": "Writing", "group": "Bool group rules", "order": "052",
++        "label": "Any", "permission": 2, "rule": 2,
++        "e": {
++            "a": { "type": "bool", "label": "A", "order": "01", "directedit": true, "value": false },
++            "b": { "type": "bool", "label": "B", "order": "02", "directedit": true, "value": false },
++            "c": { "type": "bool", "label": "C", "order": "03", "directedit": true, "value": false }
++        }
++    },
++    "ruleactions": {
++        "devcat": "Writing", "group": "Bool group rules", "order": "053",
++        "label": "Change one of many from the module", "permission": 2,
++        "e": {
++            "next": { "type": "bool", "label": "Next, through setElt", "order": "01", "directedit": true, "value": false }
++        }
++    },
++    "ruleresult": {
++        "devcat": "Writing", "group": "Bool group rules", "order": "054",
++        "label": "Selected in one of many", "permission": 0,
+         "e": {
+-            "b1": {
+-                "autoupdate":true,
+-                "type":"bool",
+-                "order": "99",
+-                "label": "Bool 1/3"
+-            },
+-            "b2": {
+-                "autoupdate":true,
+-                "type":"bool",
+-                "order": "99",
+-                "label": "Bool 2/3"
+-            },
+-            "b3": {
+-                "autoupdate":true,
+-                "type":"bool",
+-                "order": "99",
+-                "label": "Bool 3/3"
+-            },
+-            "n1": {
+-                "autoupdate":true,
+-                "type":"int",
+-                "label": "Number 1/2",
+-                "order": "99",
+-                "min": 0,
+-                "max": 100,
+-                "step": 1
+-            },
+-            "n2": {
+-                "autoupdate":true,
+-                "type":"int",
+-                "label": "Number 2/2",
+-                "order": "99",
+-                "min": -100,
+-                "max": 100,
+-                "step": 10
+-            },
+-            "t1": {
+-                "autoupdate":true,
+-                "type":"string",
+-                "order": "99",
+-                "label": "Text mixed"
+-            },
+-            "date": {
+-                "autoupdate":true,
+-                "directedit":true,
+-                "type":"datetime",
+-                "order": "99",
+-                "label": "Test Date",
+-                "year":2024,
+-                "month":11,
+-                "day":8,
+-                "hh":12,
+-                "mm":11,
+-                "ss":8
+-            },
+-            "time": {
+-                "autoupdate":true,
+-                "directedit":true,
+-                "type":"time",
+-                "order": "99",
+-                "label": "Test Time",
+-                "hh":13,
+-                "mm":14,
+-                "ss":15.15
+-            }
+-
+-        },
+-        "group": "Mixed",
+-        "permission": 2,
+-        "order": "99",
+-        "label": "Mixed types - read/write"
++            "one": { "type": "string", "label": "Selected", "order": "01", "value": "a" }
++        }
+     },
+-    "datesreadonly": {
+-        "hasprofile":true,
+-        "devcat": "Dates",
+-        "group": "",
+-        "rule":0,
+-        "permission": 0,
+-        "order": "10",
+-        "label": "Dates readonly",
++    "lovs": {
++        "devcat": "Lists", "group": "Lists of values", "order": "060",
++        "label": "The three scopes of a list of values", "permission": 2,
++        "e": {
++            "local":      { "type": "string", "label": "Local to the element", "order": "01", "directedit": true, "listOfValues": [["a", "Alpha"], ["b", "Beta"]], "value": "a" },
++            "localint":   { "type": "int",    "label": "Local list of integers", "order": "02", "directedit": true, "listOfValues": [[1, "One"], [2, "Two"]], "value": 1 },
++            "localfloat": { "type": "float",  "label": "Local list of floats", "order": "03", "directedit": true, "listOfValues": [[0.5, "Half"], [1.5, "One and a half"]], "value": 0.5 },
++            "module":     { "type": "string", "label": "Module list", "order": "04", "directedit": true, "listOfValues": "colours", "value": "red" },
++            "controller": { "type": "string", "label": "Controller list", "order": "05", "directedit": true, "listOfValues": "loadedModules-dummy", "listOfValuesIsExternal": true }
++        }
++    },
++    "lovactions": {
++        "devcat": "Lists", "group": "Lists of values", "order": "061",
++        "label": "Change the lists at run time", "permission": 2,
+         "e": {
+-            "date1": {
+-                "type":"date",
+-                "order": "20",
+-                "label": "From",
+-                "year":2024,
+-                "month":11,
+-                "day":8
+-            },
+-            "date2": {
+-                "type":"date",
+-                "order": "30",
+-                "label": "To",
+-                "year":2024,
+-                "month":11,
+-                "day":10
+-            }
++            "add":    { "type": "bool", "label": "Add an entry",    "order": "01", "directedit": true, "value": false },
++            "remove": { "type": "bool", "label": "Remove an entry", "order": "02", "directedit": true, "value": false }
+         }
+     },
+-    "datesRW": {
+-        "hasprofile":true,
+-        "devcat": "Dates",
+-        "group": "",
+-        "rule":0,
+-        "permission": 2,
+-        "order": "20",
+-        "label": "Dates RW",
++    "gridedit": {
++        "devcat": "Grids", "group": "Grids", "order": "070",
++        "label": "A grid the user edits, the base applies", "permission": 2,
++        "hasGrid": true, "showGrid": true, "showElts": true, "hasprofile": true, "gridLimit": 20,
+         "e": {
+-            "date1": {
+-                "type":"date",
+-                "directedit":false,
+-                "autoupdate":true,
+-                "order": "20",
+-                "label": "From",
+-                "year":2024,
+-                "month":11,
+-                "day":8
+-            },
+-            "date2": {
+-                "type":"date",
+-                "directedit":false,
+-                "autoupdate":true,
+-                "order": "30",
+-                "label": "To",
+-                "year":2024,
+-                "month":11,
+-                "day":10
+-            }
++            "name": { "type": "string", "label": "Name", "order": "01" },
++            "qty":  { "type": "int",    "label": "Quantity", "order": "02", "value": 0 }
+         }
+     },
+-    "datesRWDE": {
+-        "hasprofile":true,
+-        "devcat": "Dates",
+-        "group": "",
+-        "rule":0,
+-        "permission": 2,
+-        "order": "30",
+-        "label": "Dates direct edit",
++    "gridsum": {
++        "devcat": "Grids", "group": "Grids", "order": "071",
++        "label": "What the module computed", "permission": 0,
+         "e": {
+-            "date1": {
+-                "type":"date",
+-                "directedit":true,
+-                "autoupdate":true,
+-                "order": "20",
+-                "label": "From",
+-                "year":2024,
+-                "month":11,
+-                "day":8
+-            },
+-            "date2": {
+-                "type":"date",
+-                "directedit":true,
+-                "autoupdate":true,
+-                "order": "30",
+-                "label": "To",
+-                "year":2024,
+-                "month":11,
+-                "day":10
+-            }
++            "rows":    { "type": "int",    "label": "Rows",  "order": "01", "value": 0 },
++            "total":   { "type": "int",    "label": "Total", "order": "02", "value": 0 },
++            "fetched": { "type": "string", "label": "Name of the row last fetched", "order": "03" }
+         }
+     },
+-    "datesRWgrid": {
+-        "hasprofile":true,
+-        "hasGrid":true,
+-        "showGrid":true,
+-        "showElts":false,
+-        "devcat": "Dates",
+-        "group": "",
+-        "rule":0,
+-        "permission": 2,
+-        "order": "40",
+-        "label": "Dates RW - grid",
++    "gridlog": {
++        "devcat": "Grids", "group": "Grids", "order": "072",
++        "label": "A result grid the module feeds", "permission": 0,
++        "hasGrid": true, "showGrid": true, "showElts": false, "gridLimit": 5,
+         "e": {
+-            "date1": {
+-                "type":"date",
+-                "directedit":false,
+-                "autoupdate":true,
+-                "order": "20",
+-                "label": "From",
+-                "year":2024,
+-                "month":11,
+-                "day":8
+-            },
+-            "date2": {
+-                "type":"date",
+-                "directedit":false,
+-                "autoupdate":true,
+-                "order": "30",
+-                "label": "To",
+-                "year":2024,
+-                "month":11,
+-                "day":10
+-            }
++            "op":   { "type": "string", "label": "Event", "order": "01" },
++            "line": { "type": "int",    "label": "Line",  "order": "02", "value": 0 }
+         }
+     },
+-    "timessreadonly": {
+-        "hasprofile":true,
+-        "devcat": "Times",
+-        "group": "",
+-        "rule":0,
+-        "permission": 0,
+-        "order": "10",
+-        "label": "Times readonly",
++    "graphxy": {
++        "devcat": "Graphs", "group": "Graphs", "order": "080",
++        "label": "XY", "permission": 0, "hasGrid": true, "showElts": false, "showGrid": false, "gridLimit": 50,
++        "graphType": "XY", "graphParams": { "X": "x", "Y": "y" },
+         "e": {
+-            "time1": {
+-                "type":"time",
+-                "order": "20",
+-                "label": "From",
+-                "hh":13,
+-                "mm":25,
+-                "ss":59
+-            },
+-            "time2": {
+-                "type":"time",
+-                "order": "30",
+-                "label": "To",
+-                "hh":13,
+-                "mm":25,
+-                "ss":59,
+-                "ms":55
+-            }
++            "x": { "type": "float", "label": "X", "order": "01", "value": 0 },
++            "y": { "type": "float", "label": "Y", "order": "02", "value": 0 }
+         }
+     },
+-
+-    "timesRW": {
+-        "hasprofile":true,
+-        "devcat": "Times",
+-        "group": "",
+-        "rule":0,
+-        "permission": 2,
+-        "order": "20",
+-        "label": "Times RW",
++    "graphdy": {
++        "devcat": "Graphs", "group": "Graphs", "order": "081",
++        "label": "DY", "permission": 0, "hasGrid": true, "showElts": false, "showGrid": false, "gridLimit": 50,
++        "graphType": "DY", "graphParams": { "D": "time", "Y": "y" },
+         "e": {
+-            "time1": {
+-                "type":"time",
+-                "directedit":false,
+-                "autoupdate":true,
+-                "order": "20",
+-                "label": "From",
+-                "hh":13,
+-                "mm":25,
+-                "ss":59
+-            },
+-            "time2": {
+-                "type":"time",
+-                "directedit":true,
+-                "autoupdate":true,
+-                "order": "30",
+-                "label": "To",
+-                "usems":true,
+-                "hh":13,
+-                "mm":25,
+-                "ss":59,
+-                "ms":55
+-            }
++            "time": { "type": "datetime", "label": "Time", "order": "01" },
++            "y":    { "type": "float",    "label": "Y",    "order": "02", "value": 0 }
++        }
++    },
++    "graphphd": {
++        "devcat": "Graphs", "group": "Graphs", "order": "082",
++        "label": "PHD", "permission": 0, "hasGrid": true, "showElts": false, "showGrid": false, "gridLimit": 50,
++        "graphType": "PHD",
++        "graphParams": { "D": "time", "RA": "RA", "DE": "DE", "pRA": "pRA", "pDE": "pDE", "RSB": "SNR", "RMS": "RMS" },
++        "e": {
++            "time": { "type": "float", "label": "Time", "order": "01", "value": 0 },
++            "RA":   { "type": "float", "label": "RA drift", "order": "02", "value": 0 },
++            "DE":   { "type": "float", "label": "DE drift", "order": "03", "value": 0 },
++            "pRA":  { "type": "float", "label": "RA pulse", "order": "04", "value": 0 },
++            "pDE":  { "type": "float", "label": "DE pulse", "order": "05", "value": 0 },
++            "SNR":  { "type": "float", "label": "SNR", "order": "06", "value": 0 },
++            "RMS":  { "type": "float", "label": "RMS", "order": "07", "value": 0 }
+         }
+     },
+-    "timesRWDE": {
+-        "hasprofile":true,
+-        "devcat": "Times",
+-        "group": "",
+-        "rule":0,
+-        "permission": 2,
+-        "order": "30",
+-        "label": "Times direct edit",
++    "graphsxy": {
++        "devcat": "Graphs", "group": "Graphs", "order": "083",
++        "label": "SXY", "permission": 0, "hasGrid": true, "showElts": false, "showGrid": false, "gridLimit": 50,
++        "graphType": "SXY", "graphParams": { "S": "s", "X": "x", "Y": "y" },
++        "e": {
++            "s": { "type": "string", "label": "Series", "order": "01" },
++            "x": { "type": "float",  "label": "X", "order": "02", "value": 0 },
++            "y": { "type": "float",  "label": "Y", "order": "03", "value": 0 }
++        }
++    },
++    "graphsdy": {
++        "devcat": "Graphs", "group": "Graphs", "order": "084",
++        "label": "SDY", "permission": 0, "hasGrid": true, "showElts": false, "showGrid": false, "gridLimit": 50,
++        "graphType": "SDY", "graphParams": { "S": "s", "D": "d", "Y": "y" },
++        "e": {
++            "s": { "type": "string",   "label": "Series", "order": "01" },
++            "d": { "type": "datetime", "label": "Time", "order": "02" },
++            "y": { "type": "float",    "label": "Y", "order": "03", "value": 0 }
++        }
++    },
++    "graphactions": {
++        "devcat": "Graphs", "group": "Graphs", "order": "085",
++        "label": "Feed the graphs", "permission": 2,
+         "e": {
+-            "time1": {
+-                "type":"time",
+-                "directedit":true,
+-                "autoupdate":true,
+-                "order": "20",
+-                "label": "From",
+-                "hh":13,
+-                "mm":25,
+-                "ss":59
+-            },
+-            "time2": {
+-                "type":"time",
+-                "directedit":true,
+-                "autoupdate":true,
+-                "order": "30",
+-                "label": "To",
+-                "usems":false,
+-                "hh":13,
+-                "mm":25,
+-                "ss":59,
+-                "ms":55
+-            }
++            "add":   { "type": "bool", "label": "Add a point to each graph", "order": "01", "directedit": true, "value": false },
++            "clear": { "type": "bool", "label": "Clear every graph", "order": "02", "directedit": true, "value": false }
+         }
+     },
+-    "timesRWgrid": {
+-        "hasprofile":true,
+-        "hasGrid":true,
+-        "showGrid":true,
+-        "showElts":false,
+-        "devcat": "Times",
+-        "group": "",
+-        "rule":0,
+-        "permission": 2,
+-        "order": "40",
+-        "label": "Times Grid - RW ",
++    "profiled": {
++        "devcat": "Profiles", "group": "Profiles", "order": "090",
++        "label": "Saved in a profile", "permission": 2, "hasprofile": true,
+         "e": {
+-            "time1": {
+-                "type":"time",
+-                "directedit":false,
+-                "autoupdate":true,
+-                "order": "20",
+-                "label": "From",
+-                "hh":13,
+-                "mm":25,
+-                "ss":59
+-            },
+-            "time2": {
+-                "type":"time",
+-                "directedit":false,
+-                "autoupdate":true,
+-                "order": "30",
+-                "label": "To",
+-                "hh":13,
+-                "mm":25,
+-                "ss":59,
+-                "ms":55
+-            }
++            "value": { "type": "int", "label": "Value", "order": "01", "directedit": true, "value": 0 },
++            "name":  { "type": "string", "label": "Name", "order": "02", "directedit": true, "value": "unset" }
+         }
+     },
+-    "actions2": {
+-        "devcat": "Examples",
+-        "rule":1,
++    "unprofiled": {
++        "devcat": "Profiles", "group": "Profiles", "order": "091",
++        "label": "Not saved in a profile", "permission": 2,
+         "e": {
+-            "shoot": {
+-                "type": "bool",
+-                "label": "Shoot",
+-                "order": "99",
+-                "value":false
+-            },
+-            "solve": {
+-                "type": "bool",
+-                "label": "Solve field",
+-                "order": "99",
+-                "value":false
+-            },
+-            "blob": {
+-                "type": "bool",
+-                "label": "Set blob mode",
+-                "order": "99",
+-                "value":false
+-            },
+-            "extract": {
+-                "type": "bool",
+-                "label": "Stars extraction",
+-                "order": "99",
+-                "value":false
+-            }
+-
+-        },
+-        "group": "Images",
+-        "permission": 2,
+-        "order": "99",
+-        "label": "Actions"
++            "value": { "type": "int", "label": "Value", "order": "01", "directedit": true, "value": 0 }
++        }
+     },
+-    "parameters": {
+-        "devcat": "Examples",
+-        "group": "Images",
+-        "permission": 2,
+-        "label": "Parameters",
+-        "order": "99",
++    "profileinfo": {
++        "devcat": "Profiles", "group": "Profiles", "order": "092",
++        "label": "What the module heard about profiles", "permission": 0,
++        "e": {
++            "current":      { "type": "string", "label": "Current profile", "order": "01" },
++            "saves":        { "type": "int",    "label": "Saves heard (fs)", "order": "02", "value": 0 },
++            "loads":        { "type": "int",    "label": "Loads heard (fl)", "order": "03", "value": 0 },
++            "changes":      { "type": "int",    "label": "Changes heard (fc)", "order": "04", "value": 0 },
++            "handlercalls": { "type": "int",    "label": "SV handled on the saved property", "order": "05", "value": 0 }
++        }
++    },
++    "slaves": {
++        "devcat": "Modules", "group": "Communication between modules", "order": "100",
++        "label": "The other instance", "permission": 2,
+         "e": {
+-            "indexfolderpath": {
+-                "autoupdate":true,
+-                "directedit":true,
+-                "type": "string",
+-                "label": "Astrometry index folder path",
+-                "order": "99",
+-                "value":"/usr/share/astrometry"
+-            }
+-
+-
++            "peermodule":   { "type": "string", "label": "Peer, by type", "order": "01", "directedit": true, "listOfValues": "loadedModules-dummy", "listOfValuesIsExternal": true },
++            "familymember": { "type": "string", "label": "Peer, by family", "order": "02", "directedit": true, "listOfValues": "loadedFamilies-catalogue", "listOfValuesIsExternal": true }
+         }
+     },
+-    "testimage": {
+-        "devcat": "Examples",
+-        "group": "Images",
+-        "permission": 0,
+-        "hasGrid":true,
+-        "showGrid":true,
+-        "label": "Test image",
+-        "order": "99",
++    "peerparms": {
++        "devcat": "Modules", "group": "Communication between modules", "order": "101",
++        "label": "What to send", "permission": 2,
+         "e": {
+-            "image1": {
+-                "type": "img",
+-                "label": "First image",
+-                "order": "99",
+-                "urljpeg":"dummy.jpg"
+-            },
+-            "progress": {
+-                "type": "prg",
+-                "prgtype": "spinner",
+-                "label": "P1",
+-                "dynlabel": "55.25/100",
+-                "value": 55.25,
+-                "order":0
+-            },
+-            "progress2": {
+-                "type": "prg",
+-                "prgtype": "spinner",
+-                "label": "P2",
+-                "order": "99",
+-                "dynlabel": "99/100",
+-                "value": 99,
+-                "order":2
+-            },
+-            "progress3": {
+-                "type": "prg",
+-                "prgtype": "bar",
+-                "label": "P3",
+-                "dynlabel": "80/100",
+-                "value": 80,
+-                "order":3
+-            }
++            "text":    { "type": "string", "label": "Text for otherModuleSetValue and otherModuleCreateLine", "order": "01", "directedit": true, "value": "hello" },
++            "number":  { "type": "float",  "label": "Number for otherModuleQuery", "order": "02", "directedit": true, "value": 21 },
++            "profile": { "type": "string", "label": "Profile for otherModuleRequestProfileLoad", "order": "03", "directedit": true, "value": "default" }
++        }
++    },
++    "peeractions": {
++        "devcat": "Modules", "group": "Communication between modules", "order": "102",
++        "label": "Talk to the other instance", "permission": 2,
++        "e": {
++            "sendvalue":   { "type": "bool", "label": "otherModuleSetValue", "order": "01", "directedit": true, "value": false },
++            "createline":  { "type": "bool", "label": "otherModuleCreateLine", "order": "02", "directedit": true, "value": false },
++            "askdump":     { "type": "bool", "label": "otherModuleRequestPropertyDump", "order": "03", "directedit": true, "value": false },
++            "askquery":    { "type": "bool", "label": "otherModuleQuery", "order": "04", "directedit": true, "value": false },
++            "loadprofile": { "type": "bool", "label": "otherModuleRequestProfileLoad", "order": "05", "directedit": true, "value": false },
++            "startpeer":   { "type": "bool", "label": "Start its operation", "order": "06", "directedit": true, "value": false }
+         }
+     },
+-    "testgrid": {
+-        "hasArray":true,
+-        "devcat": "Examples",
+-        "group": "Grids",
+-        "permission": 2,
+-        "arrayLimit":5,
+-        "label": "Grid example",
+-        "order": "99",
+-        "hasGrid":true,
+-        "hasprofile":true,
+-        "showGrid":true,
+-        "showElts":false,
+-        "gridheaders": ["X","Y","Z","imgrid","prggrid"],
+-        "grid": [
+-            [0,0.0,"P0","",0],
+-            [1,0.1,"P1","",10],
+-            [2,0.4,"P2","",20],
+-            [3,0.9,"P3","",30],
+-            [4,0.16,"P4","",40]
+-        ],
++    "peerinbox": {
++        "devcat": "Modules", "group": "Communication between modules", "order": "103",
++        "label": "What the other instance writes here", "permission": 2,
+         "e": {
+-            "X": {
+-                "type": "float",
+-                "label": "Abscisse",
+-                "value":0,
+-                "order":"B"
+-            },
+-            "Y": {
+-                "type": "float",
+-                "label": "Ordonnée",
+-                "value":0,
+-                "order":"C"
+-            },
+-            "Z": {
+-                "type": "string",
+-                "label": "Info",
+-                "value":"Zéro",
+-                "order":"A"
+-            },
+-            "imgrid": {
+-                "type": "img",
+-                "label": "image in grid",
+-                "urljpeg":"dummy.jpg",
+-                "order":"Z"
+-            },
+-            "prggrid": {
+-                "type": "prg",
+-                "prgtype": "spinner",
+-                "label": "Progress",
+-                "dynlabel": "99/100",
+-                "value": 99,
+-                "order":2
+-            }
++            "text": { "type": "string", "label": "Text", "order": "01", "directedit": true }
+         }
+     },
+-    "secondtestgrid": {
+-        "hasArray":true,
+-        "devcat": "Examples",
+-        "group": "AAAGrids",
+-        "permission": 2,
+-        "gridlimit":5,
+-        "hasGrid":true,
+-        "showGrid":true,
+-        "showElts":false,
+-        "label": "Grid example 2",
+-        "order": "99",
++    "peerlines": {
++        "devcat": "Modules", "group": "Communication between modules", "order": "104",
++        "label": "Lines the other instance creates here", "permission": 2,
++        "hasGrid": true, "showGrid": true, "showElts": false, "gridLimit": 20,
+         "e": {
+-            "X": {
+-                "type": "int",
+-                "label": "Abscisse",
+-                "value":0,
+-                "gridvalues":[],
+-                "order":"B"
+-            },
+-            "Y": {
+-                "type": "int",
+-                "label": "Ordonnée",
+-                "value":0,
+-                "gridvalues":[],
+-                "order":"C"
+-            },
+-            "Z": {
+-                "type": "string",
+-                "label": "Info",
+-                "value":"Zéro",
+-                "gridvalues":[],
+-                "order":"A"
+-            }
++            "text": { "type": "string", "label": "Text", "order": "01" }
+         }
+     },
+-    "skychart": {
+-        "label": "Skychart",
+-        "devcat": "Examples",
+-        "group": "Images",
+-        "order": "99",
+-        "e": {}
++    "peerresult": {
++        "devcat": "Modules", "group": "Communication between modules", "order": "105",
++        "label": "What this instance saw of the other one", "permission": 0,
++        "e": {
++            "received":   { "type": "string", "label": "Text received", "order": "01" },
++            "linecount":  { "type": "int",    "label": "Lines received", "order": "02", "value": 0 },
++            "signal":     { "type": "string", "label": "Peer's state description", "order": "03" },
++            "ready":      { "type": "bool",   "label": "Peer reported ready", "order": "04", "value": false },
++            "dumpseen":   { "type": "bool",   "label": "Peer's property dump seen", "order": "05", "value": false },
++            "queryanswer": { "type": "float", "label": "Answer of the query", "order": "06", "value": 0 }
++        }
+     },
+-    "search": {
+-        "devcat": "Examples",
+-        "order": "Catalog00",
+-        "group": "Catalog",
+-        "permission": 2,
+-        "rule":0,
+-        "label": "",
+-        "order": "99",
+-        "autoupdate":true,
++    "indiparms": {
++        "devcat": "INDI", "group": "INDI specifics", "order": "110",
++        "label": "What to send to the devices", "permission": 2,
+         "e": {
+-            "searchbtn": {
+-                "type": "bool",
+-                "label": "Search object",
+-                "order": "99",
+-                "value":false
+-            },
+-            "search": {
+-                "autoupdate":true,
+-                "type": "string",
+-                "label": "Search object",
+-                "value":"M13",
+-                "order": "99",
+-                "directedit":true
+-            }
++            "temperature": { "type": "float", "label": "CCD temperature", "order": "01", "directedit": true, "value": -10 }
++        }
++    },
++    "indiactions": {
++        "devcat": "INDI", "group": "INDI specifics", "order": "111",
++        "label": "Drive the devices", "permission": 2,
++        "e": {
++            "readmount": { "type": "bool", "label": "Read the mount (getModNumber, getModText)", "order": "01", "directedit": true, "value": false },
++            "settemp":   { "type": "bool", "label": "Set the CCD temperature (sendModNewNumber)", "order": "02", "directedit": true, "value": false },
++            "toggleframe": { "type": "bool", "label": "Toggle the frame type (sendModNewSwitch, getModSwitch)", "order": "03", "directedit": true, "value": false },
++            "shoot":     { "type": "bool", "label": "Capture one frame (requestCapture)", "order": "04", "directedit": true, "value": false }
+         }
+     },
+-    "results": {
+-        "devcat": "Examples",
+-        "order": "Catalog10",
+-        "group": "Catalog",
+-        "permission": 0,
+-        "hasArray":true,
+-        "gridlimit":255,
+-        "rule":0,
+-        "label": "Results",
++    "indistatus": {
++        "devcat": "INDI", "group": "INDI specifics", "order": "112",
++        "label": "What the devices reported", "permission": 0,
++        "e": {
++            "ra":          { "type": "float", "label": "RA read", "order": "01", "value": 0 },
++            "dec":         { "type": "float", "label": "DEC read", "order": "02", "value": 0 },
++            "driver":      { "type": "string", "label": "Mount driver", "order": "03" },
++            "temperature": { "type": "float", "label": "CCD temperature (onUpdateProperty)", "order": "04", "value": 0 },
++            "frameflat":   { "type": "bool",  "label": "Frame type is flat (getModSwitch)", "order": "05", "value": false },
++            "previews":    { "type": "int",   "label": "Previews published", "order": "06", "value": 0 }
++        }
++    },
++    "guardparms": {
++        "devcat": "INDI", "group": "Device and slave guards", "order": "120",
++        "label": "Guards", "permission": 2,
+         "e": {
+-            "catalog": {
+-                "type": "string",
+-                "label": "Catalogue",
+-                "order":"10",
+-                "value":""
+-            },
+-            "code": {
+-                "type": "string",
+-                "label": "Code",
+-                "order":"20",
+-                "value":""
+-            },
+-            "RA": {
+-                "type": "float",
+-                "label": "RA",
+-                "order":"30",
+-                "value":0
+-            },
+-            "NS": {
+-                "type": "string",
+-                "label": "N/S",
+-                "order":"50",
+-                "value":""
+-            },
+-            "DEC": {
+-                "type": "float",
+-                "label": "DEC",
+-                "order":"40",
+-                "value":0
+-            },
+-            "diam": {
+-                "type": "float",
+-                "label": "Diameter",
+-                "order":"60",
+-                "value":0
+-            },
+-            "mag": {
+-                "type": "float",
+-                "label": "Magnitude",
+-                "order":"70",
+-                "value":0
+-            },
+-            "name": {
+-                "type": "string",
+-                "label": "Name",
+-                "order":"80",
+-                "value":""
+-            },
+-            "alias": {
+-                "type": "string",
+-                "label": "Alias",
+-                "order":"90",
+-                "value":""
+-            }
++            "watchdog": { "type": "int", "label": "Seconds the camera may stay silent", "order": "01", "directedit": true, "value": 30, "min": 1, "max": 3600 }
++        }
++    },
++    "threadinfo": {
++        "devcat": "INDI", "group": "INDI specifics", "order": "113",
++        "label": "The thread each call came on", "permission": 0,
++        "e": {
++            "afterinit": { "type": "string", "label": "onAfterInit", "order": "01" },
++            "event":     { "type": "string", "label": "onExternalEvent", "order": "02" },
++            "other":     { "type": "string", "label": "onOtherModuleEvent", "order": "03" },
++            "timer":     { "type": "string", "label": "A QTimer", "order": "04" },
++            "indi":      { "type": "string", "label": "onUpdateProperty", "order": "05" }
+         }
+     },
+-    "selection": {
+-        "devcat": "Examples",
+-        "order": "Catalog15",
+-        "group": "Catalog",
+-        "permission": 2,
+-        "rule":0,
+-        "label": "Selection",
++    "job": {
++        "devcat": "Operation", "group": "Progress", "order": "130",
++        "label": "The module's operation", "permission": 0,
+         "e": {
+-            "code": {
+-                "type": "string",
+-                "label": "Code",
+-                "order":"10",
+-                "value":""
+-            },
+-            "RA": {
+-                "type": "float",
+-                "label": "RA",
+-                "order":"20",
+-                "value":0
+-            },
+-            "NS": {
+-                "type": "string",
+-                "label": "N/S",
+-                "order":"40",
+-                "value":""
+-            },
+-            "DEC": {
+-                "type": "float",
+-                "label": "DEC",
+-                "order":"30",
+-                "value":0
+-            }
++            "bar":     { "type": "prg", "label": "Determinate", "order": "01", "prgtype": "bar", "value": 0, "dynlabel": "Idle" },
++            "spinner": { "type": "prg", "label": "Indeterminate", "order": "02", "prgtype": "spinner", "value": 0, "dynlabel": "Idle" },
++            "runs":    { "type": "int", "label": "Operations started", "order": "03", "value": 0 }
+         }
+     },
+-    "lovevents":{
+-        "devcat": "Examples",
+-        "order": "00",
+-        "group": "List of values",
+-        "permission": 2,
+-        "rule":2,
+-        "label": "Test list of values",
++    "jobparms": {
++        "devcat": "Operation", "group": "Action buttons", "order": "131",
++        "label": "Operation parameters", "permission": 2,
+         "e": {
+-            "code": {
+-                "type": "string",
+-                "label": "Code",
+-                "order":"10",
+-                "gridvalues":[],
+-                "autoupdate":true,
+-                "directedit":true,
+-                "value":""
+-            },
+-            "btn": {
+-                "type": "bool",
+-                "label": "Code",
+-                "order":"11",
+-                "value":false
+-            }
++            "steps":  { "type": "int", "label": "Steps", "order": "01", "directedit": true, "value": 5, "min": 1, "max": 1000 },
++            "stepms": { "type": "int", "label": "Duration of a step, ms", "order": "02", "directedit": true, "value": 100, "min": 1, "max": 60000 },
++            "failat": { "type": "int", "label": "Fail at this step (0: never)", "order": "03", "directedit": true, "value": 0, "min": 0, "max": 1000 }
+         }
+     },
+-    "lovscopes":{
+-        "devcat": "Examples",
+-        "order": "01",
+-        "group": "List of values",
+-        "permission": 2,
+-        "rule":2,
+-        "label": "LOV scopes (local / module / controller)",
++    "lifeparm": {
++        "devcat": "Life cycle", "group": "Life cycle", "order": "140",
++        "label": "Saved in a profile, read in the constructor and in onAfterInit", "permission": 2, "hasprofile": true,
+         "e": {
+-            "lovlocal": {
+-                "type": "string",
+-                "label": "Local to this element",
+-                "hint": "listOfValues is an inline array of pairs, not shared with any other element",
+-                "order":"10",
+-                "autoupdate":true,
+-                "directedit":true,
+-                "value":"loc1",
+-                "listOfValues":[
+-                    ["loc1","Local value 1"],
+-                    ["loc2","Local value 2"],
+-                    ["loc3","Local value 3"]
+-                ]
+-            },
+-            "lovmodule": {
+-                "type": "string",
+-                "label": "Global to this module",
+-                "hint": "listOfValues references a key in this module's own globallov section (dummylov)",
+-                "order":"20",
+-                "autoupdate":true,
+-                "directedit":true,
+-                "value":"glob1",
+-                "listOfValues":"dummylov"
+-            },
+-            "lovcontroller": {
+-                "type": "string",
+-                "label": "Global to the controller",
+-                "hint": "listOfValues references a controller-wide LOV (optics, shared across all modules), listOfValuesIsExternal marks it as such",
+-                "order":"30",
+-                "autoupdate":true,
+-                "directedit":true,
+-                "value":"",
+-                "listOfValues":"optics",
+-                "listOfValuesIsExternal":true
+-            }
++            "value": { "type": "int", "label": "Value", "order": "01", "directedit": true, "value": 1 }
+         }
+     },
+-    "agrid": {
+-        "showElts":true,
+-        "showGrid":true,
+-        "devcat": "Grids",
+-        "group": "",
+-        "permission": 2,
+-        "arrayLimit":10,
+-        "hasprofile":true,
+-        "label": "Grid example",
+-        "order": "99",
+-        "hasGrid":true,
+-        "gridheaders": ["int","intlov","float","string","strlov","image","video","bool","progress"],
+-        "grid": [
+-            [12,1,0.12,"zéro dot 12","00",{"urljpeg":"dummy1.jpg"},{"urljpeg":"dummy1.mpeg"},true,70,"first message content"],
+-            [13,2,0.13,"zéro dot 13","02",{"urljpeg":"dummy2.jpg"},{"urljpeg":"dummy3.mpeg"},false,25,"second message content"]
+-        ],
++    "lifeinfo": {
++        "devcat": "Life cycle", "group": "Life cycle", "order": "141",
++        "label": "When each step of the module's life ran", "permission": 0,
+         "e": {
+-            "int": {
+-                "type": "int",
+-                "label": "Integer",
+-                "value":0,
+-                "autoupdate":true,
+-                "directedit":true,
+-                "order":"0"
+-            },
+-            "intlov": {
+-                "type": "int",
+-                "label": "Int with lov",
+-                "value":0,
+-                "autoupdate":true,
+-                "directedit":true,
+-                "listOfValues":[
+-                    [0,"Zéro"],
+-                    [1,"Un"],
+-                    [2,"Deux"]
+-                ],
+-                "order":"1"
+-            },
+-            "float": {
+-                "type": "float",
+-                "label": "Float",
+-                "value":0,
+-                "autoupdate":true,
+-                "directedit":true,
+-                "order":"2"
+-            },
+-            "string": {
+-                "type": "string",
+-                "label": "String",
+-                "value":"String value",
+-                "autoupdate":true,
+-                "directedit":true,
+-                "order":"3"
+-            },
+-            "strlov": {
+-                "type": "string",
+-                "label": "Str with lov",
+-                "value":"String value",
+-                "autoupdate":true,
+-                "directedit":true,
+-                "listOfValues":[
+-                    ["00","Zéro"],
+-                    ["01","Un"],
+-                    ["02","Deux"]
+-                ],
+-                "order":"3"
+-            },
+-            "image": {
+-                "type": "img",
+-                "label": "image in grid",
+-                "urljpeg":"dummy.jpg",
+-                "autoupdate":true,
+-                "showstats":false,
+-                "directedit":true,
+-                "order":"4"
+-            },
+-            "video": {
+-                "type": "video",
+-                "label": "video in grid",
+-                "urlmpeg":"dummy.mpeg",
+-                "autoupdate":true,
+-                "directedit":true,
+-                "order":"5"
+-            },
+-            "bool": {
+-                "type": "bool",
+-                "label": "A boolean",
+-                "autoupdate":true,
+-                "value":false,
+-                "directedit":true,
+-                "order":"6"
+-            },
+-            "progress": {
+-                "type": "prg",
+-                "prgtype": "spinner",
+-                "label": "Spinner",
+-                "autoupdate":true,
+-                "dynlabel": "99/100",
+-                "value": 65,
+-                "directedit":true,
+-                "order":"7"
+-            }
++            "inconstructor": { "type": "int", "label": "Read in the constructor", "order": "01", "value": 0 },
++            "inafterinit":   { "type": "int", "label": "Read in onAfterInit", "order": "02", "value": 0 },
++            "webroot":       { "type": "bool", "label": "Webroot known in onAfterInit", "order": "03", "value": false }
+         }
+     },
+-    "agraphXY": {
+-        "hasArray":true,
+-        "order":10,
+-        "devcat": "Graphes",
+-        "group": "",
+-        "permission": 2,
+-        "gridLimit":5,
+-        "label": "Graph example  - X/Y",
+-        "hasGrid":true,
+-        "hasprofile":true,
+-        "showGrid":true,
+-        "showElts":false,
+-        "gridheaders": ["X","Y"],
+-        "grid": [
+-            [0,0.0,"P0","",0,""],
+-            [1,0.1,"P1","",10,""],
+-            [2,0.4,"P2","",20,""],
+-            [3,0.9,"P3","",30,""],
+-            [4,0.16,"P4","",40,""]
+-        ],
+-        "graphType":"XY",
+-        "graphParams":{
+-            "X":"X",
+-            "Y":"Y",
+-            "graphColor":{"R":0,"G":255,"B":255}
+-        },
++    "dynactions": {
++        "devcat": "Life cycle", "group": "Dynamic properties", "order": "150",
++        "label": "A property created and deleted at run time", "permission": 2,
+         "e": {
+-            "X": {
+-                "type": "float",
+-                "label": "Abscisse",
+-                "value":0,
+-                "order":"B"
+-            },
+-            "Y": {
+-                "type": "float",
+-                "label": "Ordonnée",
+-                "value":0,
+-                "order":"C"
+-            }
++            "create": { "type": "bool", "label": "createProperty", "order": "01", "directedit": true, "value": false },
++            "delete": { "type": "bool", "label": "deleteOstProperty", "order": "02", "directedit": true, "value": false },
++            "send":   { "type": "bool", "label": "sendDump", "order": "03", "directedit": true, "value": false }
+         }
+     },
+-    "agraphDY": {
+-        "hasArray":true,
+-        "order":11,
+-        "devcat": "Graphes",
+-        "group": "",
+-        "permission": 2,
+-        "arrayLimit":5,
+-        "label": "Graph example - Date - Y",
+-        "hasGrid":true,
+-        "showGrid":true,
+-        "showElts":false,
+-        "gridheaders": ["X","Y"],
+-        "grid": [
+-            [0,0.0,"P0","",0,""],
+-            [1,0.1,"P1","",10,""],
+-            [2,0.4,"P2","",20,""],
+-            [3,0.9,"P3","",30,""],
+-            [4,0.16,"P4","",40,""]
+-        ],
+-        "graphType":"DY",
+-        "graphParams":{
+-            "D":"X",
+-            "Y":"Y",
+-            "graphColor":{"R":0,"G":255,"B":0}
+-        },
++    "lockable": {
++        "devcat": "Life cycle", "group": "Enable and disable", "order": "160",
++        "label": "A property the module disables", "permission": 2,
+         "e": {
+-            "X": {
+-                "type": "float",
+-                "label": "Abscisse",
+-                "value":0,
+-                "order":"B"
+-            },
+-            "Y": {
+-                "type": "float",
+-                "label": "Ordonnée",
+-                "value":0,
+-                "order":"C"
+-            }
++            "value": { "type": "int", "label": "Value", "order": "01", "directedit": true, "value": 0 }
+         }
+     },
+-    "agraphPHD": {
+-        "hasArray":true,
+-        "order":13,
+-        "devcat": "Graphes",
+-        "group": "",
+-        "permission": 2,
+-        "arrayLimit":5,
+-        "label": "Graph example - PHD",
+-        "order": "99",
+-        "hasGrid":true,
+-        "showGrid":true,
+-        "showElts":false,
+-        "gridheaders": ["T","RA","DE","pRA","pDE","RSB","RMS"],
+-        "grid": [
+-            [0,0.2,0.1,200,50,0,0.1],
+-            [1,-0.2,0.1,20,50,2,0.2],
+-            [2,0.2,-0.1,200,500,3,0.15],
+-            [3,0.2,0.1,-200,50,20,0.45],
+-            [4,0.2,-0.1,20,-5,15,0.23],
+-            [5,-0.2,0.1,200,50,0,25,0.85],
+-            [6,-0.2,0.1,-50,-50,2,0.12],
+-            [7,0.2,0.1,100,50,3,0.65]
+-        ],
+-        "graphType":"PHD",
+-        "graphParams":{
+-            "D":"T",
+-            "RA":"RA",
+-            "DE":"DE",
+-            "pRA":"pRA",
+-            "pDE":"pDE",
+-            "RSB":"RSB",
+-            "RMS":"RMS"
+-        },
++    "lockactions": {
++        "devcat": "Life cycle", "group": "Enable and disable", "order": "161",
++        "label": "Disable and enable it", "permission": 2, "rule": 1,
+         "e": {
+-            "T": {
+-                "type": "float",
+-                "label": "Time",
+-                "value":0,
+-                "order":1
+-            },
+-            "RA": {
+-                "type": "float",
+-                "label": "RA",
+-                "value":0,
+-                "order":2
+-            },
+-            "DE": {
+-                "type": "float",
+-                "label": "DE",
+-                "value":0,
+-                "order":3
+-            },
+-            "pRA": {
+-                "type": "float",
+-                "label": "pRA",
+-                "value":0,
+-                "order":4
+-            },
+-            "pDE": {
+-                "type": "float",
+-                "label": "pDE",
+-                "value":0,
+-                "order":5
+-            },
+-            "RSB": {
+-                "type": "float",
+-                "label": "RSB",
+-                "value":0,
+-                "order":6
+-            },
+-            "RMS": {
+-                "type": "float",
+-                "label": "RMS",
+-                "value":0,
+-                "order":7
+-            }
++            "lock":   { "type": "bool", "label": "Disable", "order": "01", "directedit": true, "value": false },
++            "unlock": { "type": "bool", "label": "Enable", "order": "02", "directedit": true, "value": false }
+         }
+     },
+-    "agrapSXY": {
+-        "hasArray":true,
+-        "order":0,
+-        "devcat": "Graphes",
+-        "group": "",
+-        "permission": 2,
+-        "gridLimit":20,
+-        "label": "Graph example  - Serie X/Y",
+-        "hasGrid":true,
+-        "hasprofile":true,
+-        "showGrid":true,
+-        "showElts":false,
+-        "gridheaders": ["X","Y","S"],
+-        "grid": [
+-            [0,0.0,"P0"],
+-            [1,0.1,"P0"],
+-            [2,0.4,"P0"],
+-            [3,0.9,"P0"],
+-            [4,0.16,"P0"],
+-            [1.5,0.0,"P1"],
+-            [2.5,0.1,"P1"],
+-            [3.5,0.4,"P1"],
+-            [4.5,0.9,"P1"],
+-            [5.5,0.32,"P1"]
+-        ],
+-        "graphType":"SXY",
+-        "graphParams":{
+-            "S":"S",
+-            "X":"X",
+-            "Y":"Y",
+-            "graphColors":{
+-                "P0":{"R":0,"G":255,"B":0},
+-                "P1":{"R":0,"G":0,"B":255}
+-            },
+-            "axis":{
+-                "PA":{"min":-1,"max":1,"pos":"right","text":"PAAA"},
+-                "PB":{"min":-0.1,"max":0.1,"pos":"left","text":"PBBB"}
+-            },
+-            "mapping":{"P0":"PA","P1":"PB"}
+-        },
++    "icons": {
++        "devcat": "Life cycle", "group": "Icon clicks", "order": "170",
++        "label": "Icons on a property and on an element", "permission": 2,
++        "preicon1": "looks_one", "preicon2": "looks_two", "posticon1": "looks_3", "posticon2": "looks_4",
+         "e": {
+-            "S": {
+-                "type": "string",
+-                "label": "Serie",
+-                "value":0,
+-                "order":"A"
+-            },
+-            "X": {
+-                "type": "float",
+-                "label": "Abscisse",
+-                "value":0,
+-                "order":"B"
+-            },
+-            "Y": {
+-                "type": "float",
+-                "label": "Ordonnée",
+-                "value":0,
+-                "order":"C"
+-            }
++            "field": { "type": "string", "label": "With element icons", "order": "01", "preicon": "chevron_left", "posticon": "chevron_right", "directedit": true }
+         }
+     },
+-    "agraphSDY": {
+-        "hasArray":true,
+-        "order":1,
+-        "devcat": "Graphes",
+-        "group": "",
+-        "permission": 2,
+-        "arrayLimit":5,
+-        "label": "Graph example - Serie - Date - Y",
+-        "hasGrid":true,
+-        "showGrid":true,
+-        "showElts":false,
+-        "gridheaders": ["X","Y","S"],
+-        "grid": [
+-            [0,0.0,"P0"],
+-            [1,0.1,"P0"],
+-            [2,0.4,"P0"],
+-            [3,0.9,"P0"],
+-            [4,0.16,"P0"],
+-            [1.5,0.0,"P1"],
+-            [2.5,0.1,"P1"],
+-            [3.5,0.4,"P1"],
+-            [4.5,0.9,"P1"],
+-            [5.5,0.32,"P1"]
+-        ],
+-        "graphType":"SDY",
+-        "graphParams":{
+-            "S":"S",
+-            "D":"X",
+-            "Y":"Y",
+-            "graphColors":{
+-                "P0":{"R":0,"G":255,"B":0},
+-                "P1":{"R":0,"G":0,"B":255}
+-            },
+-            "axis":{
+-                "PA":{"min":-10,"max":10,"pos":"right","text":"PAAA"},
+-                "PB":{"min":0,"max":100,"pos":"left","text":"PBBB"},
+-                "PC":{"min":0,"max":1000,"pos":"left","text":"PCCC"}
+-            },
+-            "mapping":{"P0":"PA","P1":"PB"}
+-        },
++    "iconresult": {
++        "devcat": "Life cycle", "group": "Icon clicks", "order": "171",
++        "label": "The last icon clicked", "permission": 0,
+         "e": {
+-            "S": {
+-                "type": "string",
+-                "label": "Serie",
+-                "value":0,
+-                "order":"A"
+-            },
+-            "X": {
+-                "type": "float",
+-                "label": "Abscisse",
+-                "value":0,
+-                "order":"B"
+-            },
+-            "Y": {
+-                "type": "float",
+-                "label": "Ordonnée",
+-                "value":0,
+-                "order":"C"
+-            }
++            "last": { "type": "string", "label": "Event", "order": "01" }
++        }
++    },
++    "logactions": {
++        "devcat": "Life cycle", "group": "i18n logs", "order": "180",
++        "label": "One log line of each level", "permission": 2,
++        "e": {
++            "debug":   { "type": "bool", "label": "logDebug",   "order": "01", "directedit": true, "value": false },
++            "info":    { "type": "bool", "label": "logInfo",    "order": "02", "directedit": true, "value": false },
++            "warning": { "type": "bool", "label": "logWarning", "order": "03", "directedit": true, "value": false },
++            "error":   { "type": "bool", "label": "logError",   "order": "04", "directedit": true, "value": false }
+         }
+     }
+ }
+diff --git a/src/modules/dummy/dummy.qrc b/src/modules/dummy/dummy.qrc
+index a6f0a3aa..566b0382 100644
+--- a/src/modules/dummy/dummy.qrc
++++ b/src/modules/dummy/dummy.qrc
+@@ -1,6 +1,5 @@
+ <RCC>
+     <qresource prefix="/">
+         <file>dummy.json</file>
+-        <file>dummy.fr.md</file>
+     </qresource>
+ </RCC>
+diff --git a/src/translations/ost_de.ts b/src/translations/ost_de.ts
+index f7bdf203..0846d878 100644
+--- a/src/translations/ost_de.ts
++++ b/src/translations/ost_de.ts
+@@ -6867,5 +6867,9 @@
+         <source>Detection threshold (sigma)</source>
+         <translation>Erkennungsschwelle (Sigma)</translation>
+     </message>
++    <message>
++        <source>Catalogue message %1</source>
++        <translation>Katalognachricht %1</translation>
++    </message>
+ </context>
+ </TS>
+diff --git a/src/translations/ost_en.ts b/src/translations/ost_en.ts
+index 232a3f2f..445bb3e6 100644
+--- a/src/translations/ost_en.ts
++++ b/src/translations/ost_en.ts
+@@ -8222,6 +8222,10 @@
+         <source>Detection threshold (sigma)</source>
+         <translation>Detection threshold (sigma)</translation>
+     </message>
++    <message>
++        <source>Catalogue message %1</source>
++        <translation>Catalogue message %1</translation>
++    </message>
+ </context>
+ </TS>
+ 
+diff --git a/src/translations/ost_es.ts b/src/translations/ost_es.ts
+index e0aaa4b1..68b4de4e 100644
+--- a/src/translations/ost_es.ts
++++ b/src/translations/ost_es.ts
+@@ -6667,5 +6667,9 @@
+         <source>Detection threshold (sigma)</source>
+         <translation>Umbral de detección (sigma)</translation>
+     </message>
++    <message>
++        <source>Catalogue message %1</source>
++        <translation>Mensaje del catálogo %1</translation>
++    </message>
+ </context>
+ </TS>
+diff --git a/src/translations/ost_fr.ts b/src/translations/ost_fr.ts
+index c7161aac..dde89925 100644
+--- a/src/translations/ost_fr.ts
++++ b/src/translations/ost_fr.ts
+@@ -7521,5 +7521,9 @@
+         <source>Detection threshold (sigma)</source>
+         <translation>Seuil de détection (sigma)</translation>
+     </message>
++    <message>
++        <source>Catalogue message %1</source>
++        <translation>Message du catalogue %1</translation>
++    </message>
+ </context>
+ </TS>
+diff --git a/src/translations/ost_it.ts b/src/translations/ost_it.ts
+index 134be3ec..ba1a6370 100644
+--- a/src/translations/ost_it.ts
++++ b/src/translations/ost_it.ts
+@@ -6671,5 +6671,9 @@
+         <source>Detection threshold (sigma)</source>
+         <translation>Soglia di rilevamento (sigma)</translation>
+     </message>
++    <message>
++        <source>Catalogue message %1</source>
++        <translation>Messaggio del catalogo %1</translation>
++    </message>
+ </context>
+ </TS>
+-- 
+2.53.0
+

@@ -1,0 +1,55 @@
+# SOURCE: cyclops — 4_Firmware/supervisor/Cargo.toml
+# AUTHOR: engineer
+# DATE: 2026-10-21
+# STATUS: active
+#
+# The supervisor (ring 2 of the workshop's `plans/anneaux-noyau.md`, #304): starts each of
+# Cyclops's processes, reads the heartbeat of those that beat, stops the one that no longer beats
+# (SIGTERM, a delay, SIGKILL), starts again with a bounded backoff any that dies, and writes all of
+# it to the system's journal. Its contract: 7_Docs/contrat-superviseur.md.
+
+[package]
+name = "cyclops-supervisor"
+version = "0.1.0"
+description = "The supervisor: starts Cyclops's processes, kills the frozen, restarts with a bounded backoff, journals"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "cyclops-supervisor"
+path = "src/bin/cyclops-supervisor.rs"
+
+# Not a program of the product: the process the tests supervise (it beats, freezes, dies, ignores
+# SIGTERM, on command). A binary of the package so that `cargo test` builds it and hands its path
+# to the tests (`CARGO_BIN_EXE_…`); an image builds `--bin cyclops-supervisor` only.
+[[bin]]
+name = "cyclops-supervisor-test-child"
+path = "src/bin/cyclops-supervisor-test-child.rs"
+test = false
+
+[dependencies]
+# The heartbeat's form, `Message::parse` and `Heartbeat`, read as the processes send it, never
+# redefined; and the sender the test child beats with (this workspace).
+cyclops-messages = { path = "../messages" }
+# The configuration is a JSON object, decoded and refused field by field by a derive with
+# `deny_unknown_fields`, where a parser of our own would need its own tests for each refusal
+# (MIT OR Apache-2.0). Already in the lock, through cyclops-messages.
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1"
+# What std does not do, without `unsafe` (forbidden in the workspace): send SIGTERM to a child
+# (std sends only SIGKILL), and wait for the heartbeat socket with a deadline (poll). Apache-2.0
+# WITH LLVM-exception OR Apache-2.0 OR MIT, accepted under MIT; already in the lock, through the
+# liaison.
+rustix = { version = "1", features = ["process", "event", "std"] }
+# Catching SIGTERM (the supervisor's own stop) and, in the test child, ignoring it. Neither std nor
+# rustix catches a signal safely: rustix 1.1.5's only ways are `unsafe fn kernel_sigaction` and
+# `unsafe fn kernel_sigprocmask`, in its hidden `runtime` module, and it has no signalfd.
+# `signal_hook::flag::register` is safe and sets an atomic flag the main loop reads (MIT OR
+# Apache-2.0; with signal-hook-registry, MIT OR Apache-2.0, and libc and errno, already in the
+# lock).
+signal-hook = "0.4"
+
+[lints]
+workspace = true

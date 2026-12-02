@@ -1,0 +1,44 @@
+#!/bin/sh
+# SOURCE: cyclops — 4_Firmware/image/br2-external/board/zero2w-shc/overlay/etc/init.d/S35shc
+# AUTHOR: engineer
+# DATE: 2026-10-16 (#109)
+# STATUS: active
+#
+# Starts TeenAstro's hand controller at boot, on the HAT, on the mount's UART: /usr/lib/cyclops-shc/
+# shc-run in the background, which loads the SPI's driver, waits for the HAT's devices, then runs
+# the hand controller and starts it again whenever it ends (its output in /var/log/messages, tags
+# `shc` and `shc-run`). After syslogd (S01) and mdev (S10), which loads the SPI controller's module;
+# before the wifi (S41), which waits for its chip: the hand controller does not need the network.
+# Stopping it stops the supervisor first, then the hand controller, which leaves the UART free:
+# nothing else writes on it until the next start.
+
+PIDFILE=/var/run/shc-run.pid
+PROGRAM=shc_cyclops_teenastro
+
+start() {
+	printf 'Starting the hand controller: '
+	start-stop-daemon -S -q -b -m -p "$PIDFILE" -x /usr/lib/cyclops-shc/shc-run &&
+		echo OK || echo FAIL
+}
+
+stop() {
+	printf 'Stopping the hand controller: '
+	start-stop-daemon -K -q -p "$PIDFILE"
+	rm -f "$PIDFILE"
+	killall "$PROGRAM" 2>/dev/null
+	echo OK
+}
+
+case "$1" in
+start) start ;;
+stop) stop ;;
+restart | reload)
+	stop
+	sleep 1
+	start
+	;;
+*)
+	echo "Usage: $0 {start|stop|restart}"
+	exit 1
+	;;
+esac

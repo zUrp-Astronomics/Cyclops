@@ -1,0 +1,59 @@
+From ec90f8be23f91a72881688cabac3cfb8f79e4410 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Mon, 2 Nov 2026 15:38:40 +0100
+Subject: [PATCH] cmake: link libindi as a client only
+
+Problem: ostserver and every module's worker load libindi's driver and
+alignment libraries, and with them what those link for INDI's drivers
+(libusb, libudev, libfftw3, libjpeg, libtheora, XISF, cairo...), though OST
+is an INDI client and calls none of it: 19 libraries, 9.3 MB on disk, in
+each of OST's processes (OST's bench, ostserver with no module installed).
+
+Root cause: find_package(INDI) without components gives the driver and
+alignment libraries (FindINDI.cmake), and ${INDI_LIBRARIES} is linked by
+ostindimodule (by ostbasemodule too, before 74d2dafb), hence by
+ostserver and every module. The
+INDI symbols OST calls (its client, and libastro's J2000toObserved for
+polar) are all in libindiclient, which ostindimodule already links.
+
+Fix: find_package(INDI COMPONENTS client): ${INDI_LIBRARIES} is the client
+library only.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository). Every
+library of OST still links what it calls (built with -Wl,-z,defs; ldd -r
+finds no undefined symbol). ostserver with no module installed (M6 bare)
+maps 116 libraries (165.0 MB) without this patch and 97 (155.7 MB) with it
+as the bench builds (Ubuntu's --as-needed); 117 and 98 as the Debian
+package links (debian/rules, --no-as-needed); libindidriver and
+libindiAlignmentDriver gone from ostserver and every module's worker
+(trial run 3944). The expectation nominal.libraries fails without this
+patch: ostserver and the navigator's and the inspector's workers then map
+libindidriver and libindiAlignmentDriver (trial run 3962). Proved on the
+base, stacked with the series, and at every position.
+
+Rebased on 2579a243 without change.
+
+Lot: L11
+Depends on: none
+---
+ CMakeLists.txt | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 045fc05f..13fb22de 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -32,7 +32,9 @@ set(THREADS_PREFER_PTHREAD_FLAG ON)
+ find_package(Git)
+ find_package(CFITSIO REQUIRED)
+ 
+-find_package(INDI REQUIRED)
++# The client library only: OST is an INDI client, and its modules call nothing of the driver
++# or alignment libraries that find_package(INDI) without components gives (FindINDI.cmake).
++find_package(INDI COMPONENTS client REQUIRED)
+ #find_package(INDI COMPONENTS clientqt5 REQUIRED)
+ find_package(ZLIB REQUIRED)
+ find_package(Threads REQUIRED)
+-- 
+2.53.0
+

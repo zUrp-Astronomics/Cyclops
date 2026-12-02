@@ -1,0 +1,176 @@
+# The product image, `cyclops`, for the Raspberry Pi Zero 2 W, 64-bit, on Buildroot 2026.08: the
+# transport of Cyclops on the bench's Pi, ready to flash — not Cyclops, which runs the same on any
+# standard Linux (4_Firmware/image/README.md, "The product image"). Its files keep the name `ost`,
+# the OST test image's it once was (#64); OST, INDI and the INDI driver of the mount left it (#334).
+#
+# At boot (board/zero2w-ost/overlay/etc/init.d/S41cyclops) the supervisor (package/cyclops-processes/,
+# 4_Firmware/supervisor/) starts, each under a user of its own (board/zero2w-ost/users.txt):
+# - the liaison (package/cyclops-processes/, 4_Firmware/liaison/), the only process on the
+#   TeenAstro board's UART, GPIO 14/15, /dev/ttyAMA0 (board/zero2w-ost/config.txt:
+#   dtoverlay=disable-bt), its relay on 127.0.0.1:4031;
+# - the ported hand controller (package/shc-cyclops-teenastro/, 4_Firmware/shc_cyclops_teenastro/)
+#   on the Waveshare 1.3" OLED HAT (dtparam=spi=on), which reaches the board through that relay,
+#   built with the relay's delays (BR2_PACKAGE_SHC_CYCLOPS_TEENASTRO_RELAY); and its build with
+#   upstream's delays beside it, for the supervisor's fallback, alone on the UART once the liaison
+#   does not hold (BR2_PACKAGE_SHC_CYCLOPS_TEENASTRO_SERIAL_FALLBACK);
+# the supervisor itself under its own user too, with the three capabilities it needs and no other,
+# feeding the SoC's hardware watchdog (/dev/watchdog0, its own by mdev.conf), which restarts the
+# board when the supervisor or the kernel freezes or the supervisor dies.
+# Their output goes to the system's journal, each with its name. The devices are given to the
+# process that owns them (board/zero2w-ost/overlay/etc/mdev.conf). And the camera's stack:
+# Raspberry Pi's libcamera at the tag the Cyclops binaries are built for (package/rpi-libcamera/,
+# in place of Buildroot's upstream libcamera), with its cam tool; cyclops-capture and
+# cyclops-solve built against it by the workspace's pinned rustc, and the plate-solving databases
+# of both sensors (package/cyclops-camera/); the IMX296 turned on; GNU time.
+#
+# Same base as the measurement image (cyclops_bench_zero2w_defconfig, itself derived from
+# Buildroot's raspberrypizero2w_64_defconfig): the same toolchain, kernel, firmware, image layout,
+# wifi, avahi, ssh by key only, no serial console. Its board files are the measurement image's
+# (board/zero2w/), but for config.txt (board/zero2w-ost/config.txt: the camera, the mount's UART,
+# the HAT's SPI), plus board/zero2w-ost/: the overlay (the start, the supervisor's configuration,
+# the processes' launcher, the devices' owners, the bounded journal, NTP), the users, the busybox
+# applets, and the post-build script that writes the build's record; plus the wifi's regulatory
+# database, btop and its locale (board/zero2w-locale/, #94). ci/build-image.sh checks that every
+# option set here is still set in the resolved .config.
+
+# Architecture and toolchain: Buildroot's Bootlin aarch64 glibc toolchain (gcc 14: libcamera
+# needs C++20; its kernel headers are Linux 5.4's: the hand controller brings the GPIO interface it
+# needs, src/gpio_v2.h).
+BR2_aarch64=y
+BR2_TOOLCHAIN_EXTERNAL=y
+BR2_TOOLCHAIN_EXTERNAL_BOOTLIN=y
+BR2_TOOLCHAIN_EXTERNAL_BOOTLIN_AARCH64_GLIBC_STABLE=y
+
+# Build: ccache at Buildroot's default place (~/.buildroot-ccache), kept by the `images` runner.
+BR2_CCACHE=y
+BR2_GLOBAL_PATCH_DIR="board/raspberrypi/patches"
+BR2_DOWNLOAD_FORCE_CHECK_HASHES=y
+
+# System.
+BR2_TARGET_GENERIC_HOSTNAME="cyclops"
+BR2_TARGET_GENERIC_ISSUE="Cyclops (Buildroot, in development)"
+# The hand controller's EEPROM is a file on the card (/var/lib/cyclops-shc/eeprom.bin), and frames
+# are written in /var/lib/cyclops-capture or /root: the root filesystem is read-write.
+BR2_TARGET_GENERIC_REMOUNT_ROOTFS_RW=y
+BR2_ROOTFS_DEVICE_CREATION_DYNAMIC_MDEV=y
+BR2_TARGET_GENERIC_GETTY_PORT="tty1"
+BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_CYCLOPS_PATH)/board/zero2w/overlay $(BR2_EXTERNAL_CYCLOPS_PATH)/board/zero2w-locale/overlay $(BR2_EXTERNAL_CYCLOPS_PATH)/board/zero2w-ost/overlay"
+BR2_ROOTFS_POST_BUILD_SCRIPT="$(BR2_EXTERNAL_CYCLOPS_PATH)/board/zero2w/post-build.sh $(BR2_EXTERNAL_CYCLOPS_PATH)/board/zero2w-ost/post-build.sh"
+BR2_ROOTFS_POST_IMAGE_SCRIPT="board/raspberrypizero2w-64/post-image.sh"
+# Passed to the post-build scripts: the image's name, which board/zero2w/post-build.sh uses for
+# its record directory (/etc/cyclops/). Buildroot's post-image.sh ignores it.
+BR2_ROOTFS_POST_SCRIPT_ARGS="cyclops"
+# The users and groups of Cyclops's processes, with fixed ids (board/zero2w-ost/users.txt), and the
+# modes of their homes (board/zero2w-ost/permissions.txt, after Buildroot's own table). Both are
+# applied to the root filesystem's image when it is made, after the post-build scripts:
+# ci/image-ost.sh reads them in rootfs.ext4.
+BR2_ROOTFS_USERS_TABLES="$(BR2_EXTERNAL_CYCLOPS_PATH)/board/zero2w-ost/users.txt"
+BR2_ROOTFS_DEVICE_TABLE="system/device_table.txt $(BR2_EXTERNAL_CYCLOPS_PATH)/board/zero2w-ost/permissions.txt"
+
+# Kernel: the Raspberry Pi kernel Buildroot 2026.08 pins for this board, common to the images
+# (Linux 6.12.61). Its bcm2711 defconfig builds the camera's drivers as modules — imx296, imx477,
+# unicam, the ISP — which mdev loads from the device tree overlay (the ISP: S20isp), the PL011's
+# driver (CONFIG_SERIAL_AMBA_PL011) in, the SPI controller's (spi-bcm2835) and spidev as modules,
+# the GPIO character device, the SoC's watchdog (CONFIG_BCM2835_WDT, with the watchdog core and its
+# sysfs) in and without CONFIG_WATCHDOG_NOWAYOUT; ci/image-camera.sh and ci/image-ost.sh check them.
+BR2_LINUX_KERNEL=y
+BR2_LINUX_KERNEL_CUSTOM_TARBALL=y
+BR2_LINUX_KERNEL_CUSTOM_TARBALL_LOCATION="$(call github,raspberrypi,linux,21b410140c47ffab5668399f6f143c7d7b935c8b)/linux-21b410140c47ffab5668399f6f143c7d7b935c8b.tar.gz"
+BR2_LINUX_KERNEL_DEFCONFIG="bcm2711"
+BR2_LINUX_KERNEL_DTS_SUPPORT=y
+BR2_LINUX_KERNEL_INTREE_DTS_NAME="broadcom/bcm2710-rpi-zero-2-w"
+BR2_LINUX_KERNEL_NEEDS_HOST_OPENSSL=y
+
+# Busybox: ntpd (the Pi has no clock; the image keeps NTP as it had it), and no setpriv applet:
+# `setpriv` is util-linux's, below (board/zero2w-ost/busybox.fragment).
+BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_CYCLOPS_PATH)/board/zero2w-ost/busybox.fragment"
+BR2_PACKAGE_BUSYBOX_SHOW_OTHERS=y
+
+# Packages: the board, the wifi, avahi (mDNS: cyclops.local), ssh.
+BR2_PACKAGE_XZ=y
+BR2_PACKAGE_BRCMFMAC_SDIO_FIRMWARE_RPI=y
+BR2_PACKAGE_BRCMFMAC_SDIO_FIRMWARE_RPI_WIFI=y
+BR2_PACKAGE_RPI_FIRMWARE=y
+BR2_PACKAGE_RPI_FIRMWARE_BOOTCODE_BIN=y
+BR2_PACKAGE_RPI_FIRMWARE_VARIANT_PI=y
+# The firmware's overlays go to the boot partition (Buildroot's default, written out): the
+# camera's (imx296.dtbo, imx477.dtbo) and the mount's UART's (disable-bt.dtbo) among them.
+BR2_PACKAGE_RPI_FIRMWARE_INSTALL_DTB_OVERLAYS=y
+BR2_PACKAGE_RPI_FIRMWARE_CONFIG_FILE="$(BR2_EXTERNAL_CYCLOPS_PATH)/board/zero2w-ost/config.txt"
+BR2_PACKAGE_RPI_FIRMWARE_CMDLINE_FILE="$(BR2_EXTERNAL_CYCLOPS_PATH)/board/zero2w/cmdline.txt"
+BR2_PACKAGE_KMOD=y
+BR2_PACKAGE_KMOD_TOOLS=y
+BR2_PACKAGE_AVAHI=y
+BR2_PACKAGE_AVAHI_DAEMON=y
+BR2_PACKAGE_WPA_SUPPLICANT=y
+BR2_PACKAGE_WPA_SUPPLICANT_CLI=y
+BR2_PACKAGE_WPA_SUPPLICANT_DEBUG_SYSLOG=y
+# ssh: as in the measurement image (board/zero2w/dropbear-localoptions.h, post-build.sh).
+BR2_PACKAGE_DROPBEAR=y
+# BR2_PACKAGE_DROPBEAR_CLIENT is not set
+BR2_PACKAGE_DROPBEAR_DISABLE_REVERSEDNS=y
+BR2_PACKAGE_DROPBEAR_LOCALOPTIONS_FILE="$(BR2_EXTERNAL_CYCLOPS_PATH)/board/zero2w/dropbear-localoptions.h"
+
+# Tools at the console and over ssh (#80): iw (the wifi's state; S41wifi turns the chip's power
+# management off with it), nano (Buildroot's default build of it, the tiny one), curl with OpenSSL and the
+# root certificates (/etc/ssl/certs/ca-certificates.crt, the bundle libcurl is configured with).
+BR2_PACKAGE_IW=y
+BR2_PACKAGE_NANO=y
+BR2_PACKAGE_OPENSSL=y
+BR2_PACKAGE_CA_CERTIFICATES=y
+BR2_PACKAGE_LIBCURL=y
+BR2_PACKAGE_LIBCURL_CURL=y
+BR2_PACKAGE_LIBCURL_OPENSSL=y
+
+# The wifi's regulatory database (#94): the kernel loads it from /lib/firmware/regulatory.db to
+# apply the country of /etc/wpa_supplicant.conf (FR by default, board/zero2w/post-build.sh), and
+# with it the channels 12 and 13. Study E7 of the Cyclops workshop (Recalbox and Show-me webcam,
+# 2026-10-16), § 9, C3.
+BR2_PACKAGE_WIRELESS_REGDB=y
+
+# btop, the process monitor (#94; package/btop/, taken from Buildroot master), and the UTF-8 locale
+# it needs to start, generated here and exported by board/zero2w-locale/overlay/etc/profile.d/
+# locale.sh. Study E7 of the Cyclops workshop (Recalbox and Show-me webcam, 2026-10-16), § 7.
+BR2_GENERATE_LOCALE="en_US.UTF-8"
+BR2_PACKAGE_BTOP=y
+
+# GNU time: the time and the peak resident memory of a run (busybox's time does not give the
+# memory) — solve/README.md, "On the Pi".
+BR2_PACKAGE_TIME=y
+
+# util-linux's setpriv (with libcap-ng): how a process is started under its user, with no
+# capability or the ones it needs, its groups and no_new_privs — the supervisor by S41cyclops, each
+# of its processes by /usr/lib/cyclops/run. BusyBox's setpriv cannot change the user.
+BR2_PACKAGE_UTIL_LINUX=y
+BR2_PACKAGE_UTIL_LINUX_SETPRIV=y
+
+# The camera: Raspberry Pi's libcamera, its rpi/vc4 pipeline, its tuning files, cam
+# (package/rpi-libcamera/). Buildroot's own libcamera stays off.
+# BR2_PACKAGE_LIBCAMERA is not set
+BR2_PACKAGE_RPI_LIBCAMERA=y
+
+# Filesystem and SD card image (genimage, through Buildroot's post-image.sh).
+BR2_TARGET_ROOTFS_EXT2=y
+BR2_TARGET_ROOTFS_EXT2_4=y
+# 1 GB, as before #334: room for the frames a capture writes on the card (a full IMX477 frame is
+# 18 MB; the camera trial writes twelve, six of them full: about 140 MB) beside libcamera, the
+# programs and the databases. ci/image-camera.sh measures the filesystem built — used and free, in
+# BUILD-INFO.txt — and fails below 256 MB free. A card of 2 GB or more.
+BR2_TARGET_ROOTFS_EXT2_SIZE="1G"
+# BR2_TARGET_ROOTFS_TAR is not set
+BR2_PACKAGE_HOST_DOSFSTOOLS=y
+BR2_PACKAGE_HOST_GENIMAGE=y
+BR2_PACKAGE_HOST_KMOD_XZ=y
+BR2_PACKAGE_HOST_MTOOLS=y
+
+# Ours: cyclops-capture and cyclops-solve, built against that libcamera by the workspace's pinned
+# rustc, and the databases (package/cyclops-camera/).
+BR2_PACKAGE_CYCLOPS_CAMERA=y
+# The supervisor and the liaison, built by the same rustc with the same toolchain
+# (package/cyclops-processes/).
+BR2_PACKAGE_CYCLOPS_PROCESSES=y
+# TeenAstro's hand controller on the HAT, with the relay's delays, for the liaison's relay; and with
+# upstream's, on the UART alone at the supervisor's fallback (package/shc-cyclops-teenastro/).
+BR2_PACKAGE_SHC_CYCLOPS_TEENASTRO=y
+BR2_PACKAGE_SHC_CYCLOPS_TEENASTRO_RELAY=y
+BR2_PACKAGE_SHC_CYCLOPS_TEENASTRO_SERIAL_FALLBACK=y

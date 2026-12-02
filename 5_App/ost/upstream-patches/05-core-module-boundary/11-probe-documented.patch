@@ -1,0 +1,275 @@
+From e82bed1ce3efaf898842ea4fd6d42bd02113e45d Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Wed, 11 Nov 2026 16:00:22 +0100
+Subject: [PATCH] doc: the probe of a module library and its description
+
+Problem: the envelope's page says the version is 2 and names no probe:
+ost-worker started with --module-worker-probe, the message it sends
+(description), and what ostserver does when a probe fails, are written in
+the code only.
+
+Fix: documentation/content/dev/dev-worker/, in the five languages: the
+argument --module-worker-probe, the version 3 and what it added, and a
+section on the probe - what it does, the fields of description and their
+types, ostserver's wait and what becomes of a library whose probe fails.
+
+Verification: OST's bench, tests/envelope_doc.py, played by bench.sh after
+the series: description and --module-worker-probe named on the page in each
+language. Without this patch, neither is.
+
+Rebased on 2579a243 without change.
+
+Lot: L5
+Depends on: L5.4 05-core-module-boundary/04-probe-in-a-worker.patch (the probe, the version 3)
+Depends on: L5.10 05-core-module-boundary/10-envelope-documented.patch (the envelope's page)
+---
+ .../content/dev/dev-worker/_index.de.md       | 19 +++++++++++++++++--
+ .../content/dev/dev-worker/_index.en.md       | 19 +++++++++++++++++--
+ .../content/dev/dev-worker/_index.es.md       | 19 +++++++++++++++++--
+ .../content/dev/dev-worker/_index.fr.md       | 19 +++++++++++++++++--
+ .../content/dev/dev-worker/_index.it.md       | 19 +++++++++++++++++--
+ 5 files changed, 85 insertions(+), 10 deletions(-)
+
+diff --git a/documentation/content/dev/dev-worker/_index.de.md b/documentation/content/dev/dev-worker/_index.de.md
+index 1cfe7b2a..27028f44 100644
+--- a/documentation/content/dev/dev-worker/_index.de.md
++++ b/documentation/content/dev/dev-worker/_index.de.md
+@@ -24,6 +24,7 @@ ostserver startet `ost-worker`, neben ihm installiert, mit diesen Argumenten (`-
+ | `--minfree` | der freie Speicherplatz in Prozent, unter dem es kein Bild schreibt |
+ | `--module-worker-resume` | vorhanden, wenn der Worker aus einer Ruhe zurückkommt (unten, `ready`) |
+ | `--module-worker-restore` | eine JSON-Datei der wiederherzustellenden Werte, von ostserver geschrieben, zu lesen und dann zu löschen (unten, `restAnswer`) |
++| `--module-worker-probe` | der Pfad einer Modulbibliothek: der Worker ist eine Sonde, die nur die Beschreibung dieser Bibliothek sendet (unten, `description`); nur mit `--module-worker-socket` angegeben |
+ 
+ ostserver startet immer `ost-worker`: ein Worker, der als anderes Programm geschrieben ist, wird von OST heute nicht gestartet.
+ 
+@@ -35,12 +36,12 @@ ostserver startet immer `ost-worker`: ein Worker, der als anderes Programm gesch
+ 
+ ## Die Version und die Ablehnung
+ 
+-Die erste Nachricht eines Workers ist `register`, und ihr Feld `envelope` ist die Version des Umschlags, die er spricht. **Die aktuelle Version ist 2.** ostserver vergleicht sie mit seiner eigenen:
++Die erste Nachricht eines Workers ist `register`, und ihr Feld `envelope` ist die Version des Umschlags, die er spricht. **Die aktuelle Version ist 3.** ostserver vergleicht sie mit seiner eigenen:
+ 
+ - dieselbe: der Worker wird registriert;
+ - eine andere (oder keine: ein Worker, der älter als die Version ist, hat Version 0): der Worker wird **abgelehnt**. ostserver protokolliert es als Fehler und nennt beide Versionen; das Modul wird nicht registriert (keine Liste der geladenen Module nennt es, ein `DU` lässt es aus); ostserver sendet `terminate`, und das Ende des Workers gilt nicht als Absturz: **nichts startet ihn wieder**, weder der Neustart nach einem Absturz noch das Wecken eines Moduls auf Abruf. Das Modul bleibt in der Konfiguration von ostserver (ein `CS` speichert es), ein an es gerichteter Befehl wird protokolliert und nicht zugestellt, `MK` entfernt es, und das nächste `ML` oder `CL` startet wieder einen Worker.
+ 
+-Die Version ändert sich, wenn sich eine Nachricht, ein Feld oder seine Bedeutung ändert. Version 2 hat die `id` von `requestDump` und `dumpAnswer` hinzugefügt.
++Die Version ändert sich, wenn sich eine Nachricht, ein Feld oder seine Bedeutung ändert. Version 2 hat die `id` von `requestDump` und `dumpAnswer` hinzugefügt; Version 3 `description`, die Antwort einer Sonde.
+ 
+ ## Der Ablauf einer Sitzung
+ 
+@@ -49,6 +50,20 @@ Die Version ändert sich, wenn sich eine Nachricht, ein Feld oder seine Bedeutun
+ 3. Danach, in beliebiger Reihenfolge: die Ereignisse des Moduls, seine Protokollzeilen, seine Anfragen an andere Module, die Befehle und Anfragen von ostserver.
+ 4. Das Ende: `terminate`, der von ostserver geschlossene Socket (der Worker beendet sich dann), oder eine Ruhe (`rest`, `restAnswer`).
+ 
++## Eine Sonde: die Beschreibung einer Bibliothek
++
++Um die Module zu kennen, die er laden kann, liest ostserver die Beschreibung jeder installierten Modulbibliothek (`controllerdata.libraries`, in seiner Datenbank gehalten). Er liest sie durch eine **Sonde**: `ost-worker`, nur mit `--module-worker-probe` und `--module-worker-socket` gestartet. Die Sonde verbindet sich, lädt die Bibliothek, erzeugt ihr Modul, sendet eine Nachricht, `description`, und beendet sich; sie registriert sich nicht und empfängt nichts.
++
++| Feld | Typ | |
++|---|---|---|
++| `cmd` | Zeichenkette | `"description"` |
++| `envelope` | Ganzzahl | die Version des Umschlags |
++| `lib` | Zeichenkette | die Bibliothek, wie empfangen |
++| `infos` | Zeichenkette | die Beschreibung des Moduls (`getModuleInfo()`): eine `QVariantMap`, von Qts `QDataStream` (Version `Qt_6_0`) geschrieben, in Base64, damit die Module dieselbe Tabelle zurückbekommen, ihre Typen eingeschlossen |
++| `error` | Zeichenkette | vorhanden, wenn die Sonde die Bibliothek nicht lesen konnte: warum (`infos` ist dann eine leere Tabelle) |
++
++ostserver wartet höchstens 30 s auf sie. Eine Sonde, die abstürzt, nicht rechtzeitig antwortet, eine andere Version des Umschlags spricht oder mit einem `error` antwortet, lässt ihre Bibliothek ungelesen: die Bibliothek wird nicht veröffentlicht, nichts von ihr wird in der Datenbank gehalten, ostserver protokolliert es als Fehler und nennt die Bibliothek und die Ursache, und liest sie beim nächsten Start und beim nächsten `MR` erneut.
++
+ ## Vom Worker an ostserver
+ 
+ ### `register`
+diff --git a/documentation/content/dev/dev-worker/_index.en.md b/documentation/content/dev/dev-worker/_index.en.md
+index cd308c77..f84ddeb2 100644
+--- a/documentation/content/dev/dev-worker/_index.en.md
++++ b/documentation/content/dev/dev-worker/_index.en.md
+@@ -24,6 +24,7 @@ ostserver starts `ost-worker`, installed beside it, with these arguments (`--nam
+ | `--minfree` | the free disk space, in percent, under which it writes no image |
+ | `--module-worker-resume` | present when the worker comes back from a rest (below, `ready`) |
+ | `--module-worker-restore` | a JSON file of the values to restore, written by ostserver, to read then delete (below, `restAnswer`) |
++| `--module-worker-probe` | the path of a module library: the worker is a probe, which only sends that library's description (below, `description`); given with `--module-worker-socket` alone |
+ 
+ ostserver always starts `ost-worker`: a worker written as another executable is not started by OST today.
+ 
+@@ -35,12 +36,12 @@ ostserver always starts `ost-worker`: a worker written as another executable is
+ 
+ ## The version, and the refusal
+ 
+-The first message a worker sends is `register`, and its field `envelope` is the version of the envelope it speaks. **The current version is 2.** ostserver compares it with its own:
++The first message a worker sends is `register`, and its field `envelope` is the version of the envelope it speaks. **The current version is 3.** ostserver compares it with its own:
+ 
+ - the same: the worker is registered;
+ - another (or none: a worker older than the version is version 0): the worker is **refused**. ostserver logs it as an error, naming both versions; the module is not registered (no list of loaded modules names it, a `DU` leaves it out); ostserver sends `terminate`, and the end of the worker is not taken for a fall: **nothing starts it again**, neither the restart of a fall nor the wake of a module on demand. The module stays in ostserver's configuration (a `CS` saves it), an order addressed to it is logged and not delivered, `MK` removes it, and the next `ML` or `CL` starts a worker again.
+ 
+-The version changes when a message, a field or its meaning changes. Version 2 added the `id` of `requestDump` and `dumpAnswer`.
++The version changes when a message, a field or its meaning changes. Version 2 added the `id` of `requestDump` and `dumpAnswer`; version 3, `description`, a probe's answer.
+ 
+ ## The order of a session
+ 
+@@ -49,6 +50,20 @@ The version changes when a message, a field or its meaning changes. Version 2 ad
+ 3. Then, in any order: the module's events, its logs, its requests to other modules, ostserver's orders and requests.
+ 4. The end: `terminate`, the socket closed by ostserver (the worker then exits), or a rest (`rest`, `restAnswer`).
+ 
++## A probe: a library's description
++
++To know the modules it can load, ostserver reads the description of each installed module library (`controllerdata.libraries`, kept in its database). It reads it through a **probe**: `ost-worker` started with `--module-worker-probe` and `--module-worker-socket` only. The probe connects, loads the library, creates its module, sends one message, `description`, and exits; it neither registers nor receives anything.
++
++| Field | Type | |
++|---|---|---|
++| `cmd` | string | `"description"` |
++| `envelope` | integer | the version of the envelope |
++| `lib` | string | the library, as received |
++| `infos` | string | the module's description (`getModuleInfo()`): a `QVariantMap` written by Qt's `QDataStream` (version `Qt_6_0`), in base64, so that the modules are given back the very map, its types included |
++| `error` | string | present when the probe could not read the library: why (`infos` is then an empty map) |
++
++ostserver waits for it 30 s at most. A probe that crashes, does not answer in time, speaks another version of the envelope, or answers with an `error` leaves its library unread: the library is not published, nothing of it is kept in the database, ostserver logs it as an error naming the library and the cause, and reads it again at its next start and at the next `MR`.
++
+ ## From the worker to ostserver
+ 
+ ### `register`
+diff --git a/documentation/content/dev/dev-worker/_index.es.md b/documentation/content/dev/dev-worker/_index.es.md
+index fed428dc..3073dd84 100644
+--- a/documentation/content/dev/dev-worker/_index.es.md
++++ b/documentation/content/dev/dev-worker/_index.es.md
+@@ -24,6 +24,7 @@ ostserver lanza `ost-worker`, instalado a su lado, con estos argumentos (`--nomb
+ | `--minfree` | el espacio libre en disco, en porcentaje, por debajo del cual no escribe ninguna imagen |
+ | `--module-worker-resume` | presente cuando el worker vuelve de un reposo (más abajo, `ready`) |
+ | `--module-worker-restore` | un archivo JSON de los valores que restaurar, escrito por ostserver, que se lee y luego se borra (más abajo, `restAnswer`) |
++| `--module-worker-probe` | la ruta de una biblioteca de módulo: el worker es una sonda, que solo envía la descripción de esa biblioteca (más abajo, `description`); dado solo con `--module-worker-socket` |
+ 
+ ostserver lanza siempre `ost-worker`: un worker escrito como otro ejecutable no lo lanza OST hoy.
+ 
+@@ -35,12 +36,12 @@ ostserver lanza siempre `ost-worker`: un worker escrito como otro ejecutable no
+ 
+ ## La versión, y el rechazo
+ 
+-El primer mensaje que envía un worker es `register`, y su campo `envelope` es la versión del sobre que habla. **La versión actual es 2.** ostserver la compara con la suya:
++El primer mensaje que envía un worker es `register`, y su campo `envelope` es la versión del sobre que habla. **La versión actual es 3.** ostserver la compara con la suya:
+ 
+ - la misma: el worker queda registrado;
+ - otra (o ninguna: un worker anterior a la versión tiene la versión 0): el worker es **rechazado**. ostserver lo registra en su diario como un error, nombrando ambas versiones; el módulo no queda registrado (ninguna lista de módulos cargados lo nombra, un `DU` lo deja fuera); ostserver envía `terminate`, y el fin del worker no se toma por una caída: **nada lo vuelve a lanzar**, ni el relanzamiento de una caída ni el despertar de un módulo bajo demanda. El módulo sigue en la configuración de ostserver (un `CS` lo guarda), una orden dirigida a él se registra y no se entrega, `MK` lo retira, y el `ML` o el `CL` siguiente vuelve a lanzar un worker.
+ 
+-La versión cambia cuando cambia un mensaje, un campo o su sentido. La versión 2 añadió el `id` de `requestDump` y de `dumpAnswer`.
++La versión cambia cuando cambia un mensaje, un campo o su sentido. La versión 2 añadió el `id` de `requestDump` y de `dumpAnswer`; la versión 3, `description`, la respuesta de una sonda.
+ 
+ ## El orden de una sesión
+ 
+@@ -49,6 +50,20 @@ La versión cambia cuando cambia un mensaje, un campo o su sentido. La versión
+ 3. Después, en cualquier orden: los eventos del módulo, sus líneas de diario, sus peticiones a otros módulos, las órdenes y las peticiones de ostserver.
+ 4. El final: `terminate`, el socket cerrado por ostserver (el worker termina entonces), o un reposo (`rest`, `restAnswer`).
+ 
++## Una sonda: la descripción de una biblioteca
++
++Para conocer los módulos que puede cargar, ostserver lee la descripción de cada biblioteca de módulo instalada (`controllerdata.libraries`, guardada en su base de datos). La lee mediante una **sonda**: `ost-worker` lanzado solo con `--module-worker-probe` y `--module-worker-socket`. La sonda se conecta, carga la biblioteca, crea su módulo, envía un mensaje, `description`, y termina; no se registra y no recibe nada.
++
++| Campo | Tipo | |
++|---|---|---|
++| `cmd` | cadena | `"description"` |
++| `envelope` | entero | la versión del sobre |
++| `lib` | cadena | la biblioteca, tal como se recibió |
++| `infos` | cadena | la descripción del módulo (`getModuleInfo()`): un `QVariantMap` escrito por el `QDataStream` de Qt (versión `Qt_6_0`), en base64, para que los módulos reciban el mismo mapa, tipos incluidos |
++| `error` | cadena | presente cuando la sonda no pudo leer la biblioteca: por qué (`infos` es entonces un mapa vacío) |
++
++ostserver la espera 30 s como máximo. Una sonda que falla, no responde a tiempo, habla otra versión del sobre o responde con un `error` deja su biblioteca sin leer: la biblioteca no se publica, nada de ella se guarda en la base de datos, ostserver lo registra como un error nombrando la biblioteca y la causa, y la vuelve a leer en su siguiente arranque y en el siguiente `MR`.
++
+ ## Del worker a ostserver
+ 
+ ### `register`
+diff --git a/documentation/content/dev/dev-worker/_index.fr.md b/documentation/content/dev/dev-worker/_index.fr.md
+index 52568bc0..614de0f2 100644
+--- a/documentation/content/dev/dev-worker/_index.fr.md
++++ b/documentation/content/dev/dev-worker/_index.fr.md
+@@ -24,6 +24,7 @@ ostserver lance `ost-worker`, installé à côté de lui, avec ces arguments (`-
+ | `--minfree` | l'espace disque libre, en pourcent, sous lequel il n'écrit aucune image |
+ | `--module-worker-resume` | présent quand le worker revient d'un repos (plus bas, `ready`) |
+ | `--module-worker-restore` | un fichier JSON des valeurs à restaurer, écrit par ostserver, à lire puis supprimer (plus bas, `restAnswer`) |
++| `--module-worker-probe` | le chemin d'une bibliothèque de module : le worker est une sonde, qui envoie seulement la description de cette bibliothèque (plus bas, `description`) ; donné avec `--module-worker-socket` seul |
+ 
+ ostserver lance toujours `ost-worker` : un worker écrit comme un autre exécutable n'est pas lancé par OST aujourd'hui.
+ 
+@@ -35,12 +36,12 @@ ostserver lance toujours `ost-worker` : un worker écrit comme un autre exécuta
+ 
+ ## La version, et le refus
+ 
+-Le premier message qu'envoie un worker est `register`, et son champ `envelope` est la version de l'enveloppe qu'il parle. **La version actuelle est 2.** ostserver la compare à la sienne :
++Le premier message qu'envoie un worker est `register`, et son champ `envelope` est la version de l'enveloppe qu'il parle. **La version actuelle est 3.** ostserver la compare à la sienne :
+ 
+ - la même : le worker est enregistré ;
+ - une autre (ou aucune : un worker antérieur à la version est en version 0) : le worker est **refusé**. ostserver le journalise comme une erreur, en nommant les deux versions ; le module n'est pas enregistré (aucune liste des modules chargés ne le nomme, un `DU` le laisse de côté) ; ostserver envoie `terminate`, et la fin du worker n'est pas prise pour une chute : **rien ne le relance**, ni la relance d'une chute ni le réveil d'un module à la demande. Le module reste dans la configuration d'ostserver (un `CS` l'enregistre), un ordre qui lui est adressé est journalisé et non livré, `MK` le retire, et le `ML` ou le `CL` suivant relance un worker.
+ 
+-La version change quand un message, un champ ou son sens change. La version 2 a ajouté l'`id` de `requestDump` et de `dumpAnswer`.
++La version change quand un message, un champ ou son sens change. La version 2 a ajouté l'`id` de `requestDump` et de `dumpAnswer` ; la version 3, `description`, la réponse d'une sonde.
+ 
+ ## L'ordre d'une session
+ 
+@@ -49,6 +50,20 @@ La version change quand un message, un champ ou son sens change. La version 2 a
+ 3. Ensuite, dans n'importe quel ordre : les événements du module, ses journaux, ses requêtes aux autres modules, les ordres et les demandes d'ostserver.
+ 4. La fin : `terminate`, la socket fermée par ostserver (le worker sort alors), ou un repos (`rest`, `restAnswer`).
+ 
++## Une sonde : la description d'une bibliothèque
++
++Pour connaître les modules qu'il peut charger, ostserver lit la description de chaque bibliothèque de module installée (`controllerdata.libraries`, gardée dans sa base). Il la lit par une **sonde** : `ost-worker` lancé avec `--module-worker-probe` et `--module-worker-socket` seulement. La sonde se connecte, charge la bibliothèque, crée son module, envoie un message, `description`, et sort ; elle ne s'enregistre pas et ne reçoit rien.
++
++| Champ | Type | |
++|---|---|---|
++| `cmd` | chaîne | `"description"` |
++| `envelope` | entier | la version de l'enveloppe |
++| `lib` | chaîne | la bibliothèque, telle que reçue |
++| `infos` | chaîne | la description du module (`getModuleInfo()`) : une `QVariantMap` écrite par le `QDataStream` de Qt (version `Qt_6_0`), en base64, pour que les modules reçoivent la même table, types compris |
++| `error` | chaîne | présent quand la sonde n'a pas pu lire la bibliothèque : pourquoi (`infos` est alors une table vide) |
++
++ostserver l'attend 30 s au plus. Une sonde qui plante, ne répond pas à temps, parle une autre version de l'enveloppe ou répond par une `error` laisse sa bibliothèque non lue : la bibliothèque n'est pas publiée, rien d'elle n'est gardé dans la base, ostserver le journalise comme une erreur en nommant la bibliothèque et la cause, et la relit à son démarrage suivant et au `MR` suivant.
++
+ ## Du worker vers ostserver
+ 
+ ### `register`
+diff --git a/documentation/content/dev/dev-worker/_index.it.md b/documentation/content/dev/dev-worker/_index.it.md
+index bc00a035..b61a2b57 100644
+--- a/documentation/content/dev/dev-worker/_index.it.md
++++ b/documentation/content/dev/dev-worker/_index.it.md
+@@ -24,6 +24,7 @@ ostserver avvia `ost-worker`, installato accanto a lui, con questi argomenti (`-
+ | `--minfree` | lo spazio libero su disco, in percentuale, sotto il quale non scrive alcuna immagine |
+ | `--module-worker-resume` | presente quando il worker torna da un riposo (più sotto, `ready`) |
+ | `--module-worker-restore` | un file JSON dei valori da ripristinare, scritto da ostserver, da leggere e poi cancellare (più sotto, `restAnswer`) |
++| `--module-worker-probe` | il percorso di una libreria di modulo: il worker è una sonda, che invia solo la descrizione di quella libreria (più sotto, `description`); dato solo con `--module-worker-socket` |
+ 
+ ostserver avvia sempre `ost-worker`: un worker scritto come un altro eseguibile oggi non viene avviato da OST.
+ 
+@@ -35,12 +36,12 @@ ostserver avvia sempre `ost-worker`: un worker scritto come un altro eseguibile
+ 
+ ## La versione, e il rifiuto
+ 
+-Il primo messaggio che un worker invia è `register`, e il suo campo `envelope` è la versione della busta che parla. **La versione attuale è 2.** ostserver la confronta con la propria:
++Il primo messaggio che un worker invia è `register`, e il suo campo `envelope` è la versione della busta che parla. **La versione attuale è 3.** ostserver la confronta con la propria:
+ 
+ - la stessa: il worker è registrato;
+ - un'altra (o nessuna: un worker anteriore alla versione è alla versione 0): il worker è **rifiutato**. ostserver lo scrive nel registro come un errore, nominando le due versioni; il modulo non è registrato (nessuna lista dei moduli caricati lo nomina, un `DU` lo lascia fuori); ostserver invia `terminate`, e la fine del worker non è presa per una caduta: **niente lo riavvia**, né il riavvio dopo una caduta né il risveglio di un modulo su richiesta. Il modulo resta nella configurazione di ostserver (un `CS` lo salva), un ordine a lui rivolto è registrato e non consegnato, `MK` lo rimuove, e il `ML` o il `CL` seguente riavvia un worker.
+ 
+-La versione cambia quando cambia un messaggio, un campo o il suo significato. La versione 2 ha aggiunto l'`id` di `requestDump` e di `dumpAnswer`.
++La versione cambia quando cambia un messaggio, un campo o il suo significato. La versione 2 ha aggiunto l'`id` di `requestDump` e di `dumpAnswer`; la versione 3, `description`, la risposta di una sonda.
+ 
+ ## L'ordine di una sessione
+ 
+@@ -49,6 +50,20 @@ La versione cambia quando cambia un messaggio, un campo o il suo significato. La
+ 3. Poi, in qualsiasi ordine: gli eventi del modulo, le sue righe di registro, le sue richieste agli altri moduli, gli ordini e le richieste di ostserver.
+ 4. La fine: `terminate`, il socket chiuso da ostserver (il worker allora termina), o un riposo (`rest`, `restAnswer`).
+ 
++## Una sonda: la descrizione di una libreria
++
++Per conoscere i moduli che può caricare, ostserver legge la descrizione di ogni libreria di modulo installata (`controllerdata.libraries`, tenuta nel suo database). La legge tramite una **sonda**: `ost-worker` avviato solo con `--module-worker-probe` e `--module-worker-socket`. La sonda si connette, carica la libreria, crea il suo modulo, invia un messaggio, `description`, ed esce; non si registra e non riceve nulla.
++
++| Campo | Tipo | |
++|---|---|---|
++| `cmd` | stringa | `"description"` |
++| `envelope` | intero | la versione della busta |
++| `lib` | stringa | la libreria, come ricevuta |
++| `infos` | stringa | la descrizione del modulo (`getModuleInfo()`): una `QVariantMap` scritta dal `QDataStream` di Qt (versione `Qt_6_0`), in base64, perché i moduli ricevano la stessa mappa, tipi compresi |
++| `error` | stringa | presente quando la sonda non ha potuto leggere la libreria: perché (`infos` è allora una mappa vuota) |
++
++ostserver la attende 30 s al massimo. Una sonda che va in crash, non risponde in tempo, parla un'altra versione della busta o risponde con un `error` lascia la sua libreria non letta: la libreria non è pubblicata, nulla di essa è tenuto nel database, ostserver lo registra come un errore nominando la libreria e la causa, e la rilegge al suo avvio successivo e al `MR` successivo.
++
+ ## Dal worker a ostserver
+ 
+ ### `register`
+-- 
+2.53.0
+

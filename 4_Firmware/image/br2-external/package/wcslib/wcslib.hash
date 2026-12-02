@@ -1,0 +1,9 @@
+# SOURCE: cyclops — 4_Firmware/image/br2-external/package/wcslib/wcslib.hash
+# AUTHOR: engineer
+# DATE: 2026-10-15
+# STATUS: active
+# Measured on the download (2026-10-15); ATNF publishes no signature.
+sha256  960b844426d14a8b53cdeed78258aa9288cded99a7732c0667c64fa6a50126dc  wcslib-8.4.tar.bz2
+# Licence files
+sha256  8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903  COPYING
+sha256  9ccf26cfe845e0eb8bb58053e47366e7ab6b697ae010f7650978d4b71b7d1fc1  COPYING.LESSER

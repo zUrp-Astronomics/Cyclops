@@ -1,0 +1,58 @@
+From b359bb010079802a25b97747c1278f0873efa5e6 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Tue, 10 Nov 2026 16:31:12 +0100
+Subject: [PATCH] worker: a test hook that delays the connection to the
+ controller
+
+Problem: what a module says before its worker's socket is connected is
+dropped (sendEnvelope()), the logs of its start among them (onAfterInit(),
+"Indi server connected"). Whether that happens depends on Qt: on Linux the
+local connection completes at once, before the module's start, and the bench
+does not see the loss. Its fix (the next patch) needs a worker whose
+connection comes late to be proved.
+
+Fix: OST_TEST_CONNECT_DELAY_MS, a test hook of the worker for OST's bench,
+never set otherwise: the connection to the controller is made that many
+milliseconds after the module's start. Unset, the worker connects as before.
+
+Verification: OST's bench, part envelope (envelope.connection_delayed): with
+the hook at 3 s, an inspector's announce comes 3 s or more after its worker's
+process started, at a start and at a reload; without this patch, at once.
+
+Rebased on 2579a243 without change.
+
+Lot: L5
+Depends on: L5.3 05-core-module-boundary/03-one-versioned-envelope.patch (the worker's start)
+---
+ src/moduleworker.cpp | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/src/moduleworker.cpp b/src/moduleworker.cpp
+index 435d2a3e..a69b3314 100644
+--- a/src/moduleworker.cpp
++++ b/src/moduleworker.cpp
+@@ -103,6 +103,21 @@ bool ModuleWorker::start()
+     connect(_mod, &Basemodule::interModuleRequest, this, &ModuleWorker::onInterModuleRequest);
+     connect(_mod, &Basemodule::logSignal, this, &ModuleWorker::onLogSignal);
+ 
++    // A test hook, for OST's bench: the connection to the controller made
++    // OST_TEST_CONNECT_DELAY_MS later, after the module's start below - what
++    // a connection Qt completes late would do. Never set otherwise: the
++    // connection below is then the only one.
++    const int connectDelayMs = qEnvironmentVariableIntValue("OST_TEST_CONNECT_DELAY_MS");
++    if (connectDelayMs > 0)
++    {
++        const QString socketPath = _socketPath;
++        _socketPath.clear(); // the connection below finds no server
++        QTimer::singleShot(connectDelayMs, this, [this, socketPath]()
++        {
++            _socketPath = socketPath;
++            _socket->connectToServer(_socketPath);
++        });
++    }
+     _socket = new QLocalSocket(this);
+     connect(_socket, &QLocalSocket::connected, this, &ModuleWorker::onConnected);
+     connect(_socket, &QLocalSocket::readyRead, this, &ModuleWorker::onReadyRead);
+-- 
+2.53.0
+

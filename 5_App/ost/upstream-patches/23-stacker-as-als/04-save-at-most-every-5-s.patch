@@ -1,0 +1,217 @@
+From 2e03347dab90cb1d6be12abfde9103340d96994f Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Thu, 12 Nov 2026 06:09:16 +0100
+Subject: [PATCH] stacker: save the stack at most every 5 s, and 1.5 s after
+ the last result
+
+Problem: the stack is written to FITS (float32, 3 channels, ~108 MB at
+3008 x 3008) and read back for the preview after EVERY frame; under load
+the save stage is busy 93-95 % and the module's thread re-reads.
+
+Fix: SaveWorker keeps the latest result and saves it at most every 5 s
+while results come, and 1.5 s after they stop, as ALS writes its work
+file (Controller.WORK_FILE_PERIOD, WORK_FILE_QUIET_DELAY). Every frame is
+in the accumulator; only intermediate saves are skipped. Its loop is the
+stage's serve(), now virtual, which QueueWorker::run() guards: a result
+the save throws on is dropped with its line, and the stage goes on. The
+result it holds when the stage is stopped is saved before it ends. Stop
+does not clear the save queue, which drains, and the result held is saved
+1.5 s after the last. StackQueue::popFor() is pop() with a deadline.
+
+Verification (m42, no alignment, capacity ramp 30 s per rate): stock
+~2.7 frames/s (2.73 / 2.68 / 2.64 at 3/4/5), RSS growing to 4.0 GB, 30 W;
+this patch ~3.2 (3.18 / 3.14 at 4/5), RSS 0.95 GB stable, 20-21 W. L21.1
+(latest result only) on the same ramp: ~2.9, RSS 1.15 GB, 29-30 W.
+
+OST's bench (5_App/ost of the Cyclops repository): the pass stacker:save
+stacks six frames 0.3 s apart: two saves, the first frame's and the
+last's, 1.5 s after it was stacked; then two frames more and Stop as soon
+as they are stacked: the stack saved after the stop, eight frames in it
+(trial run 5053). Without this patch and L23.5, which needs it, a save
+per frame (trial run 5057, job red-L23.4); without L23.5 alone, two
+(job without-L23.5). The passes burst, raise and full keep their
+expectations: the save stage's queue at 1 at most, a frame that throws
+dropped, a save that fails logged for each frame.
+
+Rebased on 2579a243 without change.
+
+Lot: L23
+Depends on: L20.1 20-stacker-integrity/01-drop-in-flight-frame-on-stop.patch (pop() as it leaves it, beside which popFor() is written)
+Depends on: L21.2 21-stacker-continuity/02-drop-frame-a-stage-throws-on.patch (the stage's loop, serve(), and run()'s guard of it)
+---
+ src/modules/stacker/queueworker.h  | 18 ++++++++++--
+ src/modules/stacker/saveworker.cpp | 45 ++++++++++++++++++++++++++++++
+ src/modules/stacker/saveworker.h   | 10 +++++++
+ src/modules/stacker/stackqueue.cpp | 21 ++++++++++++++
+ src/modules/stacker/stackqueue.h   |  4 +++
+ 5 files changed, 95 insertions(+), 3 deletions(-)
+
+diff --git a/src/modules/stacker/queueworker.h b/src/modules/stacker/queueworker.h
+index e174a673..f74a856f 100644
+--- a/src/modules/stacker/queueworker.h
++++ b/src/modules/stacker/queueworker.h
+@@ -42,10 +42,22 @@ class QueueWorker : public QThread
+ 
+         QString mName;
+ 
+-    private:
+-        // The loop of the stage, which run() guards.
+-        void serve();
++        // Lets a stage with a loop of its own read its queue.
++        StackQueue *input() const
++        {
++            return mInput;
++        }
++
++        // The loop of the stage, which run() guards. A stage with a loop
++        // of its own (SaveWorker) overrides it, and names the item it
++        // processes with setInFlight() before it processes it.
++        virtual void serve();
++        void setInFlight(const QVariant &item)
++        {
++            mInFlight = item;
++        }
+ 
++    private:
+         // The item being processed, to name it if process() throws.
+         QVariant mInFlight;
+         StackQueue *mInput;
+diff --git a/src/modules/stacker/saveworker.cpp b/src/modules/stacker/saveworker.cpp
+index b1b3f134..d8f83451 100644
+--- a/src/modules/stacker/saveworker.cpp
++++ b/src/modules/stacker/saveworker.cpp
+@@ -3,12 +3,57 @@
+ #include <fileio.h>
+ #include <cstdio>
+ #include <cstring>
++#include <QElapsedTimer>
++#include "stackqueue.h"
+ 
+ void SaveWorker::setDestinationPath(const QString &path)
+ {
+     mDestinationPath = path;
+ }
+ 
++void SaveWorker::serve()
++{
++    constexpr qint64 kSavePeriodMs = 5000;
++    constexpr int kQuietMs = 1500;
++    QElapsedTimer sinceSave;
++    bool savedOnce = false;
++    QVariant pending;
++    const auto save = [&]()
++    {
++        setInFlight(pending);
++        emit busy();
++        process(pending);
++        emit idle();
++        pending = QVariant();
++        sinceSave.restart();
++        savedOnce = true;
++    };
++    for (;;)
++    {
++        bool timedOut = false;
++        QVariant item = pending.isValid() ? input()->popFor(kQuietMs, &timedOut) : input()->pop();
++        if (!item.isValid() && !timedOut)
++        {
++            // Stopped: the result held is the stack's latest, written
++            // rather than lost with the stage.
++            if (pending.isValid())
++            {
++                save();
++            }
++            break;
++        }
++        if (item.isValid())
++        {
++            pending = item;  // the latest result replaces an unsaved one
++        }
++        const bool due = !savedOnce || timedOut || sinceSave.elapsed() >= kSavePeriodMs;
++        if (pending.isValid() && due)
++        {
++            save();
++        }
++    }
++}
++
+ QVariant SaveWorker::process(const QVariant &item)
+ {
+     if (mDestinationPath.isEmpty())
+diff --git a/src/modules/stacker/saveworker.h b/src/modules/stacker/saveworker.h
+index f6921b95..a01b3827 100644
+--- a/src/modules/stacker/saveworker.h
++++ b/src/modules/stacker/saveworker.h
+@@ -20,6 +20,16 @@ class SaveWorker : public QueueWorker
+         // after creating the module, not before).
+         void setDestinationPath(const QString &path);
+ 
++    protected:
++        // Saves the latest result at most every kSavePeriodMs while
++        // results keep coming, and the last one kQuietMs after they stop -
++        // as ALS writes its work file (5 s, then 1.5 s after the last
++        // stack). Results in between are replaced, never a frame: every
++        // frame is already in the accumulator. The result still held when
++        // the stage is stopped is saved before it ends. Run under
++        // QueueWorker::run()'s guard, as every stage's loop.
++        void serve() override;
++
+     signals:
+         void saveFailed(QString path);
+         // Emitted once the FITS is written - Stacker re-reads it on its
+diff --git a/src/modules/stacker/stackqueue.cpp b/src/modules/stacker/stackqueue.cpp
+index 0312ef29..1dc7806c 100644
+--- a/src/modules/stacker/stackqueue.cpp
++++ b/src/modules/stacker/stackqueue.cpp
+@@ -1,5 +1,6 @@
+ #include "stackqueue.h"
+ #include <QMutexLocker>
++#include <QDeadlineTimer>
+ 
+ StackQueue::StackQueue(QObject *parent) : QObject(parent)
+ {
+@@ -51,6 +52,26 @@ QVariant StackQueue::pop(quint64 *generation)
+     return item;
+ }
+ 
++QVariant StackQueue::popFor(int timeoutMs, bool *timedOut)
++{
++    *timedOut = false;
++    QMutexLocker locker(&mMutex);
++    if (mItems.isEmpty() && !mStopping)
++    {
++        mNotEmpty.wait(&mMutex, QDeadlineTimer(timeoutMs));
++    }
++    if (mItems.isEmpty())
++    {
++        *timedOut = !mStopping;
++        return QVariant();
++    }
++    QVariant item = mItems.dequeue();
++    int newSize = mItems.size();
++    locker.unlock();
++    emit sizeChanged(newSize);
++    return item;
++}
++
+ void StackQueue::stop()
+ {
+     QMutexLocker locker(&mMutex);
+diff --git a/src/modules/stacker/stackqueue.h b/src/modules/stacker/stackqueue.h
+index 26d66a19..67032f9c 100644
+--- a/src/modules/stacker/stackqueue.h
++++ b/src/modules/stacker/stackqueue.h
+@@ -35,6 +35,10 @@ class StackQueue : public QObject
+         // (see clear()).
+         QVariant pop(quint64 *generation = nullptr);
+ 
++        // Like pop(), but gives up after timeoutMs; *timedOut tells a
++        // timeout apart from a stop.
++        QVariant popFor(int timeoutMs, bool *timedOut);
++
+         // Wakes any blocked pop() so its worker thread can exit.
+         void stop();
+ 
+-- 
+2.53.0
+

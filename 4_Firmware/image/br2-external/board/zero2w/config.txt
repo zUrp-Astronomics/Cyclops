@@ -1,0 +1,27 @@
+# SOURCE: cyclops — 4_Firmware/image/br2-external/board/zero2w/config.txt
+# AUTHOR: engineer
+# DATE: 2026-10-15 (boot_delay=0: 2026-10-16, #94; the product image's own: 2026-10-16, #101)
+# STATUS: active
+#
+# The Raspberry Pi firmware's config.txt of the measurement image, Pi Zero 2 W, 64-bit.
+# Derived from Buildroot 2026.08's board/raspberrypi/config_zero2w_64bit.txt, minus its UART line
+# (`dtoverlay=miniuart-bt`, which puts a serial console on GPIO 14/15): those pins carry the link
+# with the mount (product spec), and this image leaves them alone — no UART is enabled here, no
+# console is put on one. No camera overlay either. The product image has its own config.txt,
+# this one plus the camera and the mount's UART (board/zero2w-ost/config.txt).
+
+start_file=start.elf
+fixup_file=fixup.dat
+
+kernel=Image
+arm_64bit=1
+
+# The HDMI output keeps a login console (tty1), the debugging path when the wifi does not come up.
+disable_overscan=1
+gpu_mem=64
+
+# Boot: no delay in the firmware before the kernel (boot_delay=0; unset, the firmware applies a
+# default of its own, believed to be 1 s, not read in a source), as Show-me webcam does. No
+# initial_turbo: it corrupted Show-me webcam's video stream. Study E7 of the Cyclops workshop
+# (Recalbox and Show-me webcam, 2026-10-16), § 4 and § 9, C7.
+boot_delay=0

@@ -1,0 +1,95 @@
+From e18c3d94970006464e6c5a2eec11358675508746 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Sun, 8 Nov 2026 21:49:33 +0100
+Subject: [PATCH] indimodule: do not reload device configurations on a return
+ from rest
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Problem: a worker that comes back from rest runs the start of an INDI module:
+OnStartupConnectDevices() connects the devices, then loadDevicesConfs() loads
+the saved configuration of every connected device (confsatstart, true in the
+profiles Focus and Inspector of db.sql). Today that reload reaches no device:
+the worker logs « Loading device conf » for each one, but loadDevicesConfs()
+runs right after connectAllDevices(), finds no device connected yet and sends
+no CONFIG_PROCESS. Played once the connections are back, the same reload does
+overwrite them. The day that order changes, a routine wake would overwrite, at
+each autofocus, the settings other modules have put on a camera or a mount.
+
+Fix: a worker back from rest skips loadDevicesConfs(). connectAllDevices()
+stays: a device absent or disconnected reconnects as before. A first start and
+a restart of L6.7 are unchanged.
+
+Verification: OST's bench, part ondemand (ondemand.device_values): after a
+wake, no reload is logged (wake_reloaded_confs) and the camera's value set by
+another INDI client during the rest is intact, the control showing that a
+CONFIG_LOAD does restore it. Without this patch the woken worker logs the
+reload, and the value stays intact, as said above. With the reload delayed by
+one second (a mutant, the connections back by then), the value is overwritten
+without this patch and intact with it.
+
+Rebased on 2579a243 without change.
+
+Lot: L17
+Depends on: L17.4 17-workers-on-demand/04-rest-and-wake.patch (the wake)
+---
+ libs/basemodule.h    | 5 +++++
+ libs/indimodule.cpp  | 5 ++++-
+ src/moduleworker.cpp | 1 +
+ 3 files changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/libs/basemodule.h b/libs/basemodule.h
+index 0236d9a4..31e9b594 100644
+--- a/libs/basemodule.h
++++ b/libs/basemodule.h
+@@ -83,6 +83,10 @@ class Basemodule : public DBManager
+         // (ModuleWorker::start()): true for any module without INDI devices.
+         virtual bool readyForOrders();
+ 
++        // Set when the worker comes back from a rest: what this instance's start
++        // must not do again (IndiModule's device configurations).
++        void setResumingFromRest(bool resuming) { mResumingFromRest = resuming; }
++        bool resumingFromRest() const { return mResumingFromRest; }
+         virtual void onAfterInit(void);
+ 
+     private:
+@@ -95,6 +99,7 @@ class Basemodule : public DBManager
+         QString mWebroot;
+         int     mMinFreePercent = 10;
+         QString mModuleName;
++        bool mResumingFromRest = false;
+         QString mModuleLabel;
+         OST::ModuleStatus mStatus;
+         QString mCurrentProfile = "default";
+diff --git a/libs/indimodule.cpp b/libs/indimodule.cpp
+index 8d4db996..ce42ead5 100644
+--- a/libs/indimodule.cpp
++++ b/libs/indimodule.cpp
+@@ -925,7 +925,10 @@ void IndiModule::OnStartupConnectDevices()
+ {
+     if (!getBool("startup", "devatstart")) return;
+     connectAllDevices();
+-    if (getBool("startup", "confsatstart")) loadDevicesConfs();
++    // Not on a worker back from a rest: a device already connected keeps what
++    // others have set since; loading its saved configuration at every autofocus
++    // would overwrite them. A device not connected is reconnected above, as before.
++    if (getBool("startup", "confsatstart") && !resumingFromRest()) loadDevicesConfs();
+ }
+ 
+ /*!
+diff --git a/src/moduleworker.cpp b/src/moduleworker.cpp
+index 42cfa823..77e27694 100644
+--- a/src/moduleworker.cpp
++++ b/src/moduleworker.cpp
+@@ -108,6 +108,7 @@ bool ModuleWorker::start()
+     connect(_socket, &QLocalSocket::disconnected, this, &ModuleWorker::onDisconnected);
+     _socket->connectToServer(_socketPath);
+ 
++    _mod->setResumingFromRest(_resuming);
+     _mod->onAfterInit();
+     _sinceActivity.start();
+ 
+-- 
+2.53.0
+

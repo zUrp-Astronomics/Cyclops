@@ -1,0 +1,68 @@
+--- a/build.rs
++++ b/build.rs
+@@ -50,7 +50,7 @@
+ 
+     cc::Build::new()
+         .cpp(true)
+-        .flag("-std=c++17")
++        .flag("-std=c++20")
+         .files(c_api_sources)
+         .include(libcamera_include_path)
+         .include(
+@@ -83,7 +83,7 @@
+     // CPP bindings
+     let mut builder = bindgen::Builder::default()
+         .clang_arg(format!("-I{}", libcamera_include_path.display()))
+-        .clang_arg("-std=c++17")
++        .clang_arg("-std=c++20")
+         .allowlist_type(".*controls.*")
+         .allowlist_type(".*properties.*");
+     for header in cpp_api_headers {
+--- a/c_api/controls.cpp
++++ b/c_api/controls.cpp
+@@ -299,7 +299,7 @@
+ 
+ void libcamera_control_value_set(libcamera_control_value_t *val, enum libcamera_control_type type, const void *data, bool is_array, size_t num_elements) {
+     val->reserve((libcamera::ControlType)type, is_array, num_elements);
+-    libcamera::Span<uint8_t> storage = val->data();
++    std::span<uint8_t> storage = val->data();
+     memcpy(storage.data(), data, storage.size());
+ }
+ 
+--- a/c_api/framebuffer.cpp
++++ b/c_api/framebuffer.cpp
+@@ -22,7 +22,7 @@
+ }
+ 
+ libcamera_frame_metadata_planes_t *libcamera_frame_metadata_planes(libcamera_frame_metadata_t *metadata) {
+-    return new libcamera::Span<libcamera::FrameMetadata::Plane>(std::move(metadata->planes()));
++    return new std::span<libcamera::FrameMetadata::Plane>(std::move(metadata->planes()));
+ }
+ 
+ // --- libcamera_frame_metadata_planes_t ---
+@@ -62,7 +62,7 @@
+ #if LIBCAMERA_VERSION_MAJOR == 0 && LIBCAMERA_VERSION_MINOR < 6
+     return new libcamera::FrameBuffer(fb_planes, cookie);
+ #else
+-    auto span = libcamera::Span<const libcamera::FrameBuffer::Plane>(fb_planes);
++    auto span = std::span<const libcamera::FrameBuffer::Plane>(fb_planes);
+     return new libcamera::FrameBuffer(span, cookie);
+ #endif
+ }
+--- a/c_api/framebuffer.h
++++ b/c_api/framebuffer.h
+@@ -24,11 +24,13 @@
+ };
+ 
+ #ifdef __cplusplus
++#include <span>
++
+ #include <libcamera/camera.h>
+ 
+ typedef libcamera::FrameMetadata::Status libcamera_frame_metadata_status_t;
+ typedef libcamera::FrameMetadata::Plane libcamera_frame_metadata_plane_t;
+-typedef libcamera::Span<libcamera::FrameMetadata::Plane> libcamera_frame_metadata_planes_t;
++typedef std::span<libcamera::FrameMetadata::Plane> libcamera_frame_metadata_planes_t;
+ typedef libcamera::FrameMetadata libcamera_frame_metadata_t;
+ typedef libcamera::FrameBuffer::Plane libcamera_framebuffer_plane_t;
+ typedef struct libcamera_framebuffer_planes libcamera_framebuffer_planes_t;

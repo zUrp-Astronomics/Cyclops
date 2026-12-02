@@ -1,0 +1,28 @@
+# SOURCE: cyclops — 4_Firmware/image/br2-external/package/cyclops-camera/Config.in
+# AUTHOR: engineer
+# DATE: 2026-10-16 (the product image: 2026-10-16, #101; the hand controller's image too, #124: 2026-10-17)
+# STATUS: active
+
+config BR2_PACKAGE_CYCLOPS_CAMERA
+	bool "cyclops-camera"
+	depends on BR2_aarch64
+	depends on BR2_TOOLCHAIN_USES_GLIBC
+	depends on BR2_PACKAGE_RPI_LIBCAMERA
+	help
+	  The camera's programs of the Cyclops product image and of
+	  the hand controller's image (4_Firmware/image/README.md):
+	  cyclops-capture, built with
+	  its camera feature against the image's libcamera
+	  (rpi-libcamera), and cyclops-solve, with the plate-solving
+	  databases of the IMX296 (imx296-16mm, generated during the
+	  build) and of the IMX477 (test-20-24) in
+	  /usr/share/cyclops/db/.
+
+	  Everything is built by the Rust compiler pinned by the
+	  workspace (4_Firmware/rust-toolchain.toml), not by
+	  Buildroot's rust package. 4_Firmware/ci/image-camera.sh
+	  prepares what the build needs before make: Rust, libclang,
+	  the databases.
+
+comment "cyclops-camera needs an aarch64 glibc toolchain and rpi-libcamera"
+	depends on !BR2_aarch64 || !BR2_TOOLCHAIN_USES_GLIBC || !BR2_PACKAGE_RPI_LIBCAMERA

@@ -1,0 +1,164 @@
+From c5168412b68eb4ed654976ee0c94eb0af5a25fc3 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Mon, 2 Nov 2026 02:42:54 +0100
+Subject: [PATCH] indimodule: write a list of devices again only when it
+ changes
+
+Problem: each INDI module sends its ten lists of devices again, whole, at
+every update of any device's CONNECTION switch, though what they hold has
+not changed: 30 list messages (lc) per module for one update, and about
+3 000 per module at a start of the fifteen modules (OST's bench, M8). Each
+goes to every client of the protocol and, under process isolation, was
+relayed to every other module's worker.
+
+Root cause: IndiModule::refreshDeviceslovs() empties the ten lists
+(lovClear()) then fills them again (lovAdd()), each call sending the whole
+list (Datastore::onLovChanged()). It is called from updateProperty() at
+every CONNECTION update of any device - and every module asks every
+device to connect at its start (OnStartupConnectDevices()), each request
+answered by an update that reaches every module.
+
+Fix: refreshDeviceslovs() computes what each list must hold - the
+connected devices of its interface, as before - and writes a list again
+only when that differs from what it holds. A list that changes is written
+as before, emptied then filled.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository). The part
+relay: the mount asked to connect while it is connected makes its driver
+send its CONNECTION switch again, unchanged; every module then sends no
+lc (the expectation relay.lc_on_unchanged_connection fails without this
+patch: 30 per INDI module). The lists of devices a client reads, in a dump
+or by following the lc, are the same with and without this patch
+(nominal.device_lists, relay.device_lists). The measure M8, at the start
+of the fifteen: 2 956 to 3 163 lc per module's worker without this patch,
+73 to 151 with it. Proved on the base, stacked with the series, and at
+every position.
+
+Rebased on 2579a243 without change.
+
+Lot: L10
+Depends on: none
+---
+ libs/indimodule.cpp | 94 ++++++++++++++++++++-------------------------
+ 1 file changed, 42 insertions(+), 52 deletions(-)
+
+diff --git a/libs/indimodule.cpp b/libs/indimodule.cpp
+index 84756298..3dd96f89 100644
+--- a/libs/indimodule.cpp
++++ b/libs/indimodule.cpp
+@@ -1611,70 +1611,60 @@ void IndiModule::OnAfterIndiConnectIndiTimer()
+ }
+ bool IndiModule::refreshDeviceslovs()
+ {
+-    getGlovString("DRIVER_INTERFACE-GENERAL_INTERFACE")->lovClear();
+-    getGlovString("DRIVER_INTERFACE-CCD_INTERFACE")->lovClear();
+-    getGlovString("DRIVER_INTERFACE-TELESCOPE_INTERFACE")->lovClear();
+-    getGlovString("DRIVER_INTERFACE-GUIDER_INTERFACE")->lovClear();
+-    getGlovString("DRIVER_INTERFACE-FOCUSER_INTERFACE")->lovClear();
+-    getGlovString("DRIVER_INTERFACE-FILTER_INTERFACE")->lovClear();
+-    getGlovString("DRIVER_INTERFACE-GPS_INTERFACE")->lovClear();
+-    getGlovString("DRIVER_INTERFACE-WEATHER_INTERFACE")->lovClear();
+-    getGlovString("DRIVER_INTERFACE-DOME_INTERFACE")->lovClear();
+-    getGlovString("DRIVER_INTERFACE-AUX_INTERFACE")->lovClear();
++    // Each list holds the connected devices of one interface, GENERAL_INTERFACE every connected one.
++    const QList<QPair<QString, int>> interfaces =
++    {
++        {"DRIVER_INTERFACE-GENERAL_INTERFACE", INDI::BaseDevice::DRIVER_INTERFACE::GENERAL_INTERFACE},
++        {"DRIVER_INTERFACE-CCD_INTERFACE", INDI::BaseDevice::DRIVER_INTERFACE::CCD_INTERFACE},
++        {"DRIVER_INTERFACE-TELESCOPE_INTERFACE", INDI::BaseDevice::DRIVER_INTERFACE::TELESCOPE_INTERFACE},
++        {"DRIVER_INTERFACE-GUIDER_INTERFACE", INDI::BaseDevice::DRIVER_INTERFACE::GUIDER_INTERFACE},
++        {"DRIVER_INTERFACE-FOCUSER_INTERFACE", INDI::BaseDevice::DRIVER_INTERFACE::FOCUSER_INTERFACE},
++        {"DRIVER_INTERFACE-FILTER_INTERFACE", INDI::BaseDevice::DRIVER_INTERFACE::FILTER_INTERFACE},
++        {"DRIVER_INTERFACE-GPS_INTERFACE", INDI::BaseDevice::DRIVER_INTERFACE::GPS_INTERFACE},
++        {"DRIVER_INTERFACE-WEATHER_INTERFACE", INDI::BaseDevice::DRIVER_INTERFACE::WEATHER_INTERFACE},
++        {"DRIVER_INTERFACE-DOME_INTERFACE", INDI::BaseDevice::DRIVER_INTERFACE::DOME_INTERFACE},
++        {"DRIVER_INTERFACE-AUX_INTERFACE", INDI::BaseDevice::DRIVER_INTERFACE::AUX_INTERFACE}
++    };
++    QMap<QString, QMap<QString, QString>> lovs;
+ 
+     // Not connected at all right now - nothing can be meaningfully
+     // "connected" regardless of whatever getDevices() still caches from
+     // before a server-side disconnect (issue #273, serverDisconnected()
+-    // above relies on this to actually clear the slate).
+-    if (!isServerConnected())
+-        return true;
+-
+-    std::vector<INDI::BaseDevice> devs = getDevices();
++    // above relies on this to actually clear the slate). Every list is then
++    // written empty, if it is not already.
++    std::vector<INDI::BaseDevice> devs;
++    if (isServerConnected())
++        devs = getDevices();
+     for(std::size_t i = 0; i < devs.size(); i++)
+     {
++        if (!devs[i].isConnected())
++            continue;
+         QString d = devs[i].getDeviceName();
+-        if (devs[i].isConnected())
++        for (const auto &lov : interfaces)
+         {
+-            getGlovString("DRIVER_INTERFACE-GENERAL_INTERFACE")->lovAdd(d, d);
+-
+-            if (devs[i].getDriverInterface() & INDI::BaseDevice::DRIVER_INTERFACE::CCD_INTERFACE)
+-            {
+-                getGlovString("DRIVER_INTERFACE-CCD_INTERFACE")->lovAdd(d, d);
+-            }
+-            if (devs[i].getDriverInterface() & INDI::BaseDevice::DRIVER_INTERFACE::TELESCOPE_INTERFACE)
+-            {
+-                getGlovString("DRIVER_INTERFACE-TELESCOPE_INTERFACE")->lovAdd(d, d);
+-            }
+-            if (devs[i].getDriverInterface() & INDI::BaseDevice::DRIVER_INTERFACE::GUIDER_INTERFACE)
+-            {
+-                getGlovString("DRIVER_INTERFACE-GUIDER_INTERFACE")->lovAdd(d, d);
+-            }
+-            if (devs[i].getDriverInterface() & INDI::BaseDevice::DRIVER_INTERFACE::FOCUSER_INTERFACE)
++            if (lov.second == INDI::BaseDevice::DRIVER_INTERFACE::GENERAL_INTERFACE
++                    || (devs[i].getDriverInterface() & lov.second))
+             {
+-                getGlovString("DRIVER_INTERFACE-FOCUSER_INTERFACE")->lovAdd(d, d);
+-            }
+-            if (devs[i].getDriverInterface() & INDI::BaseDevice::DRIVER_INTERFACE::FILTER_INTERFACE)
+-            {
+-                getGlovString("DRIVER_INTERFACE-FILTER_INTERFACE")->lovAdd(d, d);
+-            }
+-            if (devs[i].getDriverInterface() & INDI::BaseDevice::DRIVER_INTERFACE::GPS_INTERFACE)
+-            {
+-                getGlovString("DRIVER_INTERFACE-GPS_INTERFACE")->lovAdd(d, d);
+-            }
+-            if (devs[i].getDriverInterface() & INDI::BaseDevice::DRIVER_INTERFACE::WEATHER_INTERFACE)
+-            {
+-                getGlovString("DRIVER_INTERFACE-WEATHER_INTERFACE")->lovAdd(d, d);
+-            }
+-            if (devs[i].getDriverInterface() & INDI::BaseDevice::DRIVER_INTERFACE::DOME_INTERFACE)
+-            {
+-                getGlovString("DRIVER_INTERFACE-DOME_INTERFACE")->lovAdd(d, d);
+-            }
+-            if (devs[i].getDriverInterface() & INDI::BaseDevice::DRIVER_INTERFACE::AUX_INTERFACE)
+-            {
+-                getGlovString("DRIVER_INTERFACE-AUX_INTERFACE")->lovAdd(d, d);
++                lovs[lov.first][d] = d;
+             }
+         }
+     }
++
++    // A list is written again only when what it holds changes. This is called at every update of
++    // any device's CONNECTION switch, and each lovClear() and lovAdd() sends the whole list to the
++    // clients and to the other modules (lc): emptied and filled again each time, the lists sent
++    // tens of messages per update, their content unchanged.
++    for (const auto &lov : interfaces)
++    {
++        OST::LovString* ls = getGlovString(lov.first);
++        if (ls->getLov() == lovs[lov.first])
++            continue;
++        ls->lovClear();
++        for (auto it = lovs[lov.first].cbegin(); it != lovs[lov.first].cend(); ++it)
++        {
++            ls->lovAdd(it.key(), it.value());
++        }
++    }
+     return true;
+ }
+ bool IndiModule::defineMeAsFocuser()
+-- 
+2.53.0
+

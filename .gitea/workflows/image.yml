@@ -1,0 +1,58 @@
+# SOURCE: cyclops — .gitea/workflows/image.yml
+# AUTHOR: engineer
+# DATE: 2026-10-15
+# STATUS: active
+#
+# THE BUILDROOT IMAGE — packaging, not CI. It builds the measurement image for the Raspberry Pi
+# Zero 2 W (4_Firmware/image/, script `4_Firmware/ci/build-image.sh bench`): at boot, the card
+# measures cyclops-solve compiled in several ways and serves the results over http. (The OST test
+# image has its own workflow, image-ost.yml.) It publishes the image
+# as an artifact, compressed, with its BUILD-INFO.txt (Buildroot version, commit, rustc, ssh on or
+# off with the keys' fingerprints, the variants with their flags, sizes and SHA-256, the image's
+# glibc, the sizes of the image).
+#
+# ⚠ THE NAME IS A GUARD. It is not `CI`: the jobs of the `CI` workflow (`CI / *`) are statuses
+# required on `main`, and a build of 30 to 60 minutes must neither block nor gate a PR. For the
+# same reason it is started by hand only (`workflow_dispatch`), never on a push or a PR.
+#
+# It runs on the `images` runner, dedicated to long builds (`BR2_DL_DIR` and the ccache kept
+# between jobs, 3 hours at most per job), so that the single runner of the code CI stays free.
+# `ubuntu:24.04` has no node, which `actions/checkout` and `actions/upload-artifact` need: the first
+# step installs it, as the `corpus` and `pi-camera` jobs of ci.yml do.
+#
+# The wifi credentials come from the repository's secrets WIFI_SSID and WIFI_PSK. They are written
+# into the image (on purpose: it joins the network by itself), never into the repository, never
+# into the log: the script does not print them, and Gitea masks secrets in the log.
+# SSH_AUTHORIZED_KEYS, a secret too, is optional: the public keys allowed to log in as root over
+# ssh. Absent or empty, the image has no ssh server and says `ssh: off`.
+
+name: image
+
+on:
+  workflow_dispatch:
+
+jobs:
+  zero2w:
+    runs-on: images
+    container: ubuntu:24.04
+    timeout-minutes: 180
+    steps:
+      - name: node and git for actions/checkout
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            nodejs git ca-certificates >/dev/null
+      - uses: actions/checkout@v4
+      - name: Buildroot measurement image, every Rust binary built by the pinned rustc
+        env:
+          WIFI_SSID: ${{ secrets.WIFI_SSID }}
+          WIFI_PSK: ${{ secrets.WIFI_PSK }}
+          SSH_AUTHORIZED_KEYS: ${{ secrets.SSH_AUTHORIZED_KEYS }}
+        run: bash 4_Firmware/ci/build-image.sh bench
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cyclops-bench-zero2w
+          path: 4_Firmware/target/image/artifact/
+          if-no-files-found: error
+          # The image is already xz-compressed.
+          compression-level: 0

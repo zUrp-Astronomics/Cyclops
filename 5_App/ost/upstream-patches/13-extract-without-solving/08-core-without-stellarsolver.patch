@@ -1,0 +1,340 @@
+From fde8131fb8f2bf72e08ed91b0ee57573a01dfbb0 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Mon, 23 Nov 2026 09:01:21 +0100
+Subject: [PATCH] cmake: link StellarSolver to the solver's process, not to the
+ core
+
+Problem: ostserver and every module's worker load StellarSolver and what
+it links publicly, astrometry.net's engine, wcslib, gsl and Qt Widgets,
+though none of them extracts nor solves anything since the solver runs in
+a process of each module's own, ostsolverhost (7ad7b478).
+
+Root cause: ostindimodule links StellarSolver for two things only.
+IndiModule::findStars() and solveField() write the parameters they send
+to ostsolverhost with SSolver::Parameters::convertToMap()
+(solverhostprotocol.h), and six modules (focus, the guider, the
+inspector, the sequencer, the navigator, polar) pick those parameters in
+StellarSolver::getBuiltInProfiles(). Every process that loads
+ostindimodule, ostserver's GlobalDatastore among them, loads StellarSolver
+with it.
+
+Fix: ostindimodule compiles StellarSolver's own parameters.cpp, which
+defines convertToMap(), convertFromMap() and operator== over Qt Core
+alone, instead of linking the library: the parent writes its parameters
+with the same code as before, and ostsolverhost reads the same JSON, key
+for key and value for value; the protocol is unchanged
+(kProtocolVersion 1). solverprofiles.h gives StellarSolver's eight
+built-in profiles, getBuiltInProfiles()'s list as it is, in its order;
+the six modules pick theirs there, at the same index. ostindimodule no
+longer links StellarSolver: ostsolverhost, which extracts and solves,
+links it, and dummy, which holds a Solver of its own, through ostsolver.
+ostsolverhost is still started at a module's first findStars() or
+solveField(), not at its start. A module outside OST's tree that calls
+StellarSolver itself (a Solver, a StellarSolver) links it itself.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository).
+ostserver and no module's worker map StellarSolver, wcslib nor Qt
+Widgets, and only focus's and the guider's map gsl, which they call; no
+link line of the core's, ostserver's, the host's nor a module's names
+them, but gsl in focus's and the guider's; ostsolverhost's and dummy's
+name the four (trial run 5960). The expectations nominal.libraries,
+links.libraries, links.linked and probe.*.ostserver_watched fail
+without this patch: the series before it gave the four in each (CI run
+5955), and so do links.libraries and links.linked with ostindimodule
+linking StellarSolver again in place of parameters.cpp. A test
+beside the run takes convertToMap() from libostindimodule.so and from
+libstellarsolver6 and compares their JSON, byte for byte, on the eight
+profiles and on parameters whose every field is off its default, and
+compares solverprofiles.h with getBuiltInProfiles(): red on the core
+linking the library, and on a profile's field changed. The stars every
+module publishes are the same (the part stars). No ostsolverhost runs
+once the modules are loaded and no star asked for (links.solver_hosts),
+red when IndiModule starts it in its constructor. Proved on the base,
+stacked with the series, and alone on its dependencies.
+
+Lot: L13
+Depends on: L13.7 13-extract-without-solving/07-no-qt-widgets.patch (the link lines its hunks take, and L13.1's ostsolver)
+---
+ CMakeLists.txt                      |  10 ++-
+ libs/solverhostprotocol.h           |   8 +-
+ libs/solverprofiles.h               | 120 ++++++++++++++++++++++++++++
+ src/modules/focus/focus.cpp         |   2 +-
+ src/modules/guider/guider.cpp       |   2 +-
+ src/modules/inspector/inspector.cpp |   2 +-
+ src/modules/navigator/navigator.cpp |   2 +-
+ src/modules/polar/polar.cpp         |   2 +-
+ src/modules/sequencer/sequencer.cpp |   2 +-
+ 9 files changed, 139 insertions(+), 11 deletions(-)
+ create mode 100644 libs/solverprofiles.h
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 02f7808b..8d277bb2 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -369,11 +369,16 @@ add_library(ostindimodule SHARED
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/indimodule.qrc
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/fileio.cpp
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/fileio.h
++    # StellarSolver's Parameters, its convertToMap() with which findStars() and solveField() write
++    # the parameters they send to ostsolverhost (solverhostprotocol.h): its own source, compiled
++    # here, so that ostindimodule, and every process that loads it, links no StellarSolver.
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/stellarsolver/stellarsolver/parameters.cpp
+ )
+ set(INDI_PUBLIC_HEADERS
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/indimodule.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/fileio.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/solverhostprotocol.h
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/solverprofiles.h
+ )
+ set_target_properties(ostindimodule PROPERTIES PUBLIC_HEADER "${INDI_PUBLIC_HEADERS}")
+ 
+@@ -382,7 +387,6 @@ target_link_libraries(ostindimodule
+     indiclient
+     Qt${QT_VERSION_MAJOR}::Core
+     Qt${QT_VERSION_MAJOR}::Concurrent
+-    ${STELLARSOLVER_LIBRARIES}
+     ${INDI_LIBRARIES} ${CFITSIO_LIBRARIES} ${NOVA_LIBRARIES}
+     ${ZLIB_LIBRARY}
+     Threads::Threads
+@@ -406,8 +410,8 @@ target_link_libraries(ostimagequality PRIVATE opencv_core opencv_imgproc)
+ 
+ # Solver (libs/solver.cpp), StellarSolver's extraction and plate solving behind one object: no
+ # longer in ostbasemodule, a static library of its own, linked with StellarSolver by what holds a
+-# Solver (ostsolverhost, the stacker's alignment, dummy). IndiModule's findStars() and solveField()
+-# still link StellarSolver through ostindimodule, for their parameters (solverhostprotocol.h).
++# Solver (ostsolverhost, dummy). IndiModule's findStars() and solveField() do not: ostindimodule
++# compiles StellarSolver's parameters.cpp for their parameters (solverhostprotocol.h).
+ # Static, so that ostserver never takes it for a module (it loads every libost*.so it finds).
+ add_library(ostsolver STATIC
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/solver.cpp
+diff --git a/libs/solverhostprotocol.h b/libs/solverhostprotocol.h
+index 789fc432..c718b808 100644
+--- a/libs/solverhostprotocol.h
++++ b/libs/solverhostprotocol.h
+@@ -11,13 +11,17 @@
+ // Reuses StellarSolver's own structs (FITSImage::Statistic/Star/Solution,
+ // SSolver::Parameters) as the API's logical contract instead of inventing
+ // new DTOs - Parameters in particular serializes through its own
+-// convertToMap()/convertFromMap() (exported by libstellarsolver6.so)
+-// instead of a hand-written field list.
++// convertToMap()/convertFromMap() instead of a hand-written field list.
++// The child takes them from libstellarsolver6.so; the parent, which links
++// no StellarSolver, from StellarSolver's own parameters.cpp compiled into
++// libostindimodule.so: the same code on both sides, and the parameters a
++// module picks from solverprofiles.h, StellarSolver's built-in profiles.
+ #include <QJsonArray>
+ #include <QJsonDocument>
+ #include <QJsonObject>
+ #include <QString>
+ #include <stellarsolver.h>
++#include <solverprofiles.h>
+ 
+ namespace SolverHostProtocol
+ {
+diff --git a/libs/solverprofiles.h b/libs/solverprofiles.h
+new file mode 100644
+index 00000000..f2d0510d
+--- /dev/null
++++ b/libs/solverprofiles.h
+@@ -0,0 +1,120 @@
++#ifndef SOLVERPROFILES_h_
++#define SOLVERPROFILES_h_
++// StellarSolver's built-in profiles, for a module's process, which picks the
++// parameters it sends to its solverhost child (IndiModule::findStars() and
++// solveField(), solverhostprotocol.h) and does not link StellarSolver's
++// library: only the child does, which extracts and solves.
++//
++// The same list as StellarSolver::getBuiltInProfiles()
++// (libs/stellarsolver/stellarsolver/stellarsolver.cpp), profile for profile,
++// in the same order and field for field: what a module picks by its index
++// (its "sepprofile" parameter) is the profile it picked before. Written here
++// rather than called there because that function is in stellarsolver.cpp,
++// which cannot be compiled without the rest of the library; the copy is to
++// follow StellarSolver's list when that list changes.
++#include <QList>
++#include <parameters.h>
++
++namespace SolverProfiles
++{
++
++inline QList<SSolver::Parameters> builtIn()
++{
++    QList<SSolver::Parameters> profileList;
++
++    SSolver::Parameters defaultProfile;
++    defaultProfile.listName = "1-Default";
++    defaultProfile.description = "Default profile. Generic and not optimized for any specific purpose.";
++    profileList.append(defaultProfile);
++
++    SSolver::Parameters singleThreadSolving;
++    singleThreadSolving.listName = "2-SingleThreadSolving";
++    singleThreadSolving.description = "Profile intended for Plate Solving telescopic sized images in a single CPU Thread";
++    singleThreadSolving.multiAlgorithm = SSolver::NOT_MULTI;
++    singleThreadSolving.minwidth = 0.1;
++    singleThreadSolving.maxwidth = 10;
++    singleThreadSolving.keepNum = 50;
++    singleThreadSolving.initialKeep = 500;
++    singleThreadSolving.maxEllipse = 1.5;
++    singleThreadSolving.convFilterType = SSolver::CONV_GAUSSIAN;
++    singleThreadSolving.fwhm = 4;
++    profileList.append(singleThreadSolving);
++
++    SSolver::Parameters parLargeSolving;
++    parLargeSolving.listName = "3-LargeScaleSolving";
++    parLargeSolving.description = "Profile intended for Plate Solving camera lens sized images";
++    parLargeSolving.minwidth = 10;
++    parLargeSolving.maxwidth = 180;
++    parLargeSolving.keepNum = 50;
++    parLargeSolving.initialKeep = 500;
++    parLargeSolving.maxEllipse = 1.5;
++    parLargeSolving.convFilterType = SSolver::CONV_GAUSSIAN;
++    parLargeSolving.fwhm = 4;
++    profileList.append(parLargeSolving);
++
++    SSolver::Parameters parSmallSolving;
++    parSmallSolving.listName = "4-SmallScaleSolving";
++    parSmallSolving.description = "Profile intended for Plate Solving telescopic sized images";
++    parSmallSolving.minwidth = 0.1;
++    parSmallSolving.maxwidth = 10;
++    parSmallSolving.keepNum = 50;
++    parSmallSolving.initialKeep = 500;
++    parSmallSolving.maxEllipse = 1.5;
++    parSmallSolving.convFilterType = SSolver::CONV_GAUSSIAN;
++    parSmallSolving.fwhm = 4;
++    profileList.append(parSmallSolving);
++
++    SSolver::Parameters allStars;
++    allStars.listName = "5-AllStars";
++    allStars.description = "Profile for the source extraction of all the stars in an image.";
++    allStars.maxEllipse = 1.5;
++    allStars.convFilterType = SSolver::CONV_GAUSSIAN;
++    allStars.fwhm = 2;
++    allStars.r_min = 2;
++    profileList.append(allStars);
++
++    SSolver::Parameters smallStars;
++    smallStars.listName = "6-SmallSizedStars";
++    smallStars.description = "Profile optimized for source extraction of smaller stars.";
++    smallStars.maxEllipse = 1.5;
++    smallStars.convFilterType = SSolver::CONV_GAUSSIAN;
++    smallStars.fwhm = 2;
++    smallStars.r_min = 2;
++    smallStars.maxSize = 5;
++    smallStars.initialKeep = 500;
++    smallStars.saturationLimit = 80;
++    profileList.append(smallStars);
++
++    SSolver::Parameters mid;
++    mid.listName = "7-MidSizedStars";
++    mid.description = "Profile optimized for source extraction of medium sized stars.";
++    mid.maxEllipse = 1.5;
++    mid.minarea = 20;
++    mid.convFilterType = SSolver::CONV_GAUSSIAN;
++    mid.fwhm = 4;
++    mid.r_min = 5;
++    mid.removeDimmest = 20;
++    mid.minSize = 2;
++    mid.maxSize = 10;
++    mid.initialKeep = 500;
++    mid.saturationLimit = 80;
++    profileList.append(mid);
++
++    SSolver::Parameters big;
++    big.listName = "8-BigSizedStars";
++    big.description = "Profile optimized for source extraction of larger stars.";
++    big.maxEllipse = 1.5;
++    big.minarea = 40;
++    big.convFilterType = SSolver::CONV_GAUSSIAN;
++    big.fwhm = 8;
++    big.r_min = 20;
++    big.minSize = 5;
++    big.initialKeep = 500;
++    big.removeDimmest = 50;
++    profileList.append(big);
++
++    return profileList;
++}
++
++} // namespace SolverProfiles
++#endif
+diff --git a/src/modules/focus/focus.cpp b/src/modules/focus/focus.cpp
+index e0c8333f..43f2cf34 100644
+--- a/src/modules/focus/focus.cpp
++++ b/src/modules/focus/focus.cpp
+@@ -571,7 +571,7 @@ void Focus::SMRequestExposure()
+ // really be found by testing against real frames, not guessed from here.
+ Parameters Focus::buildStarDetectionParameters()
+ {
+-    Parameters params = StellarSolver::getBuiltInProfiles()[0];
++    Parameters params = SolverProfiles::builtIn()[0];
+     params.listName = "Focus (tuned)";
+     params.threshold_bg_multiple = getFloat("parameters", "detthreshold");
+     params.minarea               = getInt("parameters", "detminarea");
+diff --git a/src/modules/guider/guider.cpp b/src/modules/guider/guider.cpp
+index 8dc8eff1..e9bf428e 100644
+--- a/src/modules/guider/guider.cpp
++++ b/src/modules/guider/guider.cpp
+@@ -1952,7 +1952,7 @@ void Guider::SMFindStars()
+     armWatchdog();   // waiting for the SEP extraction to finish
+     findStars([this]()
+     {
+-        return StellarSolver::getBuiltInProfiles()[0];
++        return SolverProfiles::builtIn()[0];
+     });
+ }
+ 
+diff --git a/src/modules/inspector/inspector.cpp b/src/modules/inspector/inspector.cpp
+index 5be54288..148c1c42 100644
+--- a/src/modules/inspector/inspector.cpp
++++ b/src/modules/inspector/inspector.cpp
+@@ -562,7 +562,7 @@ void Inspector::runInspection(void)
+         // HFR/ellipse for each one - "sepprofile" lets this be picked
+         // per setup instead of hardcoding one profile for every image.
+         int profile = qBound(0, getInt("parameters", "sepprofile"), 7);
+-        return StellarSolver::getBuiltInProfiles()[profile];
++        return SolverProfiles::builtIn()[profile];
+     }, qBound(1, getInt("parameters", "zoning"), 64));
+ }
+ 
+diff --git a/src/modules/navigator/navigator.cpp b/src/modules/navigator/navigator.cpp
+index 86a87c10..48a169ef 100644
+--- a/src/modules/navigator/navigator.cpp
++++ b/src/modules/navigator/navigator.cpp
+@@ -331,7 +331,7 @@ void Navigator::OnNewImage()
+             req.searchRaDeg = wra;
+             req.searchDecDeg = wde;
+             int profile = qBound(0, getInt("centeringparams", "sepprofile"), 7);
+-            req.params = StellarSolver::getBuiltInProfiles()[profile];
++            req.params = SolverProfiles::builtIn()[profile];
+             return req;
+         });
+     }
+diff --git a/src/modules/polar/polar.cpp b/src/modules/polar/polar.cpp
+index 00a7262b..a2357944 100644
+--- a/src/modules/polar/polar.cpp
++++ b/src/modules/polar/polar.cpp
+@@ -840,7 +840,7 @@ void Polar::SMFindStars()
+         req.searchDecDeg = mountJ2000.declination;
+ 
+         int profile = qBound(0, getInt("parameters", "sepprofile"), 7);
+-        SSolver::Parameters params = StellarSolver::getBuiltInProfiles()[profile];
++        SSolver::Parameters params = SolverProfiles::builtIn()[profile];
+         double fovWidthDeg = _ccdX * _ccdSampling / 3600.0;  // actual horizontal FOV, not diagonal
+         params.minwidth = 0.5 * fovWidthDeg;
+         params.maxwidth = 1.1 * fovWidthDeg;
+diff --git a/src/modules/sequencer/sequencer.cpp b/src/modules/sequencer/sequencer.cpp
+index c9cf56a6..d4a8b28a 100644
+--- a/src/modules/sequencer/sequencer.cpp
++++ b/src/modules/sequencer/sequencer.cpp
+@@ -925,7 +925,7 @@ void Sequencer::SMFindStars()
+     connect(this, &IndiModule::starsFound, this, &Sequencer::OnSucessSEP, Qt::UniqueConnection);
+     bool started = findStars([this]()
+     {
+-        return StellarSolver::getBuiltInProfiles()[0];
++        return SolverProfiles::builtIn()[0];
+     });
+     if (!started)
+     {
+-- 
+2.53.0
+

@@ -1,0 +1,250 @@
+From 8a5d97267419c81a04167854b52bc92bfaba0e7f Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Tue, 3 Nov 2026 11:52:13 +0100
+Subject: [PATCH 2/2] Document MR and the module libraries kept in the database
+ (#257, 5 languages)
+
+client-messages.*.md: added MR (read every installed module library's
+description again, then publish controllerdata.libraries anew) to the
+command index, with its own section after MK: what the server keeps in
+MODULELIBS, when it reads a library again by itself, and what MR adds.
+
+controller.*.md: libraries points to MR.
+
+Changelog: added
+---
+ .../content/dev/dev-client/client-messages.de.md    | 13 +++++++++++++
+ .../content/dev/dev-client/client-messages.en.md    | 13 +++++++++++++
+ .../content/dev/dev-client/client-messages.es.md    | 13 +++++++++++++
+ .../content/dev/dev-client/client-messages.fr.md    | 13 +++++++++++++
+ .../content/dev/dev-client/client-messages.it.md    | 13 +++++++++++++
+ .../content/dev/dev-client/controller.de.md         |  2 +-
+ .../content/dev/dev-client/controller.en.md         |  2 +-
+ .../content/dev/dev-client/controller.es.md         |  2 +-
+ .../content/dev/dev-client/controller.fr.md         |  2 +-
+ .../content/dev/dev-client/controller.it.md         |  2 +-
+ 10 files changed, 70 insertions(+), 5 deletions(-)
+
+diff --git a/documentation/content/dev/dev-client/client-messages.de.md b/documentation/content/dev/dev-client/client-messages.de.md
+index 1e8e0da0..8935fb00 100644
+--- a/documentation/content/dev/dev-client/client-messages.de.md
++++ b/documentation/content/dev/dev-client/client-messages.de.md
+@@ -43,6 +43,7 @@ Alle Client-Befehlsschlüssel stehen in **GROSSBUCHSTABEN** (z. B. `DU`, `SV`, `
+ | [`FS`](#fs) | Überwachten Dateiordner wählen |
+ | [`ML`](#ml) | Modul laden |
+ | [`MK`](#mk) | Modul entladen |
++| [`MR`](#mr) | Installierte Modulbibliotheken neu einlesen |
+ | [`QY`](#qy) | Modul abfragen (Inter-Modul-Mechanismus, nicht für Clients gedacht) |
+ | [`YA`](#indi) | Eingebetteten INDI-Server starten |
+ | [`YZ`](#indi) | Eingebetteten INDI-Server stoppen |
+@@ -564,6 +565,18 @@ Fordert den Server auf, ein laufendes Modul zu entladen, bezeichnet durch seinen
+ 
+ ---
+ 
++### `MR` — Installierte Modulbibliotheken neu einlesen {#mr}
++
++Fordert den Server auf, die Beschreibung jeder installierten Modulbibliothek neu zu lesen und danach `controllerdata.libraries` erneut zu veröffentlichen. Keine Nutzdaten.
++
++```json
++{ "MR": {} }
++```
++
++Beim Start liest der Server die Beschreibung jeder Bibliothek nur einmal: sie wird in seiner Datenbank gehalten (Tabelle `MODULELIBS`) und nur für eine neue oder geänderte Bibliothek (Größe, Änderungszeit) oder nach einem Server-Update neu gelesen; eine verschwundene Bibliothek wird vergessen. `MR` liest sie alle neu, unabhängig davon, was die Datenbank sagt — etwa für eine Modulbibliothek, die installiert oder ersetzt wurde, während der Server läuft. Bereits geladene Module sind nicht betroffen.
++
++---
++
+ ## Modul abfragen
+ 
+ ### `QY` — Modul abfragen {#qy}
+diff --git a/documentation/content/dev/dev-client/client-messages.en.md b/documentation/content/dev/dev-client/client-messages.en.md
+index e6b4775c..21d7fb12 100644
+--- a/documentation/content/dev/dev-client/client-messages.en.md
++++ b/documentation/content/dev/dev-client/client-messages.en.md
+@@ -43,6 +43,7 @@ All client command keys are **UPPERCASE** (e.g. `DU`, `SV`, `SA`, `GC`).
+ | [`FS`](#fs) | Select the watched file folder |
+ | [`ML`](#ml) | Load module |
+ | [`MK`](#mk) | Kill (unload) module |
++| [`MR`](#mr) | Rescan the installed module libraries |
+ | [`QY`](#qy) | Query a module (inter-module mechanism, not client-facing) |
+ | [`YA`](#indi) | Start embedded INDI server |
+ | [`YZ`](#indi) | Stop embedded INDI server |
+@@ -564,6 +565,18 @@ Requests the server to unload a running module, identified by its name.
+ 
+ ---
+ 
++### `MR` — Rescan the installed module libraries {#mr}
++
++Requests the server to read again the description of every installed module library, then to publish `controllerdata.libraries` anew. No payload.
++
++```json
++{ "MR": {} }
++```
++
++At startup the server reads each library's description only once: it is kept in its database (table `MODULELIBS`), and read again only for a library that is new, has changed (size, modification time), or after a server upgrade; a library that is gone is forgotten. `MR` reads them all again, whatever the database says — for a module library installed or replaced while the server runs, for instance. Modules already loaded are not affected.
++
++---
++
+ ## Module query
+ 
+ ### `QY` — Query a module {#qy}
+diff --git a/documentation/content/dev/dev-client/client-messages.es.md b/documentation/content/dev/dev-client/client-messages.es.md
+index 0307839f..df57ab61 100644
+--- a/documentation/content/dev/dev-client/client-messages.es.md
++++ b/documentation/content/dev/dev-client/client-messages.es.md
+@@ -43,6 +43,7 @@ Todas las claves de comandos de cliente están en **MAYÚSCULAS** (ej. `DU`, `SV
+ | [`FS`](#fs) | Elegir la carpeta de archivos vigilada |
+ | [`ML`](#ml) | Cargar un módulo |
+ | [`MK`](#mk) | Descargar un módulo |
++| [`MR`](#mr) | Releer las bibliotecas de módulos instaladas |
+ | [`QY`](#qy) | Consultar un módulo (mecanismo inter-módulo, no pensado para el cliente) |
+ | [`YA`](#indi) | Iniciar el servidor INDI embebido |
+ | [`YZ`](#indi) | Detener el servidor INDI embebido |
+@@ -564,6 +565,18 @@ Pide al servidor que descargue un módulo en ejecución, designado por su nombre
+ 
+ ---
+ 
++### `MR` — Releer las bibliotecas de módulos instaladas {#mr}
++
++Pide al servidor que vuelva a leer la descripción de cada biblioteca de módulo instalada y que publique de nuevo `controllerdata.libraries`. Sin contenido.
++
++```json
++{ "MR": {} }
++```
++
++Al arrancar, el servidor solo lee una vez la descripción de cada biblioteca: se guarda en su base de datos (tabla `MODULELIBS`) y solo se vuelve a leer para una biblioteca nueva o modificada (tamaño, fecha de modificación), o tras una actualización del servidor; una biblioteca desaparecida se olvida. `MR` las vuelve a leer todas, diga lo que diga la base — por ejemplo, para una biblioteca de módulo instalada o sustituida mientras el servidor funciona. Los módulos ya cargados no se ven afectados.
++
++---
++
+ ## Consultar un módulo
+ 
+ ### `QY` — Consultar un módulo {#qy}
+diff --git a/documentation/content/dev/dev-client/client-messages.fr.md b/documentation/content/dev/dev-client/client-messages.fr.md
+index 9600450f..e65be885 100644
+--- a/documentation/content/dev/dev-client/client-messages.fr.md
++++ b/documentation/content/dev/dev-client/client-messages.fr.md
+@@ -43,6 +43,7 @@ Toutes les clés de commandes client sont en **MAJUSCULES** (ex. `DU`, `SV`, `SA
+ | [`FS`](#fs) | Choisir le dossier de fichiers surveillé |
+ | [`ML`](#ml) | Charger un module |
+ | [`MK`](#mk) | Décharger un module |
++| [`MR`](#mr) | Relire les bibliothèques de modules installées |
+ | [`QY`](#qy) | Interroger un module (mécanisme inter-module, pas destiné au client) |
+ | [`YA`](#indi) | Démarrer le serveur INDI embarqué |
+ | [`YZ`](#indi) | Arrêter le serveur INDI embarqué |
+@@ -564,6 +565,18 @@ Demande au serveur de décharger un module en cours d'exécution, désigné par
+ 
+ ---
+ 
++### `MR` — Relire les bibliothèques de modules installées {#mr}
++
++Demande au serveur de relire la description de chaque bibliothèque de module installée, puis de publier à nouveau `controllerdata.libraries`. Pas de contenu.
++
++```json
++{ "MR": {} }
++```
++
++Au démarrage, le serveur ne lit la description de chaque bibliothèque qu'une fois : elle est gardée dans sa base (table `MODULELIBS`), et relue seulement pour une bibliothèque nouvelle, modifiée (taille, date de modification), ou après une mise à jour du serveur ; une bibliothèque disparue est oubliée. `MR` les relit toutes, quoi que dise la base — pour une bibliothèque de module installée ou remplacée pendant que le serveur tourne, par exemple. Les modules déjà chargés ne sont pas touchés.
++
++---
++
+ ## Interroger un module
+ 
+ ### `QY` — Interroger un module {#qy}
+diff --git a/documentation/content/dev/dev-client/client-messages.it.md b/documentation/content/dev/dev-client/client-messages.it.md
+index d6c04ff7..645a419c 100644
+--- a/documentation/content/dev/dev-client/client-messages.it.md
++++ b/documentation/content/dev/dev-client/client-messages.it.md
+@@ -43,6 +43,7 @@ Tutte le chiavi dei comandi client sono in **MAIUSCOLO** (es. `DU`, `SV`, `SA`,
+ | [`FS`](#fs) | Scegliere la cartella di file sorvegliata |
+ | [`ML`](#ml) | Caricare un modulo |
+ | [`MK`](#mk) | Scaricare un modulo |
++| [`MR`](#mr) | Rileggere le librerie di moduli installate |
+ | [`QY`](#qy) | Interrogare un modulo (meccanismo inter-modulo, non destinato al client) |
+ | [`YA`](#indi) | Avviare il server INDI integrato |
+ | [`YZ`](#indi) | Arrestare il server INDI integrato |
+@@ -564,6 +565,18 @@ Chiede al server di scaricare un modulo in esecuzione, indicato dal suo nome.
+ 
+ ---
+ 
++### `MR` — Rileggere le librerie di moduli installate {#mr}
++
++Chiede al server di rileggere la descrizione di ogni libreria di moduli installata, poi di pubblicare di nuovo `controllerdata.libraries`. Nessun contenuto.
++
++```json
++{ "MR": {} }
++```
++
++All'avvio il server legge la descrizione di ogni libreria una sola volta: viene conservata nel suo database (tabella `MODULELIBS`) e riletta solo per una libreria nuova o modificata (dimensione, data di modifica), o dopo un aggiornamento del server; una libreria scomparsa viene dimenticata. `MR` le rilegge tutte, qualunque cosa dica il database — ad esempio per una libreria di moduli installata o sostituita mentre il server è in funzione. I moduli già caricati non sono toccati.
++
++---
++
+ ## Interrogare un modulo
+ 
+ ### `QY` — Interrogare un modulo {#qy}
+diff --git a/documentation/content/dev/dev-client/controller.de.md b/documentation/content/dev/dev-client/controller.de.md
+index 9a1c61d6..088440b8 100644
+--- a/documentation/content/dev/dev-client/controller.de.md
++++ b/documentation/content/dev/dev-client/controller.de.md
+@@ -16,7 +16,7 @@ Der Controller ist die Komponente des Servers, die die Module lädt und den eing
+ | `currentconf` | Name der aktuellen Konfiguration |
+ | `banner` | Banner des Servers (Freitext, Option `--banner`) |
+ | `git` | Version des Servers: `Gitdate`, `Githash`, `Gitmessage`, `Gittag` |
+-| `libraries` | Verfügbare Modulbibliotheken, ein Metadatenobjekt pro Bibliothek — Schlüssel sind **mit `libost` präfigiert** (`libostfocus`, `libostdummy`...); das Präfix vor der Übergabe an [`ML`]({{% relref "client-messages.de.md" %}}#ml) entfernen |
++| `libraries` | Verfügbare Modulbibliotheken, ein Metadatenobjekt pro Bibliothek — Schlüssel sind **mit `libost` präfigiert** (`libostfocus`, `libostdummy`...); das Präfix vor der Übergabe an [`ML`]({{% relref "client-messages.de.md" %}}#ml) entfernen. Neu eingelesen durch [`MR`]({{% relref "client-messages.de.md" %}}#mr) |
+ | `profiles` | Verfügbare Profile: Objekt `transformierter Bibliotheksname → Liste von Profilnamen` — siehe die Schlüsselkonvention unten |
+ | `indiserver` | `"N"`, wenn der eingebettete INDI-Server deaktiviert ist (`--indiserver`); andernfalls `"U"`, sobald er bestätigt läuft, `"D"`, sobald er es nicht mehr tut (Start fehlgeschlagen, abgestürzt oder gestoppt) |
+ | `indidrivers` | Katalog der installierten INDI-Treiber: Liste von `{binary, family, label, mdpd}` |
+diff --git a/documentation/content/dev/dev-client/controller.en.md b/documentation/content/dev/dev-client/controller.en.md
+index e270c11c..b625e121 100644
+--- a/documentation/content/dev/dev-client/controller.en.md
++++ b/documentation/content/dev/dev-client/controller.en.md
+@@ -16,7 +16,7 @@ The controller is the server component that loads the modules and drives the emb
+ | `currentconf` | Name of the current configuration |
+ | `banner` | Server banner (free text, `--banner` option) |
+ | `git` | Server version: `Gitdate`, `Githash`, `Gitmessage`, `Gittag` |
+-| `libraries` | Available module libraries, one metadata object per library — keys are **prefixed with `libost`** (`libostfocus`, `libostdummy`...); strip it before passing to [`ML`]({{% relref "client-messages.en.md" %}}#ml) |
++| `libraries` | Available module libraries, one metadata object per library — keys are **prefixed with `libost`** (`libostfocus`, `libostdummy`...); strip it before passing to [`ML`]({{% relref "client-messages.en.md" %}}#ml). Read again by [`MR`]({{% relref "client-messages.en.md" %}}#mr) |
+ | `profiles` | Available profiles: object `transformed library name → list of profile names` — see the keying convention below |
+ | `indiserver` | `"N"` if the embedded INDI server is disabled (`--indiserver`); otherwise `"U"` once it is confirmed running, `"D"` once it isn't (startup fails, crashes, or is stopped) |
+ | `indidrivers` | Catalogue of installed INDI drivers: list of `{binary, family, label, mdpd}` |
+diff --git a/documentation/content/dev/dev-client/controller.es.md b/documentation/content/dev/dev-client/controller.es.md
+index da62dc03..67b149c3 100644
+--- a/documentation/content/dev/dev-client/controller.es.md
++++ b/documentation/content/dev/dev-client/controller.es.md
+@@ -16,7 +16,7 @@ El controlador es el componente del servidor que carga los módulos y gestiona e
+ | `currentconf` | Nombre de la configuración actual |
+ | `banner` | Banner del servidor (texto libre, opción `--banner`) |
+ | `git` | Versión del servidor: `Gitdate`, `Githash`, `Gitmessage`, `Gittag` |
+-| `libraries` | Bibliotecas de módulos disponibles, un objeto de metadatos por biblioteca — las claves están **prefijadas con `libost`** (`libostfocus`, `libostdummy`...); quitar el prefijo antes de pasarlo a [`ML`]({{% relref "client-messages.es.md" %}}#ml) |
++| `libraries` | Bibliotecas de módulos disponibles, un objeto de metadatos por biblioteca — las claves están **prefijadas con `libost`** (`libostfocus`, `libostdummy`...); quitar el prefijo antes de pasarlo a [`ML`]({{% relref "client-messages.es.md" %}}#ml). Releídas por [`MR`]({{% relref "client-messages.es.md" %}}#mr) |
+ | `profiles` | Perfiles disponibles: objeto `nombre de biblioteca transformado → lista de nombres de perfil` — ver la convención de claves más abajo |
+ | `indiserver` | `"N"` si el servidor INDI embebido está desactivado (`--indiserver`); en caso contrario `"U"` una vez confirmado en ejecución, `"D"` una vez que no lo está (fallo de arranque, caída o detención) |
+ | `indidrivers` | Catálogo de drivers INDI instalados: lista de `{binary, family, label, mdpd}` |
+diff --git a/documentation/content/dev/dev-client/controller.fr.md b/documentation/content/dev/dev-client/controller.fr.md
+index 9f1c7ab1..0a7cac97 100644
+--- a/documentation/content/dev/dev-client/controller.fr.md
++++ b/documentation/content/dev/dev-client/controller.fr.md
+@@ -16,7 +16,7 @@ Le contrôleur est le composant du serveur qui charge les modules et pilote le s
+ | `currentconf` | Nom de la configuration courante |
+ | `banner` | Bannière du serveur (texte libre, option `--banner`) |
+ | `git` | Version du serveur : `Gitdate`, `Githash`, `Gitmessage`, `Gittag` |
+-| `libraries` | Bibliothèques de modules disponibles, un objet de métadonnées par bibliothèque — les clés sont **préfixées par `libost`** (`libostfocus`, `libostdummy`...) ; retirer ce préfixe avant de le passer à [`ML`]({{% relref "client-messages.fr.md" %}}#ml) |
++| `libraries` | Bibliothèques de modules disponibles, un objet de métadonnées par bibliothèque — les clés sont **préfixées par `libost`** (`libostfocus`, `libostdummy`...) ; retirer ce préfixe avant de le passer à [`ML`]({{% relref "client-messages.fr.md" %}}#ml). Relues par [`MR`]({{% relref "client-messages.fr.md" %}}#mr) |
+ | `profiles` | Profils disponibles : objet `nom de bibliothèque transformé → liste de noms de profils` — voir la convention de clé ci-dessous |
+ | `indiserver` | `"N"` si le serveur INDI embarqué est désactivé (`--indiserver`) ; sinon `"U"` une fois son démarrage confirmé, `"D"` une fois qu'il ne l'est plus (échec au démarrage, plantage, ou arrêt) |
+ | `indidrivers` | Catalogue des drivers INDI installés : liste de `{binary, family, label, mdpd}` |
+diff --git a/documentation/content/dev/dev-client/controller.it.md b/documentation/content/dev/dev-client/controller.it.md
+index dbee42c2..f5af1969 100644
+--- a/documentation/content/dev/dev-client/controller.it.md
++++ b/documentation/content/dev/dev-client/controller.it.md
+@@ -16,7 +16,7 @@ Il controller è il componente del server che carica i moduli e pilota il server
+ | `currentconf` | Nome della configurazione corrente |
+ | `banner` | Banner del server (testo libero, opzione `--banner`) |
+ | `git` | Versione del server: `Gitdate`, `Githash`, `Gitmessage`, `Gittag` |
+-| `libraries` | Librerie di moduli disponibili, un oggetto di metadati per libreria — le chiavi sono **con prefisso `libost`** (`libostfocus`, `libostdummy`...); rimuoverlo prima di passarlo a [`ML`]({{% relref "client-messages.it.md" %}}#ml) |
++| `libraries` | Librerie di moduli disponibili, un oggetto di metadati per libreria — le chiavi sono **con prefisso `libost`** (`libostfocus`, `libostdummy`...); rimuoverlo prima di passarlo a [`ML`]({{% relref "client-messages.it.md" %}}#ml). Rilette da [`MR`]({{% relref "client-messages.it.md" %}}#mr) |
+ | `profiles` | Profili disponibili: oggetto `nome libreria trasformato → elenco di nomi di profilo` — vedi la convenzione di chiave qui sotto |
+ | `indiserver` | `"N"` se il server INDI integrato è disattivato (`--indiserver`); altrimenti `"U"` una volta confermato in esecuzione, `"D"` una volta che non lo è più (avvio fallito, crash, o arresto) |
+ | `indidrivers` | Catalogo dei driver INDI installati: elenco di `{binary, family, label, mdpd}` |
+-- 
+2.53.0
+

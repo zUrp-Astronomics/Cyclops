@@ -1,0 +1,334 @@
+From 55105f92f84a6294bbc9d22bcc9e92a35869805c Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Sun, 1 Nov 2026 10:33:53 +0100
+Subject: [PATCH] parkmanager: keep the mode and the phase across a restart
+
+Problem: parkmanager's mode (Auto, Open, Close...) and the phase of its
+sequence live in memory only. A restart of the module - its process,
+under process isolation, or ostserver, as systemd does - starts it Idle:
+in Auto, the weather watch of OpenMonitoring, which starts the closing on
+a weather alert, stops; during a closing, the roof is left half closed,
+the mount neither home nor parked. A roof left open under the rain
+because a process was restarted.
+
+Root cause: mMode and mPhase (parkmanager.h) are neither saved nor read
+back, and no property shows them.
+
+Fix: both are written, at each change, to a file of the module's own
+(<webroot>/<module>/parkmanager-state.json, written whole by QSaveFile),
+and read back when the module starts (onAfterInit()). A phase that sends
+a command or waits for it (OpeningDome and WaitingDomeOpen, UnparkingMount
+and WaitingUnpark, GoingHome and WaitingHome, ParkingMount and
+WaitingPark, ClosingDome and WaitingDomeClose) resumes on the device's
+state, at the module's first step (resumePhase()): a command under way or
+done - its switch on, its property busy, ok or idle - is waited for, never
+sent again, for a second PARK aborts a parking under way (INDI::Telescope:
+the mount left unparked, the closing waiting for it for ever); a command
+neither under way nor done, lost with the process, is sent; a property
+not read yet is judged at a next step.
+The weather watch restored judges the weather once it has been read
+again from its device, not on the light's value at the module's start.
+A read-only property, automation (mode, phase), shows them.
+
+Verification: Cyclops's OST bench (part park: OST's simulator demo d1,
+parkmanager in a worker of its own, with the telescope, dome, weather
+and GPS simulators; OST's processes on a clock ten times faster,
+parkmanager stepping once a minute). Auto engaged, the opening done
+(OpenMonitoring): after its worker is killed (SIGKILL) and loaded again,
+then after ostserver is killed and started again, the module is in Auto
+and OpenMonitoring, and a weather alert of the simulator then starts the
+closing. From a fresh start, a weather alert, the worker killed while
+the closing waits for the mount's home, then loaded again: the closing
+resumes and ends, the mount parked and the dome closed. From another
+fresh start, the worker killed once the order to park is sent, while
+the mount parks (WaitingPark saved, the mount's TELESCOPE_PARK busy),
+the restored module's first step taken while the parking is still
+under way: the parking is waited for, and the closing ends. Without the
+patch the module comes back Idle each time: no closing on the alert, and
+the closing cut by the restart leaves the dome open and the mount
+tracking; the expectations park.after_worker_restart,
+after_ostserver_restart, closing_started, after_closing_restart and
+closed fail (Cyclops trial runs 3523 and 3545, jobs green and red-l69).
+With the waiting phases resumed at their command, sent again, as the
+patch first did, the second PARK aborts the parking: the mount unparked,
+the dome open, the module in WaitingPark; the expectation
+park.parking_closed fails (Cyclops trial run 7088, job red-resend;
+green, job green). Proved stacked on the series, alone on the base, and
+at every position of the series.
+
+Rebased on 2579a243: the same lines, their context moved (src/modules/parkmanager/parkmanager.json, its mirrors retired by b12d019b and its keys renamed by 97602179).
+
+Lot: L6
+Depends on: none
+---
+ src/modules/parkmanager/parkmanager.cpp  | 146 ++++++++++++++++++++++-
+ src/modules/parkmanager/parkmanager.h    |  16 +++
+ src/modules/parkmanager/parkmanager.json |  19 +++
+ 3 files changed, 179 insertions(+), 2 deletions(-)
+
+diff --git a/src/modules/parkmanager/parkmanager.cpp b/src/modules/parkmanager/parkmanager.cpp
+index 3566c989..cbfdd3bc 100644
+--- a/src/modules/parkmanager/parkmanager.cpp
++++ b/src/modules/parkmanager/parkmanager.cpp
+@@ -1,6 +1,11 @@
+ #include "parkmanager.h"
+ #include <QPainter>
+ #include <QTime>
++#include <QDir>
++#include <QFile>
++#include <QSaveFile>
++#include <QJsonDocument>
++#include <QJsonObject>
+ #include <libnova/solar.h>
+ #include <libnova/julian_day.h>
+ #include <libnova/rise_set.h>
+@@ -76,6 +81,7 @@ Parkmanager::~Parkmanager() {}
+ void Parkmanager::onAfterInit(void)
+ {
+     IndiModule::onAfterInit();
++    restoreState();
+ }
+ 
+ // ---------------------------------------------------------------------------
+@@ -115,6 +121,127 @@ void Parkmanager::goIdle(void)
+     }
+ }
+ 
++// ---------------------------------------------------------------------------
++// The mode and the phase, kept across a restart
++// ---------------------------------------------------------------------------
++
++static const QStringList modeNames = {"Idle", "Open", "Close", "Auto", "Abort"};
++static const QStringList phaseNames =
++{
++    "Idle", "OpeningDome", "WaitingDomeOpen", "UnparkingMount", "WaitingUnpark", "StartingTracking",
++    "OpenMonitoring", "StoppingTracking", "GoingHome", "WaitingHome", "ParkingMount", "WaitingPark",
++    "ClosingDome", "WaitingDomeClose", "EmergencyStopping"
++};
++
++QString Parkmanager::statePath(void)
++{
++    return getWebroot() + "/" + getModuleName() + "/parkmanager-state.json";
++}
++
++void Parkmanager::saveState(void)
++{
++    if (mMode == mSavedMode && mPhase == mSavedPhase)
++        return;
++    QString mode = modeNames.value(static_cast<int>(mMode));
++    QString phase = phaseNames.value(static_cast<int>(mPhase));
++    getEltString("automation", "mode")->setValue(mode, false);
++    getEltString("automation", "phase")->setValue(phase, true);
++
++    QDir().mkpath(getWebroot() + "/" + getModuleName());
++    QSaveFile file(statePath());
++    QJsonObject state{{"mode", mode}, {"phase", phase}};
++    if (!file.open(QIODevice::WriteOnly) || file.write(QJsonDocument(state).toJson()) < 0 || !file.commit())
++    {
++        logError("Could not save the mode and the phase to %1", {statePath()});
++        return;
++    }
++    mSavedMode = mMode;
++    mSavedPhase = mPhase;
++}
++
++void Parkmanager::restoreState(void)
++{
++    getEltString("automation", "mode")->setValue(modeNames.value(static_cast<int>(mMode)), false);
++    getEltString("automation", "phase")->setValue(phaseNames.value(static_cast<int>(mPhase)), true);
++
++    QFile file(statePath());
++    if (!file.open(QIODevice::ReadOnly))
++        return;
++    QJsonObject state = QJsonDocument::fromJson(file.readAll()).object();
++    int mode = modeNames.indexOf(state["mode"].toString());
++    int phase = phaseNames.indexOf(state["phase"].toString());
++    if (mode < 0 || phase < 0)
++    {
++        logError("Unreadable mode and phase in %1, left idle", {statePath()});
++        return;
++    }
++    mMode = static_cast<Mode>(mode);
++    mPhase = static_cast<Phase>(phase);
++    // A phase that sends a command or waits for it resumes on the device's
++    // state, at the first step (resumePhase()): the command may have been
++    // lost with the process, or be under way.
++    mResuming = true;
++    logInfo("Mode %1 and phase %2 restored", {modeNames.value(mode), phaseNames.value(phase)});
++    saveState();
++}
++
++// A phase restored by a restart that sends a command or waits for it: a
++// command under way or done on the device is waited for, never sent again (a
++// second PARK aborts a parking under way, INDI::Telescope); a command neither
++// under way nor done, lost with the process, is sent. False while the
++// device's property is not read yet: decided at a next step.
++bool Parkmanager::resumePhase(void)
++{
++    struct Command
++    {
++        Phase send, wait;
++        const char *device, *property, *element;
++    };
++    static const Command commands[] =
++    {
++        {Phase::OpeningDome,    Phase::WaitingDomeOpen,  "dome",  "DOME_SHUTTER",   "SHUTTER_OPEN"},
++        {Phase::UnparkingMount, Phase::WaitingUnpark,    "mount", "TELESCOPE_PARK", "UNPARK"},
++        {Phase::GoingHome,      Phase::WaitingHome,      "mount", "TELESCOPE_HOME", "GO"},
++        {Phase::ParkingMount,   Phase::WaitingPark,      "mount", "TELESCOPE_PARK", "PARK"},
++        {Phase::ClosingDome,    Phase::WaitingDomeClose, "dome",  "DOME_SHUTTER",   "SHUTTER_CLOSE"},
++    };
++    for (const Command &command : commands)
++    {
++        if (mPhase != command.send && mPhase != command.wait)
++            continue;
++        QString restored = phaseNames.value(static_cast<int>(mPhase));
++        QString device = getString("devices", command.device);
++        QString what = QString("%1 %2 of %3").arg(QString(command.property), QString(command.element), device);
++        INDI::PropertySwitch prop = getDevice(device.toStdString().c_str()).getProperty(command.property, INDI_SWITCH);
++        auto *target = prop.isValid() ? prop.findWidgetByName(command.element) : nullptr;
++        if (!target)
++        {
++            logWarning("Phase %1 not resumed yet: %2 not read yet", {restored, what});
++            return false;
++        }
++        bool underWay = target->s == ISS_ON && prop.getState() == IPS_BUSY;
++        bool done = target->s == ISS_ON && (prop.getState() == IPS_OK || prop.getState() == IPS_IDLE);
++        if (underWay || done)
++        {
++            // As GoingHome does: the home is latched again by TELESCOPE_HOME
++            // reaching IPS_OK (onUpdateProperty()).
++            if (command.wait == Phase::WaitingHome)
++                getEltBool("mountstate", "home")->setValue(false, false);
++            mPhase = command.wait;
++            logInfo("Phase %1 resumed at %2: %3 %4, not sent again",
++            {restored, phaseNames.value(static_cast<int>(mPhase)), what, QString(underWay ? "under way" : "done")});
++        }
++        else
++        {
++            mPhase = command.send;
++            logInfo("Phase %1 resumed at %2: %3 neither under way nor done, sent",
++            {restored, phaseNames.value(static_cast<int>(mPhase)), what});
++        }
++        return true;
++    }
++    return true;
++}
++
+ // ---------------------------------------------------------------------------
+ // User actions
+ // ---------------------------------------------------------------------------
+@@ -154,6 +281,7 @@ void Parkmanager::onExternalEvent(OST::ExtEvent event)
+             goIdle();
+         }
+     }
++    saveState();
+ }
+ 
+ // ---------------------------------------------------------------------------
+@@ -224,6 +352,13 @@ void Parkmanager::processPhase(void)
+         return;
+     }
+ 
++    if (mResuming)
++    {
++        if (!resumePhase())
++            return;
++        mResuming = false;
++    }
++
+     switch (mPhase)
+     {
+         case Phase::Idle:
+@@ -285,7 +420,9 @@ void Parkmanager::processPhase(void)
+             break;
+ 
+         case Phase::OpenMonitoring:
+-            if (getEltBool("weatherrules", "mustbeok")->value() && !isWeatherOk())
++            // Restored by a restart, the watch judges the weather once it has
++            // been read again, not on the light's value at the module's start.
++            if (getEltBool("weatherrules", "mustbeok")->value() && mWeatherRead && !isWeatherOk())
+             {
+                 logWarning("Weather degraded — triggering close sequence");
+                 mMode = Mode::Close;
+@@ -431,6 +568,7 @@ void Parkmanager::onTimer(void)
+     calculateSunset();
+     checkAutoMode();
+     processPhase();
++    saveState();
+ }
+ 
+ // ---------------------------------------------------------------------------
+@@ -503,7 +641,11 @@ void Parkmanager::refreshDriversData(void)
+         INDI::PropertyLight pl = getDevice(getString("devices",
+                                            "weather").toStdString().c_str()).getProperty("WEATHER_STATUS", INDI_LIGHT);
+         auto *forecastW = pl.isValid() ? pl.findWidgetByName("WEATHER_FORECAST") : nullptr;
+-        if (forecastW) getEltLight("weatherstate", "global")->setValue(OST::IntToState(forecastW->s), true);
++        if (forecastW)
++        {
++            getEltLight("weatherstate", "global")->setValue(OST::IntToState(forecastW->s), true);
++            mWeatherRead = true;
++        }
+         else logWarning("Weather device configured but WEATHER_STATUS not available yet, skipping");
+     }
+ }
+diff --git a/src/modules/parkmanager/parkmanager.h b/src/modules/parkmanager/parkmanager.h
+index e8505eb6..e4bb9b13 100644
+--- a/src/modules/parkmanager/parkmanager.h
++++ b/src/modules/parkmanager/parkmanager.h
+@@ -56,6 +56,22 @@ class MODULE_INIT Parkmanager : public IndiModule
+         Mode  mMode  = Mode::Idle;
+         Phase mPhase = Phase::Idle;
+ 
++        // The mode and the phase outlive the process: written to a file of
++        // the module's own (statePath()) at each change, read back when the
++        // module starts, so that a restart of its worker or of ostserver
++        // resumes the automation (the weather watch, a closing under way)
++        // instead of forgetting it.
++        Mode  mSavedMode  = Mode::Idle;
++        Phase mSavedPhase = Phase::Idle;
++        // The weather light read from the device since the module started.
++        bool  mWeatherRead = false;
++        // A phase restored, its command judged on the device at a step.
++        bool  mResuming = false;
++        QString statePath(void);
++        void saveState(void);
++        void restoreState(void);
++        bool resumePhase(void);
++
+         void onTimer(void);
+         void refreshDriversData(void);
+         void initIndi(void);
+diff --git a/src/modules/parkmanager/parkmanager.json b/src/modules/parkmanager/parkmanager.json
+index 225a3957..55096f6b 100644
+--- a/src/modules/parkmanager/parkmanager.json
++++ b/src/modules/parkmanager/parkmanager.json
+@@ -76,6 +76,25 @@
+             }
+         }
+     },
++    "automation": {
++        "devcat": "Control",
++        "order": "Control0000",
++        "group": "",
++        "permission": 0,
++        "label": "Automation",
++        "e": {
++            "mode": {
++                "type": "string",
++                "label": "Mode",
++                "order": "10"
++            },
++            "phase": {
++                "type": "string",
++                "label": "Phase",
++                "order": "20"
++            }
++        }
++    },
+     "coming": {
+         "level1": "Control",
+         "level2": "",
+-- 
+2.53.0
+

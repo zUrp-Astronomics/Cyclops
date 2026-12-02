@@ -1,0 +1,26 @@
+# SOURCE: cyclops — 4_Firmware/estim/Cargo.toml
+# AUTHOR: engineer
+# DATE: 2026-10-19
+# STATUS: active
+#
+# A brick of the kernel (ring 0, the workshop's `plans/anneaux-noyau.md`): the hold filter (#274) —
+# the gap and the drift on the two axes of the sky, the lines of the periodic error as angular
+# oscillators of the motor shafts, the mount's response (M, delay, spring) carried by the
+# prediction, mixed cadences, gaps, rejection, freezing, and the propagation to the instant a
+# command acts. It computes and nothing else: no I/O, no clock, no thread, no global state. std
+# only (rule 6 of the note): a Kalman filter of at most 68 states, its 2×2 inverses and rotations
+# are a few hundred lines of its own.
+
+[package]
+name = "cyclops-estim"
+version = "0.1.0"
+description = "The hold filter: gap, drift, periodic-error lines in the motor angle, the mount's response, propagation to the instant of action"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+
+[lints]
+workspace = true

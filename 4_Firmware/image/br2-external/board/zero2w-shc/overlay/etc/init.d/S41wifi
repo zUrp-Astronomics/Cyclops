@@ -1,0 +1,144 @@
+#!/bin/sh
+# The wifi of the hand controller's image, a field bench (#404): one mode at a time, chosen by
+# WIFI_MODE in /etc/default/wifi.
+#
+# - ap, the default: the Pi is its own access point. hostapd runs the network of /etc/hostapd.conf
+#   (SSID la_campagne, WPA2-PSK, 2.4 GHz) on wlan0, the Pi takes AP_ADDRESS/24 (192.168.4.1 by
+#   default) on it, and BusyBox's udhcpd gives the others .10 to .100 of that network, the Pi as
+#   their router and no DNS: an iPad joins it with nothing to type but the passphrase, and finds
+#   the Pi at cyclops-shc.local (avahi, on every interface) or at AP_ADDRESS. wpa_supplicant and
+#   udhcpc are not started.
+# - client: the measurement image's own S41wifi, board/zero2w/overlay/etc/init.d/S41wifi, copied
+#   unchanged to /usr/lib/cyclops-shc/wifi-client by board/zero2w-shc/post-build.sh: it joins the
+#   network of /etc/wpa_supplicant.conf, which the image does not carry (the house's credentials
+#   do not enter it): it is written on the card to go back to the client
+#   (4_Firmware/image/README.md, "Back to the wifi as a client"). hostapd and udhcpd are not started.
+#
+# This file replaces, in this image only, the other images' S41wifi of the same path
+# (board/zero2w/overlay): this overlay comes after it. `stop` stops both modes, whichever runs, so
+# that `restart` after a change of WIFI_MODE leaves one. As the client, it waits for wlan0
+# (WAIT_SECONDS at most: brcmfmac's firmware loads after S10mdev), and a failure is logged — to
+# the console and to syslog, tag S41wifi — and does not stop the boot. hostapd logs its
+# associations to syslog (tag hostapd), udhcpd its leases (tag udhcpd).
+
+IFACE=wlan0
+DEFAULTS=/etc/default/wifi
+CLIENT=/usr/lib/cyclops-shc/wifi-client
+HOSTAPD_CONF=/etc/hostapd.conf
+WAIT_SECONDS=30
+HOSTAPD_PIDFILE=/var/run/hostapd.$IFACE.pid
+DHCPD_PIDFILE=/var/run/udhcpd.$IFACE.pid
+DHCPD_CONF=/var/run/udhcpd.$IFACE.conf
+DHCPD_LEASES=/var/run/udhcpd.$IFACE.leases
+
+WIFI_MODE=ap
+AP_ADDRESS=192.168.4.1
+# shellcheck source=/dev/null
+[ -r "$DEFAULTS" ] && . "$DEFAULTS"
+
+log() {
+	echo "S41wifi: $*"
+	logger -t S41wifi -- "$*" 2>/dev/null || true
+}
+
+fail() {
+	echo "FAIL ($*)"
+	logger -t S41wifi -- "access point on $IFACE: FAIL ($*)" 2>/dev/null || true
+	return 1
+}
+
+start_ap() {
+	printf 'Starting the access point on %s: ' "$IFACE"
+	[ -s "$HOSTAPD_CONF" ] || {
+		fail "$HOSTAPD_CONF missing"
+		return 1
+	}
+	case "$AP_ADDRESS" in
+	*[!0-9.]* | *..* | .* | *.) fail "AP_ADDRESS '$AP_ADDRESS' of $DEFAULTS is not an IPv4 address"; return 1 ;;
+	*.*.*.*) ;;
+	*) fail "AP_ADDRESS '$AP_ADDRESS' of $DEFAULTS is not an IPv4 address"; return 1 ;;
+	esac
+	waited=0
+	while [ ! -e "/sys/class/net/$IFACE" ]; do
+		if [ "$waited" -ge "$WAIT_SECONDS" ]; then
+			fail "no $IFACE after ${WAIT_SECONDS}s"
+			return 1
+		fi
+		sleep 1
+		waited=$((waited + 1))
+	done
+	net="${AP_ADDRESS%.*}"
+	# The address first: it stays across hostapd's switch of the interface to AP mode, and
+	# udhcpd needs it to bind.
+	ip addr flush dev "$IFACE" 2>/dev/null
+	ip addr add "$AP_ADDRESS/24" dev "$IFACE" || {
+		fail "ip addr add $AP_ADDRESS/24 dev $IFACE"
+		return 1
+	}
+	start-stop-daemon -S -q -p "$HOSTAPD_PIDFILE" -x /usr/sbin/hostapd -- \
+		-B -s -P "$HOSTAPD_PIDFILE" "$HOSTAPD_CONF" || {
+		fail "hostapd"
+		return 1
+	}
+	{
+		echo "interface $IFACE"
+		echo "start $net.10"
+		echo "end $net.100"
+		echo "max_leases 91"
+		echo "lease_file $DHCPD_LEASES"
+		echo "opt subnet 255.255.255.0"
+		echo "opt router $AP_ADDRESS"
+		echo "opt lease 86400"
+	} >"$DHCPD_CONF"
+	touch "$DHCPD_LEASES"
+	# In the foreground under start-stop-daemon, which writes its pidfile: the image's BusyBox has
+	# no pidfiles of its own (CONFIG_FEATURE_PIDFILE).
+	start-stop-daemon -S -q -b -m -p "$DHCPD_PIDFILE" -x /usr/sbin/udhcpd -- -f -S "$DHCPD_CONF" || {
+		fail "udhcpd"
+		return 1
+	}
+	echo OK
+	log "access point on $IFACE: SSID $(sed -n 's/^ssid=//p' "$HOSTAPD_CONF"), WPA2, the Pi at $AP_ADDRESS/24, DHCP $net.10 to $net.100"
+}
+
+stop_ap() {
+	printf 'Stopping the access point on %s: ' "$IFACE"
+	start-stop-daemon -K -q -p "$DHCPD_PIDFILE"
+	start-stop-daemon -K -q -p "$HOSTAPD_PIDFILE"
+	rm -f "$DHCPD_PIDFILE" "$HOSTAPD_PIDFILE"
+	ip addr flush dev "$IFACE" 2>/dev/null
+	echo OK
+}
+
+start() {
+	case "$WIFI_MODE" in
+	ap) start_ap ;;
+	client)
+		log "WIFI_MODE=client ($DEFAULTS): the wifi as a client, no access point"
+		"$CLIENT" start
+		;;
+	*)
+		log "WIFI_MODE '$WIFI_MODE' of $DEFAULTS is neither ap nor client: FAIL, no wifi"
+		return 1
+		;;
+	esac
+}
+
+stop() {
+	stop_ap
+	"$CLIENT" stop
+}
+
+case "$1" in
+start) start ;;
+stop) stop ;;
+restart | reload)
+	stop
+	sleep 1
+	start
+	;;
+*)
+	echo "Usage: $0 {start|stop|restart}"
+	exit 1
+	;;
+esac

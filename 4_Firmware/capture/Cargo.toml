@@ -1,0 +1,34 @@
+# SOURCE: cyclops — 4_Firmware/capture/Cargo.toml
+# AUTHOR: engineer
+# DATE: 2026-10-11
+# STATUS: active
+
+[package]
+name = "cyclops-capture"
+version = "0.1.0"
+description = "Captures raw IMX296 or IMX477 frames through libcamera, with their sensor timestamp and applied settings"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+# The camera code links against libcamera, which only the Pi (or its sysroot) has: without this
+# feature, the crate is its library alone, and builds and tests on any PC.
+camera = ["dep:libcamera"]
+
+[dependencies]
+# libcamera-rs, the Rust binding of libcamera: the only way to the camera that keeps the program in
+# Rust. It describes itself as experimental, which is what the camera trial is for. Pinned exactly:
+# its build reads the installed libcamera's version and generates part of its code from it. It is
+# taken, with its low-level crate libcamera-sys, patched from vendor/ (vendor/README.md: the Pi's
+# libcamera has moved under the published crates).
+libcamera = { version = "=0.7.0", optional = true }
+
+[[bin]]
+name = "cyclops-capture"
+path = "src/main.rs"
+required-features = ["camera"]
+
+[lints]
+workspace = true

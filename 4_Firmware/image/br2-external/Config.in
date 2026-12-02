@@ -1,0 +1,41 @@
+# SOURCE: cyclops — 4_Firmware/image/br2-external/Config.in
+# AUTHOR: engineer
+# DATE: 2026-10-15 (camera: 2026-10-16; btop: 2026-10-16, #94; the product image: 2026-10-16, #101; the
+# hand controller: 2026-10-16, #109; the LX200 server and the spy: 2026-10-17, #131; camview-bench:
+# 2026-10-17, #151; the PHD2 measurement image: 2026-10-18, #195)
+# STATUS: active
+#
+# The packages of the CYCLOPS BR2_EXTERNAL tree, shown in menuconfig under "External options":
+# the measurement image's (cyclops-bench), and the product image's — the supervisor and the
+# liaison (cyclops-processes, #334); the camera's stack, Raspberry Pi's libcamera (rpi-libcamera)
+# and cyclops-capture and cyclops-solve built against it (cyclops-camera); btop, the process
+# monitor, taken from Buildroot master (package/btop/btop.mk); the ported hand controller below,
+# built for the liaison's relay — and OST, the libraries it needs that Buildroot 2026.08 does not
+# have (ostserver, indi, libnova, cfitsio, wcslib), which no image carries since #334 (the INDI
+# driver of the mount, which also used them, was removed from the tree, #364); and the hand
+# controller's image's,
+# TeenAstro's hand controller on Linux (shc-cyclops-teenastro), the LX200 server of the apps and the
+# TCP spy of the trial E-3 (cyclops-lx200), and camview-bench, the live camera view, a bench tool,
+# throwaway (#151; its anchors, this file's two lines among them: 4_Firmware/camview-bench/src/main.rs);
+# and the PHD2 measurement image's (#195): PHD2 (phd2), wxWidgets (wxwidgets), vcgencmd
+# (rpi-vcgencmd) and the scenarios and sampler with cyclops-solve (cyclops-phd2-bench); and the OST-lite
+# measurement image's (#499): ostserver again, and its measurement program (cyclops-ostlite-bench).
+
+source "$BR2_EXTERNAL_CYCLOPS_PATH/package/btop/Config.in"
+source "$BR2_EXTERNAL_CYCLOPS_PATH/package/camview-bench/Config.in"
+source "$BR2_EXTERNAL_CYCLOPS_PATH/package/cyclops-bench/Config.in"
+source "$BR2_EXTERNAL_CYCLOPS_PATH/package/cyclops-camera/Config.in"
+source "$BR2_EXTERNAL_CYCLOPS_PATH/package/cyclops-lx200/Config.in"
+source "$BR2_EXTERNAL_CYCLOPS_PATH/package/cyclops-ostlite-bench/Config.in"
+source "$BR2_EXTERNAL_CYCLOPS_PATH/package/cyclops-phd2-bench/Config.in"
+source "$BR2_EXTERNAL_CYCLOPS_PATH/package/cyclops-processes/Config.in"
+source "$BR2_EXTERNAL_CYCLOPS_PATH/package/cfitsio/Config.in"
+source "$BR2_EXTERNAL_CYCLOPS_PATH/package/indi/Config.in"
+source "$BR2_EXTERNAL_CYCLOPS_PATH/package/libnova/Config.in"
+source "$BR2_EXTERNAL_CYCLOPS_PATH/package/ostserver/Config.in"
+source "$BR2_EXTERNAL_CYCLOPS_PATH/package/phd2/Config.in"
+source "$BR2_EXTERNAL_CYCLOPS_PATH/package/rpi-libcamera/Config.in"
+source "$BR2_EXTERNAL_CYCLOPS_PATH/package/rpi-vcgencmd/Config.in"
+source "$BR2_EXTERNAL_CYCLOPS_PATH/package/shc-cyclops-teenastro/Config.in"
+source "$BR2_EXTERNAL_CYCLOPS_PATH/package/wcslib/Config.in"
+source "$BR2_EXTERNAL_CYCLOPS_PATH/package/wxwidgets/Config.in"

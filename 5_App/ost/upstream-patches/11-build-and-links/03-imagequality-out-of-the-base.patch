@@ -1,0 +1,120 @@
+From 3f605a77e345f1d38baef27fc7deb5b973b60011 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Mon, 2 Nov 2026 15:39:45 +0100
+Subject: [PATCH] cmake: link OpenCV only to the modules that measure sharpness
+
+Problem: ostserver and every module's worker load OpenCV, though only
+focus and the inspector call it through the base, for the sharpness of a
+frame. Built as the bench builds (Ubuntu's --as-needed), ostserver with no
+module installed maps OpenCV's core and imgproc and what they pull in,
+OpenBLAS (38.6 MB) and TBB among them: 7 libraries, 53.4 MB on disk. Linked
+as the Debian package links (--no-as-needed, debian/rules), every OpenCV
+module and its closure: 326 libraries, 462.7 MB on disk - Qt 5, VTK,
+GDAL, HDF5, ffmpeg and Tesseract among them - in each of OST's processes.
+
+Root cause: libs/imagequality.cpp, the only code of OST's libraries that
+calls OpenCV, is compiled into ostbasemodule, which links ${OpenCV_LIBS},
+every OpenCV module: ostserver and every module link them through it.
+
+Fix: imagequality.cpp leaves ostbasemodule for a static library of its own,
+ostimagequality, linked with OpenCV's core and imgproc, which focus and the
+inspector link; ostbasemodule no longer links OpenCV, nor installs
+imagequality.h. Static, so that ostserver, which loads every libost*.so it
+finds as a module, never loads it. The inspector and the stacker link
+${OpenCV_LIBS} themselves, as before.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository). Every
+library of OST still links what it calls (built with -Wl,-z,defs; ldd -r
+finds no undefined symbol). M6 bare, ostserver with no module installed:
+104 libraries (209.1 MB on disk), 42.4 MB of PSS without this patch, 97
+(155.7 MB), 35.7 MB with it, as the bench builds; 424 (618.4 MB), 134.4 MB
+of PSS, and 98 (155.7 MB), 36.0 MB, as the Debian package links (trial run
+3944). The expectation nominal.libraries fails without this patch:
+the navigator's worker then maps libopencv_core and libopencv_imgproc
+(trial run 3962; ostserver maps them either way, through the inspector's
+and the stacker's libraries it loads at its start). Proved on the base, stacked with the
+series, and at every position.
+
+Rebased on 2579a243 without change.
+
+Lot: L11
+Depends on: none
+---
+ CMakeLists.txt | 19 ++++++++++++++-----
+ 1 file changed, 14 insertions(+), 5 deletions(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 13fb22de..b32b40dd 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -257,8 +257,6 @@ add_library(ostbasemodule SHARED
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/utils/elementupdate.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/solver.cpp
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/solver.h
+-    ${CMAKE_CURRENT_SOURCE_DIR}/libs/imagequality.cpp
+-    ${CMAKE_CURRENT_SOURCE_DIR}/libs/imagequality.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/phd2guidelog.cpp
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/phd2guidelog.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/phd2loganalyzer.cpp
+@@ -281,7 +279,6 @@ set(BASE_PUBLIC_HEADERS
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/dbmanager.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/basemodule.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/solver.h
+-    ${CMAKE_CURRENT_SOURCE_DIR}/libs/imagequality.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/phd2guidelog.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/phd2loganalyzer.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/ostguidelog.h
+@@ -328,7 +325,6 @@ set(BASE_PUBLIC_HEADERS
+ )
+ set_target_properties(ostbasemodule PROPERTIES PUBLIC_HEADER "${BASE_PUBLIC_HEADERS}")
+ 
+-target_include_directories(ostbasemodule PRIVATE ${OpenCV_INCLUDE_DIRS})
+ target_link_libraries(ostbasemodule
+     Qt${QT_VERSION_MAJOR}::Core
+     Qt${QT_VERSION_MAJOR}::Concurrent
+@@ -337,7 +333,6 @@ target_link_libraries(ostbasemodule
+     ${STELLARSOLVER_LIBRARIES}
+     ${CFITSIO_LIBRARIES} ${NOVA_LIBRARIES}
+     ${GSL_LIBRARIES} ${ZLIB_LIBRARY}
+-    ${OpenCV_LIBS}
+     Threads::Threads
+     z
+ )
+@@ -396,6 +391,18 @@ add_dependencies(ostindimodule generate_version)
+ 
+ 
+ 
++# The sharpness of a frame by its Laplacian (libs/imagequality.cpp), the only code of OST's
++# libraries that calls OpenCV: a static library of its own, linked by the modules that measure it
++# (focus, inspector), so that ostserver and the other modules no longer load OpenCV. Static, so
++# that ostserver never takes it for a module (it loads every libost*.so it finds).
++add_library(ostimagequality STATIC
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/imagequality.cpp
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/imagequality.h
++)
++set_target_properties(ostimagequality PROPERTIES POSITION_INDEPENDENT_CODE ON)
++target_include_directories(ostimagequality PRIVATE ${OpenCV_INCLUDE_DIRS})
++target_link_libraries(ostimagequality PRIVATE opencv_core opencv_imgproc)
++
+ # Dummy module
+ #list (APPEND RESOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/modules/dummy/dummy.qrc)
+ #qt5_add_resources (RCC_SOURCES ${RESOURCES})
+@@ -442,6 +449,7 @@ add_library(ostfocus SHARED
+ )
+ target_link_libraries(ostfocus PRIVATE
+     ostindimodule
++    ostimagequality
+     Qt${QT_VERSION_MAJOR}::Core
+     Qt${QT_VERSION_MAJOR}::Concurrent
+     Qt${QT_VERSION_MAJOR}::Widgets
+@@ -516,6 +524,7 @@ add_library(ostinspector SHARED
+ target_include_directories(ostinspector PRIVATE ${OpenCV_INCLUDE_DIRS})
+ target_link_libraries(ostinspector PRIVATE
+     ostindimodule
++    ostimagequality
+     Qt${QT_VERSION_MAJOR}::Core
+     Qt${QT_VERSION_MAJOR}::Concurrent
+     Qt${QT_VERSION_MAJOR}::Widgets
+-- 
+2.53.0
+

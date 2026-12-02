@@ -1,0 +1,41 @@
+# SOURCE: cyclops — 4_Firmware/collector/Cargo.toml
+# AUTHOR: engineer
+# DATE: 2026-10-19
+# STATUS: active
+#
+# The collector (ring 2 of the workshop's `plans/anneaux-noyau.md`, #280): a client of the
+# liaison's socket (7_Docs/contrat-socket-liaison.md) that writes what it receives, line for line,
+# into the session record of `cyclops-record`, writes every loss it sees as a record of its own,
+# and sends its heartbeat to the supervisor from its main loop.
+
+[package]
+name = "cyclops-collector"
+version = "0.1.0"
+description = "The collector: records what the liaison publishes, as it is, into session record files, every loss written"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "cyclops-collector"
+path = "src/bin/cyclops-collector.rs"
+
+[dependencies]
+# The session record: the format, its writer (this workspace).
+cyclops-record = { path = "../record" }
+# The messages of the liaison's socket: the hello, the subscription, the line decoder, the
+# heartbeat to the supervisor (this workspace).
+cyclops-messages = { path = "../messages" }
+# CLOCK_BOOTTIME, the clock that dates in Cyclops, and `fstatvfs`, the free space of the
+# directory's filesystem (the floor): std reads neither, and `unsafe_code` is forbidden in the
+# workspace (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT; accepted under MIT). Already in
+# the lock: the liaison reads the same clock through it.
+rustix = { version = "1", features = ["fs", "time"] }
+# The collector's own records (its holes) are JSON objects, like the lines they sit beside, their
+# strings escaped as JSON escapes them (MIT OR Apache-2.0). Already in the lock, through
+# cyclops-messages.
+serde_json = "1"
+
+[lints]
+workspace = true

@@ -1,0 +1,28 @@
+# SOURCE: cyclops — 4_Firmware/image/br2-external/package/wxwidgets/Config.in
+# AUTHOR: engineer
+# DATE: 2026-10-18 (#195)
+# STATUS: active
+
+config BR2_PACKAGE_WXWIDGETS
+	bool "wxwidgets"
+	depends on BR2_PACKAGE_LIBGTK3
+	depends on BR2_PACKAGE_LIBGTK3_X11
+	depends on BR2_INSTALL_LIBSTDCPP
+	depends on BR2_TOOLCHAIN_HAS_THREADS
+	depends on BR2_USE_WCHAR
+	select BR2_PACKAGE_EXPAT
+	select BR2_PACKAGE_JPEG
+	select BR2_PACKAGE_LIBPNG
+	select BR2_PACKAGE_ZLIB
+	select BR2_PACKAGE_XLIB_LIBX11
+	select BR2_PACKAGE_XLIB_LIBXXF86VM
+	help
+	  wxWidgets, the C++ GUI toolkit, its GTK 3 port (wxGTK3),
+	  absent from Buildroot 2026.08. Needed by PHD2 (package/phd2/,
+	  the PHD2 measurement image, 4_Firmware/image/README.md).
+
+	  https://www.wxwidgets.org/
+
+comment "wxwidgets needs libgtk3 with its X11 backend, a toolchain w/ C++, threads, wchar"
+	depends on !BR2_PACKAGE_LIBGTK3 || !BR2_PACKAGE_LIBGTK3_X11 || \
+		!BR2_INSTALL_LIBSTDCPP || !BR2_TOOLCHAIN_HAS_THREADS || !BR2_USE_WCHAR

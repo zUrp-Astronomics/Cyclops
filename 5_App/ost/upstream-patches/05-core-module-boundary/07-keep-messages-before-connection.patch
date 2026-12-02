@@ -1,0 +1,94 @@
+From 70dec9f58ddde5f3f6ba15d08035cc86c2525cfe Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Tue, 10 Nov 2026 16:26:00 +0100
+Subject: [PATCH] worker: keep what the module says before the connection
+
+Problem: sendEnvelope() drops every message while the worker's socket is not
+connected. start() asks for the connection before the module's onAfterInit(),
+but Qt may complete it later: then the logs of the module's start, its first
+events and a grid query made at its start are lost, without a trace.
+
+Root cause: a message is sent or dropped, never kept.
+
+Fix: a message sent before the connection is kept, in order, and sent once
+connected, right after the registration and before the module's dump, which
+is newer. Bounded (10 000 messages, then a warning and the next ones
+dropped), for a controller that is never reached.
+
+Verification: OST's bench, part envelope (envelope.early_log): with the
+connection delayed by 3 s (the previous patch's hook), the log of an
+inspector's start, "Indi server connected", reaches ostserver's log, at a
+start and at a reload. Without this patch it is lost, both times. Without
+the hook, it arrives with or without the patch (envelope.natural).
+
+Rebased on 2579a243 without change.
+
+Lot: L5
+Depends on: L5.3 05-core-module-boundary/03-one-versioned-envelope.patch (sendEnvelope())
+---
+ src/moduleworker.cpp | 20 +++++++++++++++++++-
+ src/moduleworker.h   |  3 +++
+ 2 files changed, 22 insertions(+), 1 deletion(-)
+
+diff --git a/src/moduleworker.cpp b/src/moduleworker.cpp
+index a69b3314..4fddedca 100644
+--- a/src/moduleworker.cpp
++++ b/src/moduleworker.cpp
+@@ -155,6 +155,11 @@ bool ModuleWorker::start()
+ void ModuleWorker::onConnected()
+ {
+     sendRegistration();
++    // What the module said before the connection, its start's logs among
++    // them, in the order it said it; then its dump, which is newer.
++    const QList<QJsonObject> unsent = _unsent;
++    _unsent.clear();
++    for (const QJsonObject &obj : unsent) sendEnvelope(obj);
+     sendFullDump();
+ }
+ 
+@@ -343,7 +348,20 @@ void ModuleWorker::sendFullDump()
+ 
+ void ModuleWorker::sendEnvelope(const QJsonObject &obj)
+ {
+-    if (!_socket || _socket->state() != QLocalSocket::ConnectedState) return;
++    if (!_socket) return;
++    if (_socket->state() != QLocalSocket::ConnectedState)
++    {
++        // Not connected yet: start() asks for the connection before the
++        // module's onAfterInit(), but Qt may complete it later. Kept, and sent
++        // once connected (onConnected()); bounded, for a controller that is
++        // never reached.
++        static const int UNSENT_BOUND = 10000;
++        if (_unsent.size() >= UNSENT_BOUND) return;
++        _unsent.append(obj);
++        if (_unsent.size() == UNSENT_BOUND)
++            qWarning() << "ModuleWorker: not connected to the controller after" << UNSENT_BOUND << "messages; the next ones are dropped";
++        return;
++    }
+     _socket->write(OST::Envelope::frame(obj));
+ }
+ 
+diff --git a/src/moduleworker.h b/src/moduleworker.h
+index 8d4b9eb6..925f18b5 100644
+--- a/src/moduleworker.h
++++ b/src/moduleworker.h
+@@ -5,6 +5,7 @@
+ #include <QVariantMap>
+ #include <QVariant>
+ #include <QJsonObject>
++#include <QList>
+ #include <QElapsedTimer>
+ #include "basemodule.h"
+ #include "moduleenvelope.h"
+@@ -154,6 +155,8 @@ class ModuleWorker : public QObject
+         QLocalSocket *_socket = nullptr;
+         Basemodule *_mod = nullptr;
+         QByteArray _recvBuffer;
++        // What the module said before the socket was connected (sendEnvelope()).
++        QList<QJsonObject> _unsent;
+         bool _resuming = false;
+         QString _restorePath;
+         // Since the last order received or the last change of its state: how
+-- 
+2.53.0
+

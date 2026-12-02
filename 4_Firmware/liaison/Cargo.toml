@@ -1,0 +1,51 @@
+# SOURCE: cyclops — 4_Firmware/liaison/Cargo.toml
+# AUTHOR: engineer
+# DATE: 2026-10-17 (the setting of the system's clock removed from rustix's reason: 2026-10-21, #310)
+# STATUS: active
+#
+# The liaison: the process that is the only writer on the TeenAstro board's hand-controller line
+# (7_Docs/contrat-teenastro.md § 0), keeps its exchange discipline (D1 to D5), its session and the
+# mount's state, establishes the time, and publishes all of it on its local socket
+# (7_Docs/contrat-socket-liaison.md), without ever waiting for anybody.
+
+[package]
+name = "cyclops-liaison"
+version = "0.1.0"
+description = "The liaison process: the only writer on the TeenAstro hand-controller line, its session, its state, the time, its socket"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "cyclops-liaison"
+path = "src/bin/cyclops-liaison.rs"
+
+[dependencies]
+# The messages of the socket: the protocol, the table of reasons, the publisher's outbox and event
+# log, the sign of life (this workspace).
+cyclops-messages = { path = "../messages" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1"
+# The system calls std does not expose (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT;
+# accepted under MIT): CLOCK_BOOTTIME, the clock common to Cyclops's processes; the serial port in
+# raw mode at 57 600 bauds (termios); waiting for the line's bytes with a deadline (poll);
+# O_NOCTTY; the relay connection's send buffer, which bounds the replies the kernel keeps for a
+# hand controller that does not read them (net).
+rustix = { version = "1", features = ["time", "termios", "event", "fs", "net", "std"] }
+
+[dev-dependencies]
+# The board itself, on a virtual clock: the liaison's tests run against its firmware.
+cyclops-fake-mount = { path = "../fake-mount" }
+# The same rustix, with its pseudo-terminals: degradation S33's test plays the serial port on one,
+# the fake mount's line being in the process and having no kernel buffer; and the receive buffer of
+# a test's hand controller that never reads, kept small so that the relay's bound is reached soon
+# (net).
+rustix = { version = "1", features = ["pty", "fs", "event", "net"] }
+# The fiche's decoder, the judge of the form `V` of its variables: the configuration the liaison
+# publishes is checked by it, each value as `equals` of a dependency (tests/configuration.rs;
+# `7_Docs/contrat-enregistrement.md` § 5). A crate of this workspace, GPL-3.0-only.
+cyclops-fiche = { path = "../fiche" }
+
+[lints]
+workspace = true

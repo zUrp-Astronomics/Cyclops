@@ -1,0 +1,135 @@
+#!/bin/sh
+# Starts Cyclops at boot: its supervisor, which starts each of Cyclops's processes
+# (/etc/cyclops/supervisor.json: the liaison on the board's UART, the collector on its socket,
+# recording into /var/lib/cyclops-collector, the ported hand controller on its relay), watches
+# them and starts again the one that dies or freezes, and, once the liaison does not hold, falls
+# back on the hand controller alone on the UART (7_Docs/contrat-superviseur.md, § 7). After syslogd (S01: the journal), mdev (S10: the devices and
+# their owners, /etc/mdev.conf), the ISP (S20) and the network (S40: the loopback, where the
+# liaison's relay listens, 127.0.0.1:4031); before the wifi (S41wifi): nothing here needs it.
+#
+# start:
+# 1. The HAT: `spidev` loaded by name (mdev does not: the device tree's SPI nodes give a module
+#    alias the module does not declare), then /dev/spidev0.0 and /dev/gpiochip0 waited for,
+#    DEVICE_WAIT seconds at most; missing, it is logged and the hand controller starts all the same
+#    (it logs which device it lacks, and keeps its line).
+# 2. The directories under /run (a tmpfs, empty at each boot), with their owners and modes:
+#    - /run/cyclops, the liaison's socket (its contract's path, /run/cyclops/liaison.sock): the
+#      liaison's, of group cyclops-liaison-clients, 2750 — the socket it creates there takes that
+#      group (setgid), and its umask (007) lets that group connect, nobody else;
+#    - /run/cyclops-liaison, its marks (--time-origin, --rate-offset-mark): its own, 0700;
+#    - /run/cyclops-supervisor, the supervisor's socket, where the heartbeats arrive: the
+#      supervisor's, of group cyclops-supervised (the processes that beat), 2750, umask 007.
+# 3. The supervisor, in the background, under its user (cyclops-supervisor) with three
+#    capabilities and no other — CAP_SETUID and CAP_SETGID to start each process under its own
+#    user, CAP_KILL to stop it — in its permitted, effective, inheritable and ambient sets and as
+#    its bounding set, no_new_privs; through /usr/lib/cyclops/run, which sends its output to the
+#    journal (tag cyclops-supervisor, the tag of its own lines too). Its pid in PIDFILE.
+# The supervisor feeds the SoC's hardware watchdog (/dev/watchdog0, its own by /etc/mdev.conf; 15 s,
+# the driver's timeout): frozen or dead, it no longer does, and the board restarts.
+#
+# stop: SIGTERM to the supervisor, which stops every process (SIGTERM, then SIGKILL 2 s after),
+# disarms the watchdog (its magic close: the board does not restart) and ends; waited for STOP_WAIT
+# seconds, then SIGKILL. A supervisor killed so leaves its processes — they are stopped by name —
+# and its watchdog armed: the board restarts within its timeout.
+#
+# The variables are for the tests on a PC (ci/cyclops-image-check.py); the card uses the defaults.
+
+PIDFILE="${PIDFILE:-/var/run/cyclops-supervisor.pid}"
+SETPRIV="${SETPRIV:-/usr/bin/setpriv}"
+RUN="${RUN:-/usr/lib/cyclops/run}"
+SUPERVISOR="${SUPERVISOR:-/usr/bin/cyclops-supervisor}"
+CONFIG="${CONFIG:-/etc/cyclops/supervisor.json}"
+MODPROBE="${MODPROBE:-modprobe}"
+LOGGER="${LOGGER:-logger}"
+SPI_DEVICE="${SPI_DEVICE:-/dev/spidev0.0}"
+GPIO_CHIP="${GPIO_CHIP:-/dev/gpiochip0}"
+DEVICE_WAIT="${DEVICE_WAIT:-10}"
+STOP_WAIT="${STOP_WAIT:-10}"
+PROGRAMS="cyclops-liaison cyclops-collector shc_cyclops_teenastro shc_cyclops_teenastro-serial"
+
+say() { "$LOGGER" -t S41cyclops "$*"; }
+
+directory() { # PATH OWNER GROUP MODE
+	mkdir -p "$1" && chown "$2:$3" "$1" && chmod "$4" "$1" ||
+		say "$1: cannot be made $2:$3 $4"
+}
+
+prepare() {
+	if ! out="$("$MODPROBE" spidev 2>&1)"; then
+		say "modprobe spidev failed: ${out:-no message}"
+	fi
+	waited=0
+	while { [ ! -c "$SPI_DEVICE" ] || [ ! -c "$GPIO_CHIP" ]; } && [ "$waited" -lt "$DEVICE_WAIT" ]; do
+		sleep 1
+		waited=$((waited + 1))
+	done
+	for dev in "$SPI_DEVICE" "$GPIO_CHIP"; do
+		[ -c "$dev" ] || say "$dev missing after ${DEVICE_WAIT} s: the hand controller starts without it"
+	done
+	directory /run/cyclops cyclops-liaison cyclops-liaison-clients 2750
+	directory /run/cyclops-liaison cyclops-liaison cyclops-liaison 0700
+	directory /run/cyclops-supervisor cyclops-supervisor cyclops-supervised 2750
+}
+
+alive() { # PID: it runs — not ended, nor a zombie that its parent has not reaped yet
+	kill -0 "$1" 2>/dev/null || return 1
+	[ "$(sed -n 's/^.*) \(.\).*/\1/p' "/proc/$1/stat" 2>/dev/null)" != Z ]
+}
+
+running() { # the supervisor's pid, if it runs
+	[ -s "$PIDFILE" ] || return 1
+	pid="$(cat "$PIDFILE")"
+	[ -n "$pid" ] && alive "$pid"
+}
+
+start() {
+	printf 'Starting Cyclops: '
+	if running; then
+		echo "already running (pid $pid)"
+		return 0
+	fi
+	prepare
+	if start-stop-daemon -S -q -b -m -p "$PIDFILE" -x "$SETPRIV" -- \
+		--reuid=cyclops-supervisor --regid=cyclops-supervisor --init-groups \
+		--bounding-set=-all,+kill,+setuid,+setgid --inh-caps=-all,+kill,+setuid,+setgid \
+		--ambient-caps=+kill,+setuid,+setgid --nnp -- \
+		"$RUN" cyclops-supervisor cyclops-supervisor 007 "$SUPERVISOR" "$CONFIG"; then
+		echo OK
+	else
+		say "the supervisor could not be started"
+		echo FAIL
+		return 1
+	fi
+}
+
+stop() {
+	printf 'Stopping Cyclops: '
+	if running; then
+		kill -TERM "$pid"
+		waited=0
+		while alive "$pid" && [ "$waited" -lt "$STOP_WAIT" ]; do
+			sleep 1
+			waited=$((waited + 1))
+		done
+		if alive "$pid"; then
+			say "the supervisor (pid $pid) still runs ${STOP_WAIT} s after SIGTERM: SIGKILL, and its processes stopped by name"
+			kill -KILL "$pid"
+			killall $PROGRAMS 2>/dev/null
+		fi
+	fi
+	rm -f "$PIDFILE"
+	echo OK
+}
+
+case "$1" in
+start) start ;;
+stop) stop ;;
+restart | reload)
+	stop
+	start
+	;;
+*)
+	echo "Usage: $0 {start|stop|restart}"
+	exit 1
+	;;
+esac

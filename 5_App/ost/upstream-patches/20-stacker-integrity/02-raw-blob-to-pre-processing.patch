@@ -1,0 +1,130 @@
+From ce925b871c384be77525da91cbd36962aeead3d4 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Mon, 2 Nov 2026 09:34:29 +0100
+Subject: [PATCH] stacker: correct a colour camera's frame before debayering it
+
+Problem: with the camera's images as input, a colour camera's frame is
+stacked without its hot pixels removed nor the master dark subtracted,
+even with preprocess.usemasterdark set - and the log says the same as
+for a frame that was corrected ("bayered=yes, output channels=3").
+
+Root cause: newBLOB() decodes the BLOB through fileio::loadBlob(), which
+debayers a frame that has BAYERPAT before it is written to the incoming
+FITS. IngestWorker then gets a 3-channel frame, and skips hot-pixel
+removal and the dark on it, rightly: they apply to raw sensels only.
+loadBlob(..., justLoadBuffer) would keep the mosaic but drop the header
+records, BAYERPAT first, and the stack would be monochrome.
+
+Fix: newBLOB() writes the BLOB to the incoming file as the camera sent
+it: its raw mosaic and every header record reach IngestWorker, which
+corrects and debayers it as it does a watched folder's frame. The INDI
+thread no longer decodes, debayers nor computes statistics and a
+preview nobody reads, and the incoming file is the raw frame, not three
+debayered planes.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository), the
+pass stacker:dark: the CCD simulator as a colour camera (SIMULATE_BAYER,
+RGGB), a master dark of a known constant, one frame stacked. With this
+patch, the incoming file is the raw mosaic with its BAYERPAT, the frame
+is debayered after the dark (three channels), the stack has three
+planes, and each plane's mean is the camera's raw frame's
+max(raw - dark, 0) over that colour's sensels, within 0.5 ADU: 34.513
+to 34.518 against 34.513 to 34.517, the sky at 54.5 ADU and the dark at
+20 (trial run 3865). Without it, the expectations stacker.dark.incoming
+and stacker.dark.dark_subtracted fail, and only they (trial run 3867):
+the incoming file is three debayered planes, and the stack's planes
+read 54.5 ADU, the frame without its dark. Proved on the base,
+stacked with the series, and with the other patches of the lot.
+
+Rebased on 2579a243 without change.
+
+Lot: L20
+Depends on: none
+---
+ src/modules/stacker/ingestworker.cpp | 14 +++++-------
+ src/modules/stacker/stacker.cpp      | 33 ++++++++++++++++------------
+ 2 files changed, 25 insertions(+), 22 deletions(-)
+
+diff --git a/src/modules/stacker/ingestworker.cpp b/src/modules/stacker/ingestworker.cpp
+index 47555362..ab260f19 100644
+--- a/src/modules/stacker/ingestworker.cpp
++++ b/src/modules/stacker/ingestworker.cpp
+@@ -227,14 +227,12 @@ QVariant IngestWorker::process(const QVariant &item)
+     StackerFrame frame;
+     frame.origin = path;
+ 
+-    // BLOB input's own newBLOB() loads with a normal, full loadBlob()
+-    // call (same as every other module's newBLOB(), e.g. inspector.cpp/
+-    // sequencer.cpp) - which debayers a color camera's capture before
+-    // it's even written to the "incoming" file here, so this file can
+-    // already be 3-channel. Folder-watch input instead gets whatever a
+-    // capture tool wrote, normally the raw, still-bayered single-
+-    // channel original. Branch on what's actually in the file rather
+-    // than assuming either.
++    // Both inputs normally give the raw, still-bayered single-channel
++    // original: folder-watch input gets whatever a capture tool wrote,
++    // BLOB input the camera's frame as it came (newBLOB() writes it to
++    // the "incoming" file without decoding it). A file debayered by
++    // whatever wrote it is already 3-channel, though. Branch on what's
++    // actually in the file rather than assuming either.
+     if (image.getStats().channels == 3)
+     {
+         // Already debayered - hot-pixel/dark don't apply here, same as
+diff --git a/src/modules/stacker/stacker.cpp b/src/modules/stacker/stacker.cpp
+index e03fbccd..e53acf1e 100644
+--- a/src/modules/stacker/stacker.cpp
++++ b/src/modules/stacker/stacker.cpp
+@@ -9,6 +9,7 @@
+ #include "version.cc"
+ #include <QDir>
+ #include <QDateTime>
++#include <QFile>
+ #include <QFileInfo>
+ 
+ Stacker *initialize(QString name, QString label, QString profile, QVariantMap availableModuleLibs)
+@@ -273,24 +274,28 @@ void Stacker::newBLOB(INDI::PropertyBlob pblob)
+         return;
+     }
+ 
+-    // Kept minimal on purpose - this runs on the INDI thread. Decoding
+-    // happens later, on the pre-process stage's own thread, once this
+-    // path is popped off the queue. Same loadBlob() call as every
+-    // other module's own newBLOB() (e.g. inspector.cpp) - no
+-    // justLoadBuffer shortcut here: that skips parseHeader() too, not
+-    // just the stats/histogram it was meant to save, and this file's
+-    // own header (BAYERPAT in particular) needs to survive into the
+-    // FITS written to disk below for IngestWorker to see it.
+-    fileio image;
+-    image.loadBlob(pblob, 64);
+-
++    // Kept minimal on purpose - this runs on the INDI thread. The BLOB
++    // is written to disk as the camera sent it: its raw mosaic and
++    // every header record (BAYERPAT in particular) reach IngestWorker,
++    // which decodes it on the pre-process stage's own thread and runs
++    // hot-pixel removal and the master dark on the raw sensels before
++    // it debayers - the same order as for a folder's frame. Decoding it
++    // here through fileio::loadBlob(), as other modules' newBLOB() do,
++    // would debayer a colour camera's frame before IngestWorker sees
++    // it, leaving no raw sensel to correct.
+     QString incomingDir = getWebroot() + "/" + getModuleName() + "/incoming";
+     QDir().mkpath(incomingDir);
+     QString path = incomingDir + "/" + QString::number(QDateTime::currentMSecsSinceEpoch()) + ".fits";
+ 
+-    FITSImage::Statistic stats = image.getStats();
+-    QList<fileio::Record> records = image.getRecords();
+-    image.saveAsFITS(path, stats, image.getImageBuffer(), FITSImage::Solution(), records, false);
++    QFile file(path);
++    const qint64 length = pblob[0].getBlobLen();
++    if (!file.open(QIODevice::WriteOnly)
++            || file.write(static_cast<const char *>(pblob[0].getBlob()), length) != length)
++    {
++        logWarning("Could not use frame %1 : %2", {path, file.errorString()});
++        return;
++    }
++    file.close();
+ 
+     ingestPath(path);
+ }
+-- 
+2.53.0
+

@@ -1,0 +1,49 @@
+From 41c245d4a7c8649e4266cf1e0fae8ee20d2a33d1 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Thu, 12 Nov 2026 06:09:16 +0100
+Subject: [PATCH 6/9] stacker: make the period of the file size check settable
+
+Problem: in superpixel, nothing saturates, yet the stack rate caps at
+5.95 frames/s.
+
+Root cause: IngestWorker waits for a file's size to stop changing by
+checking it every 100 ms, in series: each file waits one period at least,
+1 / (0.1 s + ~0.06 s of read) ~ 6 frames/s. ALS checks the same way
+(processing.py, FileReader) every 20 ms in its Visual profile (1.5 s in
+Photo).
+
+Fix: OST_H11_POLL_MS sets the period; unset, 100 ms as before (a camera
+that writes slowly into the folder still needs the wait).
+
+Verification (m42, superpixel, alignment on): 100 ms caps at 5.95 frames/s;
+20 ms holds 10.0 at 10 and 10.6 at 12, RSS 0.54 GB, 24.9 W.
+---
+ src/modules/stacker/ingestworker.cpp | 12 +++++++++++-
+ 1 file changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/src/modules/stacker/ingestworker.cpp b/src/modules/stacker/ingestworker.cpp
+index 11b1b3d..aa33338 100644
+--- a/src/modules/stacker/ingestworker.cpp
++++ b/src/modules/stacker/ingestworker.cpp
+@@ -19,7 +19,17 @@ namespace
+ // FITS file itself.
+ bool waitUntilFileIsStable(const QString &path)
+ {
+-    const int pollMs = 100;
++    // linbench H11: the period of the size check. ALS checks the same way (processing.py, FileReader:
++    // the same size twice in a row, above 0), every 20 ms in its Visual profile and 1.5 s in Photo
++    // (model/base.py, file_read_size_polling_period). Each file waits one period at least, in series
++    // in this stage: 100 ms caps it near 1 / (0.1 s + the read). OST_H11_POLL_MS sets it (ALS Visual:
++    // 20); unset, 100 ms as before.
++    static const int pollMs = []()
++    {
++        bool ok = false;
++        const int value = qEnvironmentVariableIntValue("OST_H11_POLL_MS", &ok);
++        return ok && value > 0 ? value : 100;
++    }();
+     const int maxWaitMs = 10000;
+ 
+     qint64 lastSize = -1;
+-- 
+2.53.0
+

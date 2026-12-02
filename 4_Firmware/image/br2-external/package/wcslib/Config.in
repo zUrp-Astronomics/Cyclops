@@ -1,0 +1,13 @@
+# SOURCE: cyclops — 4_Firmware/image/br2-external/package/wcslib/Config.in
+# AUTHOR: engineer
+# DATE: 2026-10-15 (the product image: 2026-10-16, #101)
+# STATUS: active
+
+config BR2_PACKAGE_WCSLIB
+	bool "wcslib"
+	help
+	  WCSLIB, the FITS World Coordinate System library. Needed by
+	  StellarSolver and OST (the product image,
+	  4_Firmware/image/README.md); not in Buildroot 2026.08.
+
+	  https://www.atnf.csiro.au/computing/software/wcs/

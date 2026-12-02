@@ -1,0 +1,38 @@
+#!/bin/sh
+# SOURCE: cyclops — 4_Firmware/image/br2-external/board/zero2w-shc/overlay/etc/init.d/S49ntp
+# AUTHOR: engineer
+# DATE: 2026-10-17 (#131; the product image's S49ntp, board/zero2w-ost/, the same daemon)
+# STATUS: active
+#
+# Sets the clock from the network (BusyBox's ntpd, pool.ntp.org): the Pi Zero 2 W has no real-time
+# clock, and the LX200 server of the trial E-3 (S50lx200) serves the system's time to the apps
+# (:GL#, :GC#) and converts J2000 to JNow at it. A convenience of the bench, the Pi a wifi client:
+# in the product the time comes from the board's GNSS through the daemon's liaison, and NTP leaves.
+# ntpd keeps resolving the pool until DHCP and DNS are there (udhcpc runs in the background,
+# S41wifi). Without the internet the clock stays wrong — the server says so in its journal at each
+# conversion — set it over ssh (`date -s`, UTC), image/README.md.
+
+PIDFILE=/var/run/ntpd.pid
+
+case "$1" in
+start)
+	printf 'Starting ntpd: '
+	start-stop-daemon -S -q -b -m -p "$PIDFILE" -x /usr/sbin/ntpd -- -n -p pool.ntp.org &&
+		echo OK || echo FAIL
+	;;
+stop)
+	printf 'Stopping ntpd: '
+	start-stop-daemon -K -q -p "$PIDFILE"
+	rm -f "$PIDFILE"
+	echo OK
+	;;
+restart | reload)
+	"$0" stop
+	sleep 1
+	"$0" start
+	;;
+*)
+	echo "Usage: $0 {start|stop|restart}"
+	exit 1
+	;;
+esac

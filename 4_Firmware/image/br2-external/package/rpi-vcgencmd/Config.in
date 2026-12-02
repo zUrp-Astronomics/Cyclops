@@ -1,0 +1,15 @@
+# SOURCE: cyclops — 4_Firmware/image/br2-external/package/rpi-vcgencmd/Config.in
+# AUTHOR: engineer
+# DATE: 2026-10-18 (#195)
+# STATUS: active
+
+config BR2_PACKAGE_RPI_VCGENCMD
+	bool "rpi-vcgencmd"
+	depends on BR2_arm || BR2_aarch64
+	help
+	  vcgencmd, Raspberry Pi's tool that asks the firmware through
+	  its mailbox (/dev/vcio) — `vcgencmd get_throttled`, the
+	  under-voltage, frequency capping and thermal throttling
+	  bits, which the kernel does not publish. From
+	  github.com/raspberrypi/utils, vcgencmd alone. Absent from
+	  Buildroot 2026.08.

@@ -1,0 +1,97 @@
+From 4a337ee3c04371723bea49681c82bbe14cb7dc30 Mon Sep 17 00:00:00 2001
+From: gehelem <gilles@joag.fr>
+Date: Sat, 10 Oct 2026 17:17:24 +0200
+Subject: [PATCH] Resync isolated workers' GlobalDatastore mirror on grid
+ change, not a stale load-once copy
+
+The mirror each isolated worker keeps (needed because getGridString()/
+getGridFloat()/getGridInt() are non-virtual Basemodule methods, no
+lightweight proxy can substitute for a real instance by polymorphism)
+was only ever loaded once, at worker startup - an edit to the real
+GlobalDatastore (equipment/location/optic/server) made afterwards was
+invisible to an already-running isolated module until it was reloaded.
+Violates the single-source-of-truth rule already applied to the
+frontend's own datastore.
+
+Fix: the worker already receives every otherModuleEvent broadcast
+(issue #235) - react to a gc/gu/gd/gr grid change whose mod is
+GlobalDatastore by calling loadProfile() again on the mirror, reusing
+the exact same read path its own startup already uses. No new
+protocol, no JSON-patch-application logic to maintain in parallel.
+
+See NOTES-backend-module-process-isolation-design.md (notes repo) for
+the full design history.
+
+Rebased on 2579a243 without change.
+
+Changelog: fixed
+---
+ src/moduleworker.cpp | 23 +++++++++++++++++++++--
+ src/moduleworker.h   | 19 ++++++++++---------
+ 2 files changed, 31 insertions(+), 11 deletions(-)
+
+diff --git a/src/moduleworker.cpp b/src/moduleworker.cpp
+index c35d291a..ec018e06 100644
+--- a/src/moduleworker.cpp
++++ b/src/moduleworker.cpp
+@@ -135,9 +135,28 @@ void ModuleWorker::handleIncomingLine(const QByteArray &line)
+         // module's event, see ModuleProcessProxy::sendOtherModuleEvent())
+         // - called directly, same effect as an in-process module's own
+         // direct signal/slot connection to this method.
++        OST::EvType evt = static_cast<OST::EvType>(obj["evt"].toInt());
++        QString mod = obj["mod"].toString();
++
++        // GlobalDatastore mirror resync (Gilles, 2026-10-10 - see
++        // NOTES-backend-module-process-isolation-design.md's
++        // "GlobalDatastore" section): never an independent copy that
++        // can go stale - the mirror is only ever refreshed in reaction
++        // to the real GlobalDatastore's own grid-change broadcast,
++        // never by its own standing logic. Same loadProfile() call the
++        // mirror's own startup already uses (start(), above) - no
++        // separate JSON-patch-application code to write and keep in
++        // sync by hand with that one.
++        if (mod == _globalDatastoreMirror->getModuleName() &&
++                (evt == OST::EvType::gc || evt == OST::EvType::gu ||
++                 evt == OST::EvType::gd || evt == OST::EvType::gr))
++        {
++            _globalDatastoreMirror->loadProfile("default");
++        }
++
+         _mod->onOtherModuleEvent(
+-            static_cast<OST::EvType>(obj["evt"].toInt()),
+-            obj["mod"].toString(),
++            evt,
++            mod,
+             obj["prp"].toString(),
+             obj["elt"].toString(),
+             obj["data"].toVariant(),
+diff --git a/src/moduleworker.h b/src/moduleworker.h
+index 39ebb67b..a08b71aa 100644
+--- a/src/moduleworker.h
++++ b/src/moduleworker.h
+@@ -34,15 +34,16 @@
+  * cannot substitute for the real GlobalDatastore object by polymorphism
+  * here (see design note's own "Correction" for the full reasoning, this
+  * class's own .cpp for where that was first tried and abandoned).
+- * Instead this class owns a REAL, independent GlobalDatastore instance
+- * (same constructor Controller itself uses) that loads the same
+- * persisted equipment/location/optic/server rows straight from the same
+- * SQLite file every module already reads its own profile from - no IPC
+- * needed for this part at all. Known gap: it's loaded once, at startup;
+- * a change made to GlobalDatastore's data *while this module is already
+- * running* is not reflected here until the module is reloaded. It also
+- * opens its own independent INDI client connection (GlobalDatastore's
+- * own giveMeADevice("gps", ...)) - harmless overhead an INDI server is
++ * Instead this class owns its own GlobalDatastore instance (same
++ * constructor Controller itself uses), loaded the same way every
++ * module loads its own profile - no IPC needed for the read side. It
++ * is never an independent copy left to go stale, though: it is only
++ * ever refreshed (loadProfile() called again) in reaction to the real
++ * GlobalDatastore's own gc/gu/gd/gr broadcast (see handleIncomingLine()'s
++ * "otherModuleEvent" branch) - same single-source-of-truth rule already
++ * applied to the frontend's own datastore. It also opens its own
++ * independent INDI client connection (GlobalDatastore's own
++ * giveMeADevice("gps", ...)) - harmless overhead an INDI server is
+  * designed to handle, not something this module actually needs.
+  *
+  * Framing: newline-delimited JSON on the QLocalSocket in both

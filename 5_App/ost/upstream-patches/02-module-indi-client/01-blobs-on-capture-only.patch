@@ -1,0 +1,125 @@
+From 299f27b9316959b1a0715b085c870b097f5b1793 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Thu, 29 Oct 2026 09:49:47 +0100
+Subject: [PATCH] indimodule: send a camera's images only to the module that
+ asked for the capture
+
+Problem: one capture is sent whole to every INDI module connected to the
+camera. With the inspector, the focus module and the navigator loaded, a
+single 3.5 MB image goes three times through indiserver, of which one is
+used; a module receives the images of the camera from the moment it is
+loaded, before it ever used the camera, and forever after.
+
+Root cause: connectAllDevices(), run by each module when it is loaded
+(OnStartupConnectDevices), turns the reception of images on for every CCD
+it sees (setBLOBMode(B_ALSO)), and nothing in the tree ever turns it off
+(no B_NEVER anywhere). The cross-module guards added by !259 make each
+module ignore the frames it did not ask for, but indiserver still sends
+them to it.
+
+Fix: the reception is opened by the capture and closed by its image. A
+module no longer turns it on when it connects the devices.
+sendModNewNumber(), the path of every capture (requestCapture() and the
+direct CCD_EXPOSURE ones of the focus module), turns it on for that camera
+before it sends the exposure, and notes the camera; updateProperty(), the
+first image of that camera that arrives, turns it off again (B_NEVER)
+before the module handles the image, so that a capture the module asks
+for while handling it opens it again. A module that turns the reception
+on itself (initIndi() of several modules, the INDI panel) keeps what it
+sets until the image of its next capture.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository), the
+images per module: the inspector's single shot measured after the
+inspector, then the focus module, then the navigator are loaded and have
+each used the camera. Before: the image goes to every module loaded
+(blobs.receivers: Inspector, then Focus and Inspector, then Focus,
+Inspector and Navigator). After: to the inspector alone at every step,
+and each module still receives the images of its own capture (the focus
+loop, the navigator's capture after its goto). Proved on the base and
+stacked with the series.
+
+Rebased on 2579a243: connectAllDevices() is the base's, rewritten
+by 249f184d; the B_ALSO it opens on each camera it connects is removed
+from it as it was from the former code. mCaptureBlobs is declared beside
+the base's mIndiConnectFailureLogged and mIndiManualDisconnect
+(b09b8590, 249f184d). The base's watchdog of a capture (ad8ed08b) waits
+for the image of the module's own capture, which requestCapture() opens.
+
+Lot: L2
+Depends on: none
+---
+ libs/indimodule.cpp | 27 ++++++++++++++++++++++-----
+ libs/indimodule.h   |  5 +++++
+ 2 files changed, 27 insertions(+), 5 deletions(-)
+
+diff --git a/libs/indimodule.cpp b/libs/indimodule.cpp
+index c508df2e..70460218 100644
+--- a/libs/indimodule.cpp
++++ b/libs/indimodule.cpp
+@@ -647,6 +647,18 @@ void IndiModule::updateProperty (INDI::Property property)
+ {
+     //logDebug("IndiModule::updateProperty %1 %2", {property.getDeviceName(), property.getName()});
+ 
++    // The image of a capture this module asked for (sendModNewNumber()):
++    // its reception closes again before the module handles it, so that
++    // the next images of that camera - another module's captures - are
++    // not sent to this one. A capture the module requests while handling
++    // this image opens it again after this.
++    if (property.getType() == INDI_BLOB)
++    {
++        QMutexLocker locker(&mCaptureBlobsMutex);
++        if (mCaptureBlobs.remove(QString(property.getDeviceName())))
++            setBLOBMode(B_NEVER, property.getDeviceName(), nullptr);
++    }
++
+     // A device's CONNECTION switch changing - by any client, not just this
+     // module's own connectDevice()/disconnectDevice() - is the only thing
+     // devices.<x>'s LOV (DRIVER_INTERFACE-*, see refreshDeviceslovs()) still
+@@ -925,11 +937,6 @@ bool IndiModule::connectAllDevices()
+             err++;
+             continue;
+         }
+-        if (dp.getDriverInterface() & INDI::BaseDevice::CCD_INTERFACE)
+-        {
+-            logDebug("Set blob mode %1", {name});
+-            setBLOBMode(B_ALSO, dp.getDeviceName(), nullptr);
+-        }
+     }
+     return err == 0;
+ }
+@@ -1091,6 +1098,16 @@ auto IndiModule::sendModNewNumber(const QString &deviceName, const QString &prop
+         if (strcmp(prop[i].name, elementName.toStdString().c_str()) == 0)
+         {
+             prop.findWidgetByName(elementName.toStdString().c_str())->value = value;
++            if (propertyName == "CCD_EXPOSURE")
++            {
++                // This module's own capture: the camera's images reach it
++                // from now on, until the first one arrives (updateProperty()
++                // closes them again) - every capture path goes through here,
++                // requestCapture() and the direct CCD_EXPOSURE ones alike.
++                QMutexLocker locker(&mCaptureBlobsMutex);
++                mCaptureBlobs.insert(deviceName);
++                setBLOBMode(B_ALSO, deviceName.toStdString().c_str(), nullptr);
++            }
+             sendNewNumber(prop);
+             return true;
+         }
+diff --git a/libs/indimodule.h b/libs/indimodule.h
+index d14e866d..1d9668db 100644
+--- a/libs/indimodule.h
++++ b/libs/indimodule.h
+@@ -496,6 +496,11 @@ class IndiModule : public Basemodule, public INDI::BaseClient
+         // it right back within seconds of the request. Cleared by the
+         // next connectIndi() call, from any source.
+         bool mIndiManualDisconnect = false;
++        // The cameras this module asked a capture of and whose image has
++        // not arrived yet: the only ones whose images it receives. Written
++        // by the module's thread and by libindi's (updateProperty()).
++        QSet<QString> mCaptureBlobs;
++        QMutex mCaptureBlobsMutex;
+         double mFocal;
+         double mDiam;
+         double mRed;
+-- 
+2.53.0
+

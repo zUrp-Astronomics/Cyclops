@@ -1,0 +1,97 @@
+From 70040359a7d5c232da24d034e002227f718918ba Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Thu, 29 Oct 2026 09:51:01 +0100
+Subject: [PATCH] indimodule: keep an INDI connection only for the modules that
+ use INDI, as their startup says
+
+Problem: every INDI module opens a connection to indiserver, even one that
+has no device: the monitor holds a client of its own that nothing uses. And
+a module whose profile says not to connect at start (startup.indiatstart
+false) is connected anyway, 2 s later.
+
+Root cause: the constructor of IndiModule starts a 2 s timer for every
+module, and connectIndiTimer() connects whenever the module is not
+connected, whatever the module and its profile; onAfterInit(), which reads
+indiatstart, does not look at whether the module has devices either.
+
+Fix: onAfterInit() connects at start only a module that has devices (its
+"devices" property) and whose indiatstart is true. The timer connects, or
+reconnects, only a module that uses INDI - it has devices, or it called
+connectIndi() itself once (the INDI panel and meteo connect from their own
+constructors) - and whose indiatstart is true. A module still connects
+whenever it is asked to (serveractions, or its own actions, which call
+connectIndi()). What a connection does once open (connecting the devices
+of the bus) is unchanged.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository), the INDI
+clients of a configuration with the monitor and the inspector on a profile
+whose indiatstart is false, left alone: before, each holds one connection
+to indiserver; after, none, OST's GlobalDatastore keeping its own (the
+expectation clients.indi_connections fails without it). The nominal
+configuration and the drops are unchanged. Proved on the base and stacked
+with the series.
+
+Rebased on 2579a243: a conflict in connectIndiTimer() and
+connectIndi(), where the base cancels a deliberate disconnection
+(mIndiManualDisconnect, 249f184d): both kept, the same lines.
+
+Lot: L2
+Depends on: none
+---
+ libs/indimodule.cpp | 13 ++++++++++++-
+ libs/indimodule.h   |  1 +
+ 2 files changed, 13 insertions(+), 1 deletion(-)
+
+diff --git a/libs/indimodule.cpp b/libs/indimodule.cpp
+index bd39cd4f..84756298 100644
+--- a/libs/indimodule.cpp
++++ b/libs/indimodule.cpp
+@@ -564,6 +564,16 @@ bool IndiModule::onExternalEventIndi(OST::ExtEvent event)
+ }
+ void IndiModule::connectIndiTimer()
+ {
++    // The timer keeps a connection only for a module that uses INDI - it
++    // has devices, or it connected itself once (the INDI panel, meteo) -
++    // and whose profile asks for it (startup.indiatstart): the connection
++    // of a module without devices (monitor) is never used, and indiatstart
++    // false means connecting only when asked to (serveractions, or the
++    // module's own actions).
++    if (!(getStore().contains("devices") || mIndiUsed) || !getBool("startup", "indiatstart"))
++    {
++        return;
++    }
+     if (isServerConnected() || mIndiManualDisconnect)
+     {
+         return;
+@@ -866,7 +876,7 @@ void IndiModule::onUpdateProperty (INDI::Property property) {} ;
+  */
+ void IndiModule::onAfterInit()
+ {
+-    if (!getBool("startup", "indiatstart")) return;
++    if (!getStore().contains("devices") || !getBool("startup", "indiatstart")) return;
+     connectIndi();
+     // connectIndi() itself already schedules OnAfterIndiConnectIndiTimer()
+     // 500ms out (device enumeration isn't complete the instant
+@@ -897,6 +907,7 @@ void IndiModule::OnStartupConnectDevices()
+  */
+ bool IndiModule::connectIndi()
+ {
++    mIndiUsed = true;
+     // A connect request - from any source - always cancels a previous
+     // deliberate disconnect, otherwise connectIndiTimer() would never be
+     // allowed to take over again afterwards.
+diff --git a/libs/indimodule.h b/libs/indimodule.h
+index 083a9356..e9c682e0 100644
+--- a/libs/indimodule.h
++++ b/libs/indimodule.h
+@@ -479,6 +479,7 @@ class IndiModule : public Basemodule, public INDI::BaseClient
+ 
+         bool mIsFocuser = false;
+         bool mIsGuider = false;
++        bool mIndiUsed = false; // connectIndi() was called once, see connectIndiTimer()
+         bool mIsSequencer = false;
+         bool mIsImager = false;
+         bool mIsNavigator = false;
+-- 
+2.53.0
+

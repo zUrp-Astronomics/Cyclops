@@ -1,0 +1,18 @@
+# SOURCE: cyclops — 4_Firmware/image/br2-external/board/zero2w-shc/overlay/etc/default/cyclops-lx200
+# AUTHOR: engineer
+# DATE: 2026-10-17 (#131)
+# STATUS: active
+#
+# Read by /usr/lib/cyclops-lx200/lx200-run (started by /etc/init.d/S50lx200): the arguments of the
+# LX200 server of the trial E-3 (`cyclops-lx200 --help`; 4_Firmware/lx200/README.md):
+#   --position RA,DEC   where the simulated tube points at the start, J2000, decimal degrees
+#                       (here Vega, high in the evening sky of autumn in Europe);
+#   --site LAT,LON      the site served to the apps (:Gt#, :Gg#) and used for the altitude of a
+#                       goto: decimal degrees, latitude north, longitude EAST positive. Put yours;
+#   --sc-reply one|meade  how :SC…# is answered: `1` alone (TeenAstro's), or the full Meade reply
+#                       INDI expects (E8 § 6 point 1, open until the capture says what SkySafari
+#                       wants);
+#   --slew-seconds S, --minimum-altitude DEG: a simulated goto's duration (8 s), the altitude under
+#                       which a goto is refused with `1` (-10°, TeenAstro's default).
+# No --listen: 0.0.0.0:4030 and 0.0.0.0:9999. Changed on the card: `/etc/init.d/S50lx200 restart`.
+LX200_ARGS="--position 279.234735,38.783689 --site 48.8566,2.3522 --sc-reply one"

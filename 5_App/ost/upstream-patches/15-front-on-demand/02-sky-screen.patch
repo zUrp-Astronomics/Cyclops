@@ -1,0 +1,1070 @@
+From d270768f2a952e3fcfaae74eee4cee6919c87d92 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Fri, 6 Nov 2026 10:51:14 +0100
+Subject: [PATCH] front: move the planetarium into a screen module of its own
+
+Problem: the sky can only be reached through templates/navigator.js: a page
+that wants a sky without a navigator cannot have one, and nothing separates
+the sky's code and libraries from the navigator's panels.
+
+Root cause: the dome, its display settings and its mosaic definition are local
+functions of the navigator's screen.
+
+Fix: js/sky-screen.js holds buildSkyDome(), the display settings and the mosaic
+definition, moved as they are, and imports the engine, the HiPS background and
+the catalogue; the navigator's screen imports it. The sky still reads a
+navigator's properties, through the module name it is given: taking it off them
+is another lot. Nothing else moves, nothing changes for the user.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository),
+tests/front_proof.py in a headless Chromium: js/sky-screen.js imported alone
+draws a sky from a position and a site it is given, without
+templates/navigator.js being asked for; on the navigator, the real mount
+position, the search, the settings and the HiPS background through /hips-proxy/,
+tiles simulated behind nginx (trial run 4555). Without this patch the criterion
+7 fails, there being no js/sky-screen.js to import (trial run 4555). Proved on
+the base, stacked with the series, and at every position.
+
+Rebased on 2579a243: the same functions moved, as the base has
+them now (among others aa1a7f63: the sky reads a navigator's mount from
+its mirrored controls), with the same imports and the same comment
+changed; the move is played on the base's navigator.js as it was on
+e2f899ba's, where it gives this patch as it was.
+
+Lot: L15
+Depends on: none
+---
+ front/js/sky-screen.js          | 498 ++++++++++++++++++++++++++++++++
+ front/js/templates/navigator.js | 490 +------------------------------
+ 2 files changed, 500 insertions(+), 488 deletions(-)
+ create mode 100644 front/js/sky-screen.js
+
+diff --git a/front/js/sky-screen.js b/front/js/sky-screen.js
+new file mode 100644
+index 00000000..118f5f93
+--- /dev/null
++++ b/front/js/sky-screen.js
+@@ -0,0 +1,498 @@
++// sky-screen.js — the planetarium's own screen: the sky-dome on #bg-layer
++// (js/sky-engine.js), its HiPS background (js/hips-background.js) and its
++// display settings. A module of its own so that the page asks for the sky and
++// its libraries when a sky is to be shown, not with the shell, and so that it
++// can be imported without templates/navigator.js. It still reads its position,
++// its site and its field from a navigator's properties, through the
++// `moduleName` buildSkyDome() is given.
++
++import { getQuickNavButton } from "./render.js";
++import { el } from "./dom.js";
++import { SkyEngine, ZOOM_MIN, ZOOM_MAX } from "./sky-engine.js";
++import { createHipsBackground } from "./hips-background.js";
++import { STAR_DEPTHS } from "./sky-catalog.js";
++import { t } from "./i18n.js";
++import { mediaUrl } from "../core/index.js";
++
++// Per (backend, module) instance, not one global key like the theme/UI-zoom
++// widgets elsewhere in this app - those are genuine app-wide prefs, this is
++// an instrument/view's own presentation state, and two backends can each
++// load their own "Navigator" instance (Gilles, 2026-11-05, after catching
++// one backend's display settings bleeding into another's: "il faut tout
++// individualiser, etancheite totale"). perInstanceKey() below builds the
++// composite key (same "<backendId>::<moduleName>" shape Panels.setScope()/
++// panels.js's own per-panel layout keys already use).
++// saveDisplaySettings() takes the engine itself (reads its current fields)
++// so *every* path that changes a setting — the panel's own checkboxes/
++// slider, but also the canvas's own wheel-zoom (Gilles, 2026-09-30: "le
++// niveau de zoom ne persiste pas" — wheel-zoom went through sky-engine.js's
++// own _onWheel(), which never called back into this file's save logic at
++// all) — can call the exact same function instead of two copies drifting
++// apart.
++export function perInstanceKey(prefix, client, moduleName) { return `${prefix}:${client.backendId}::${moduleName}`; }
++const DISPLAY_SETTINGS_KEY = "ostcore-ui3.navigator.display";
++function loadDisplaySettings(client, moduleName) {
++  try { return JSON.parse(localStorage.getItem(perInstanceKey(DISPLAY_SETTINGS_KEY, client, moduleName))) || {}; } catch (e) { return {}; }
++}
++function saveDisplaySettings(client, moduleName, engine) {
++  try {
++    localStorage.setItem(perInstanceKey(DISPLAY_SETTINGS_KEY, client, moduleName), JSON.stringify({
++      showConstellations: engine.showConstellations,
++      showCardinals: engine.showCardinals,
++      showMessier: engine.showMessier,
++      showPlanets: engine.showPlanets,
++      showTrueHorizon: engine.showTrueHorizon,
++      showEquatorialGrid: engine.showEquatorialGrid,
++      showAzimuthalGrid: engine.showAzimuthalGrid,
++      showMeridian: engine.showMeridian,
++      showMilkyWay: engine.showMilkyWay,
++      showEcliptic: engine.showEcliptic,
++      showNames: engine.showNames,
++      showMountPosition: engine.showMountPosition,
++      showSensorFov: engine.showSensorFov,
++      showSensorImage: engine.showSensorImage,
++      showHips: engine.showHips,
++      dayMode: engine.dayMode,
++      zoom: engine.zoom,
++      rotation: engine.rotation, // pan/trackball state - a plain {w,x,y,z} quaternion, see js/quaternion.js
++      projection: engine.projection,
++      catalogDepth: engine.catalogDepth,
++    }));
++  } catch (e) { /* ignore */ }
++}
++
++/** The "Settings" panel's body — Gilles, 2026-09-30: "ajoute un bouton
++ * 'reglages' ... qui ouvre une fenetre pour personnaliser l'affichage
++ * (reperes, horizon, niveau de zoom, jour/nuit)". Plain checkboxes/slider
++ * directly flipping js/sky-engine.js's own public display-setting fields
++ * and calling render() again — no server round-trip, this is purely
++ * client-side presentation, so it's persisted to localStorage instead
++ * (same pattern as the theme/UI-zoom widgets). Saved settings are already
++ * applied to `engine` by buildSkyDome() before this is even called (so the
++ * very first render is correct, not a flash-then-jump) — this only needs
++ * to reflect that starting state in the controls themselves. */
++export function buildSettingsPanel(client, moduleName, engine, hipsBg) {
++  const wrap = el("div");
++
++  function persistAndRender() {
++    saveDisplaySettings(client, moduleName, engine);
++    engine.render();
++  }
++
++  function checkboxRow(label, key) {
++    const cb = el("input", { type: "checkbox" });
++    cb.checked = engine[key];
++    cb.addEventListener("change", () => { engine[key] = cb.checked; persistAndRender(); });
++    return el("label", { class: "form-row", style: "cursor:pointer" }, [cb, el("span", { text: label })]);
++  }
++
++  // Star catalog depth - Gilles, 2026-09-29: "leger par defaut, mais
++  // parametrable par l'utilisateur - donc prevoir tous les catalogues
++  // possibles des le depart" (the actual selector was deferred until now:
++  // 2026-10-03, "le grand saut : on augmente la densite, on passe la
++  // taille au dessus sur les catalogues", after which sky-catalog.js
++  // gained the "full" depth this exposes).
++  //
++  // A native <select> here (Gilles, 2026-10-06, mobile/touch
++  // specifically: "je n'arrive pas a modifier le 'star catalog'") went
++  // through two real fixes - moving it above the long checkbox list
++  // (it needed an in-panel scroll to reach, "il faut scroller pour
++  // l'atteindre") - that still didn't help ("Ko sur le probleme ...
++  // aucun progres"). The actual wall: desktop Chrome's own touch/device
++  // emulation (everything this project can test against) still renders a
++  // <select> as the DESKTOP in-page dropdown - real mobile Chrome/Android
++  // WebView instead opens an OS-level native picker, a genuinely
++  // different code path no amount of viewport/touch-event emulation ever
++  // exercises. Every "it works" result this session got was from testing
++  // the wrong implementation entirely.
++  //
++  // Replaced with a plain 3-button toggle group instead of chasing an
++  // unreproducible native-picker bug further - same "des boutons plutot
++  // que des cases a cocher/puces" convention this project already uses
++  // for booleans (checkboxRow() above), now extended to this one other
++  // small closed set. No native OS control involved at all, so there's no
++  // platform-specific picker behavior left to break.
++  const depthRow = el("div", { class: "form-row" }, [el("span", { class: "muted small", text: t("navigator.catalogDepth") })]);
++  const depthBtns = el("div", { class: "form-row" });
++  const depthButtons = {};
++  let currentDepth = engine.catalogDepth || "light";
++  function setDepthActive(depth) {
++    for (const key of Object.keys(depthButtons)) depthButtons[key].classList.toggle("active", key === depth);
++  }
++  for (const key of Object.keys(STAR_DEPTHS)) {
++    const btn = el("button", { type: "button", class: "btn btn-sm toggle-btn", title: STAR_DEPTHS[key].label, text: t("navigator.catalogDepth." + key + "Short") });
++    btn.addEventListener("click", () => {
++      if (currentDepth === key) return;
++      currentDepth = key;
++      setDepthActive(key);
++      engine.loadCatalog(key).then(() => persistAndRender()).catch((e) => console.error("[navigator] catalog load", e));
++    });
++    depthButtons[key] = btn;
++    depthBtns.appendChild(btn);
++  }
++  setDepthActive(currentDepth);
++  wrap.appendChild(depthRow);
++  wrap.appendChild(depthBtns);
++
++  const zoomRow = el("div", { class: "form-row" }, [el("span", { class: "muted small", text: t("navigator.zoom") })]);
++  const zoomSlider = el("input", { type: "range", min: String(ZOOM_MIN), max: String(ZOOM_MAX), step: "0.1", value: String(engine.zoom), style: "flex:1" });
++  zoomSlider.addEventListener("input", () => { engine.zoom = parseFloat(zoomSlider.value); persistAndRender(); });
++  zoomRow.appendChild(zoomSlider);
++  wrap.appendChild(zoomRow);
++  // Kept in sync when zoom changes some other way (wheel, or a future
++  // pinch-zoom) — same "one listener reflects every path" idea as
++  // app.js's own panelvisibility listener for the quicknav buttons.
++  engine.onZoomChange = () => { zoomSlider.value = String(engine.zoom); saveDisplaySettings(client, moduleName, engine); };
++  // Gilles, 2026-10-01: "quand je fais F5 la position du planetarium n'est
++  // pas preservee" - see sky-engine.js's own onRotationChange doc comment.
++  engine.onRotationChange = () => saveDisplaySettings(client, moduleName, engine);
++
++  wrap.appendChild(checkboxRow(t("navigator.constellations"), "showConstellations"));
++  wrap.appendChild(checkboxRow(t("navigator.cardinalPoints"), "showCardinals"));
++  wrap.appendChild(checkboxRow(t("navigator.messierObjects"), "showMessier"));
++  // Gilles, 2026-10-06: "je n'ai pas de coche pour afficher/masquer les
++  // planetes" - genuinely missing (sky-engine.js's own render loop drew
++  // them unconditionally until now, no show* flag existed at all).
++  wrap.appendChild(checkboxRow(t("navigator.planets"), "showPlanets"));
++  wrap.appendChild(checkboxRow(t("navigator.trueHorizon"), "showTrueHorizon"));
++  wrap.appendChild(checkboxRow(t("navigator.equatorialGrid"), "showEquatorialGrid"));
++  wrap.appendChild(checkboxRow(t("navigator.azimuthalGrid"), "showAzimuthalGrid"));
++  wrap.appendChild(checkboxRow(t("navigator.meridian"), "showMeridian"));
++  wrap.appendChild(checkboxRow(t("navigator.milkyWay"), "showMilkyWay"));
++  wrap.appendChild(checkboxRow(t("navigator.ecliptic"), "showEcliptic"));
++  wrap.appendChild(checkboxRow(t("navigator.objectNames"), "showNames"));
++  wrap.appendChild(checkboxRow(t("navigator.mountPosition"), "showMountPosition"));
++  wrap.appendChild(checkboxRow(t("navigator.sensorFov"), "showSensorFov"));
++  wrap.appendChild(checkboxRow(t("navigator.sensorImage"), "showSensorImage"));
++  wrap.appendChild(checkboxRow(t("navigator.dayMode"), "dayMode"));
++
++  // Not a plain checkboxRow() (it also needs to flip the Aladin layer's
++  // own visibility, not just this engine field + a re-render) - Gilles,
++  // 2026-10-13: "ajouter les images de fond 'hips'". See js/hips-
++  // background.js's own header for what this actually turns on/off.
++  const hipsCb = el("input", { type: "checkbox" });
++  hipsCb.checked = engine.showHips;
++  hipsCb.addEventListener("change", () => {
++    engine.showHips = hipsCb.checked;
++    hipsBg.setEnabled(engine.showHips);
++    persistAndRender();
++  });
++  wrap.appendChild(el("label", { class: "form-row", style: "cursor:pointer" }, [hipsCb, el("span", { text: t("navigator.hipsBackground") })]));
++  // Keeps this checkbox in sync if hipsBg.onFailure (buildSkyDome) rolls
++  // engine.showHips back off because Aladin actually failed to load -
++  // same "one listener reflects every path" idea as onZoomChange above.
++  engine.onHipsFailure = () => { hipsCb.checked = false; };
++
++  // Not a plain boolean engine field (it's the string "orthographic"/
++  // "stereographic", see sky-engine.js's own `projection` doc comment) -
++  // checkboxRow() above only knows how to flip a boolean field directly,
++  // so this one gets its own row instead. Gilles, 2026-10-02: "dans les
++  // settings d'affichage prevois un toggle pour afficher en
++  // stereographique/orthographique et implemente le".
++  const projCb = el("input", { type: "checkbox" });
++  projCb.checked = engine.projection === "stereographic";
++  projCb.addEventListener("change", () => {
++    engine.projection = projCb.checked ? "stereographic" : "orthographic";
++    persistAndRender();
++  });
++  wrap.appendChild(el("label", { class: "form-row", style: "cursor:pointer" }, [projCb, el("span", { text: t("navigator.stereographic") })]));
++
++  wrap._dispose = () => { engine.onZoomChange = null; engine.onRotationChange = null; engine.onHipsFailure = null; };
++  return wrap;
++}
++
++// Persisted the same way search-catalog prefs are (navigator.js's
++// SEARCH_CATALOGS_KEY) - a client-side preference with no server round-trip, own
++// localStorage key rather than folding into DISPLAY_SETTINGS_KEY since
++// it's not an engine field at all. Per (backend, module) instance too, same
++// reasoning as DISPLAY_SETTINGS_KEY above. Gilles, 2026-10-21: rows/cols 1-9
++// (default 1), overlap 10-30% (default 20%).
++const MOSAIC_SETTINGS_KEY = "ostcore-ui3.navigator.mosaic";
++function loadMosaicSettings(client, moduleName) {
++  let d = {};
++  try { d = JSON.parse(localStorage.getItem(perInstanceKey(MOSAIC_SETTINGS_KEY, client, moduleName))) || {}; } catch (e) { /* ignore */ }
++  const clamp = (v, lo, hi, dflt) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : dflt);
++  return {
++    rows: clamp(d.rows, 1, 9, 1),
++    cols: clamp(d.cols, 1, 9, 1),
++    overlap: clamp(d.overlap, 10, 30, 20),
++  };
++}
++function saveMosaicSettings(client, moduleName, state) {
++  try { localStorage.setItem(perInstanceKey(MOSAIC_SETTINGS_KEY, client, moduleName), JSON.stringify(state)); } catch (e) { /* ignore */ }
++}
++
++/** The Mosaic definition panel's body - a plain floating panel (draggable,
++ * non-blocking) rather than the blocking modal this started as, so the
++ * grid drawn on the dome (sky-engine.js's own framing-preview block) can
++ * be watched updating live while these fields are adjusted - a modal's own
++ * backdrop would hide the dome entirely regardless of where the dialog box
++ * itself sat, defeating that. */
++export function buildMosaicDefinitionPanel(client, moduleName, engine) {
++  const state = loadMosaicSettings(client, moduleName);
++  const wrap = el("div");
++
++  function numberField(value, min, max) {
++    return el("input", { type: "number", class: "field-input tiny", min: String(min), max: String(max), step: "1", value: String(value) });
++  }
++  const rowsInput = numberField(state.rows, 1, 9);
++  const colsInput = numberField(state.cols, 1, 9);
++  const overlapInput = numberField(state.overlap, 10, 30);
++  const clamp = (v, lo, hi, dflt) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : dflt);
++  function persist() {
++    state.rows = clamp(parseInt(rowsInput.value, 10), 1, 9, 1);
++    state.cols = clamp(parseInt(colsInput.value, 10), 1, 9, 1);
++    state.overlap = clamp(parseInt(overlapInput.value, 10), 10, 30, 20);
++    rowsInput.value = String(state.rows);
++    colsInput.value = String(state.cols);
++    overlapInput.value = String(state.overlap);
++    saveMosaicSettings(client, moduleName, state);
++    // Live update - the mosaic grid itself reads these same three fields
++    // on the engine, not localStorage directly, same pattern as every
++    // other display setting.
++    engine.mosaicRows = state.rows;
++    engine.mosaicCols = state.cols;
++    engine.mosaicOverlapPercent = state.overlap;
++    engine.render();
++  }
++  rowsInput.addEventListener("change", persist);
++  colsInput.addEventListener("change", persist);
++  overlapInput.addEventListener("change", persist);
++
++  wrap.appendChild(el("div", { class: "form-row" }, [
++    el("span", { text: t("navigator.mosaicRows") }), rowsInput,
++    el("span", { text: t("navigator.mosaicCols") }), colsInput,
++  ]));
++  wrap.appendChild(el("div", { class: "form-row" }, [
++    el("span", { text: t("navigator.mosaicOverlap") }), overlapInput, el("span", { text: "%" }),
++  ]));
++
++  wrap._dispose = () => {};
++  return wrap;
++}
++
++// Same shared #bg-layer element imagelayer.js targets for guider/focus/
++// sequencer's own image background - looked up directly here (unlike
++// imagelayer.js's setBgLayer() indirection) since this is the only
++// consumer and there's no boot-time ordering to get right either way.
++
++// app.js's own applyZoom() publishes the "UI size" slider's current value
++// as a real CSS custom property (needed there so #zoom-widget can counter
++// it - see that file's own comment) - reused here as the one clean way to
++// read it without a direct import/coupling to app.js's own module-local
++// state. Gilles, 2026-10-02: "il faudrait que les libelles ... tiennent
++// compte du niveau d'affichage Tt" (that same "UI size" slider) - see
++// sky-engine.js's own `uiZoom` field for what it does with this value.
++function readUiZoom() {
++  const raw = parseFloat(document.documentElement.style.getPropertyValue("--ui-zoom"));
++  return raw > 0 ? raw : 1;
++}
++
++export function buildSkyDome(client, moduleName, onSelect, getTime, onMountUpdate) {
++  const bgLayer = document.getElementById("bg-layer");
++  if (!bgLayer) return { dispose: () => {}, engine: null };
++  bgLayer.classList.add("sky-active");
++  bgLayer.innerHTML = "";
++  // Created before the canvas (js/hips-background.js's own
++  // createHipsBackground() inserts itself as bgLayer's first child
++  // either way, but this keeps the actual DOM order - and therefore the
++  // visual stacking, background behind canvas - obvious at a glance too).
++  const hipsBg = createHipsBackground(bgLayer);
++  const canvas = el("canvas", { id: "sky-canvas" });
++  bgLayer.appendChild(canvas);
++
++  const engine = new SkyEngine(canvas, {
++    onNeedsRender: () => engine.render(),
++    onSelect,
++    getTime,
++    lightUI: document.documentElement.getAttribute("data-theme") === "light",
++    uiZoom: readUiZoom(),
++  });
++  engine.onViewChange = (view) => hipsBg.sync(view);
++  // Rolls the setting back off if Aladin actually failed to load/init
++  // (js/hips-background.js's own onFailure - e.g. WebGL2 unavailable,
++  // confirmed live 2026-10-13 on Chrome specifically) - without this,
++  // engine.showHips (and the settings checkbox) would keep claiming "on"
++  // while render() still skips its own opaque background fill for
++  // nothing, leaving the dome visibly blank instead of just reverting.
++  hipsBg.onFailure = () => {
++    engine.showHips = false;
++    saveDisplaySettings(client, moduleName, engine);
++    engine.render();
++    if (engine.onHipsFailure) engine.onHipsFailure();
++  };
++  // Applied before the catalog/first render below, not in the settings
++  // panel (built later, after this function returns) — so the very first
++  // frame already reflects saved settings instead of a brief flash at the
++  // defaults. buildSettingsPanel() takes it from here for the ongoing
++  // wheel-zoom -> persist wiring (engine.onZoomChange).
++  const savedSettings = loadDisplaySettings(client, moduleName);
++  Object.assign(engine, savedSettings);
++  const savedMosaic = loadMosaicSettings(client, moduleName);
++  engine.mosaicRows = savedMosaic.rows;
++  engine.mosaicCols = savedMosaic.cols;
++  engine.mosaicOverlapPercent = savedMosaic.overlap;
++  hipsBg.setEnabled(engine.showHips);
++  // "leger par defaut, mais parametrable" (Gilles, 2026-09-29) - actually
++  // reads back whichever depth was last chosen (buildSettingsPanel()'s own
++  // selector, added 2026-10-03: "le grand saut ... on passe la taille au
++  // dessus sur les catalogues") instead of hardcoding one regardless. Set
++  // synchronously here (loadCatalog() itself only sets it once the fetch
++  // actually resolves) so buildSettingsPanel() - built right after this
++  // function returns, well before that fetch is likely to have finished -
++  // shows the right depth selected immediately instead of always flashing
++  // the fallback first. That fallback was "light" until Gilles, 2026-10-16,
++  // after settling on the other display-settings defaults: "coche aussi
++  // ... l'affichage deep pour le nombre d'etoiles".
++  const initialDepth = savedSettings.catalogDepth || "deep";
++  engine.catalogDepth = initialDepth;
++  engine.loadCatalog(initialDepth).then(() => engine.render()).catch((e) => console.error("[navigator] catalog load", e));
++
++  // lightUI/uiZoom track the app's own live theme/UI-size, not saved
++  // preferences of their own (unlike the fields loadDisplaySettings()
++  // restores above) — they'd just drift out of sync with the real
++  // setting otherwise. Gilles, 2026-09-30, having switched the app to
++  // light theme: "en mode clair le fond reste noir ... il faut aussi
++  // inverser les couleurs"; 2026-10-02, on the UI-size slider: "il
++  // faudrait que les libelles ... tiennent compte du niveau d'affichage
++  // Tt". The app sets <html data-theme> on toggle and publishes the UI
++  // size as <html>'s own --ui-zoom custom property (both in app.js) -
++  // watch both attributes directly (setProperty() touches the `style`
++  // attribute's own serialised value, which "style" in attributeFilter
++  // does catch).
++  const themeObserver = new MutationObserver(() => {
++    engine.lightUI = document.documentElement.getAttribute("data-theme") === "light";
++    engine.uiZoom = readUiZoom();
++    engine.render();
++  });
++  themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "style"] });
++
++  const ro = new ResizeObserver(() => {
++    const r = bgLayer.getBoundingClientRect();
++    engine.resize(r.width, r.height);
++    engine.render();
++  });
++  ro.observe(bgLayer);
++
++  // Site: prefer the module's own configured "location" (see
++  // giveMeALocation()) - always present once the module is loaded, unlike
++  // gpslocation which depends on an actual GPS sensor being wired up.
++  const unsub = client.subscribe(client.topics.property(moduleName, "location"), (prop) => {
++    const lat = prop && prop.elements.lat && prop.elements.lat.value;
++    const lon = prop && prop.elements.lon && prop.elements.lon.value;
++    const alt = prop && prop.elements.alt && prop.elements.alt.value;
++    if (typeof lat === "number" && typeof lon === "number") {
++      engine.setSite(lat, lon, alt || 0);
++      engine.render();
++    }
++  });
++
++  // Telescope position (Gilles, 2026-10-03: "affiche la position du
++  // telescope (repere orange)") - fed straight from the mount's own
++  // mirrored EQUATORIAL_EOD_COORD (giveMeMountControls(), issue #284;
++  // navigator.cpp's own separate "mountposition" mirror of the same INDI
++  // property was removed as redundant - two OST properties independently
++  // carrying the same RA/DEC on every single update). RA in HOURS,
++  // of-date - see engine.mountRaDeg's own doc comment in sky-engine.js
++  // for why that's a different conversion than everything else here uses;
++  // /15 here mirrors the *15 templates/navigator.js already does the
++  // other way for target.targetra.
++  //
++  // The mirrored property's own key is prefixed with whatever device is
++  // currently configured as "devices.mount" (same convention as every
++  // other giveMeMountControls()-mirrored property) - unlike the old fixed
++  // "mountposition" topic, this re-subscribes whenever that device name
++  // changes instead of assuming a stable one.
++  let mountPosDevice = null;
++  let unsubMountPos = null;
++  function subscribeMountPosition(mountDevice) {
++    if (mountDevice === mountPosDevice) return;
++    if (unsubMountPos) { unsubMountPos(); unsubMountPos = null; }
++    mountPosDevice = mountDevice;
++    if (!mountDevice) return;
++    unsubMountPos = client.subscribe(client.topics.property(moduleName, mountDevice + "EQUATORIAL_EOD_COORD"), (prop) => {
++      const ra = prop && prop.elements.RA && prop.elements.RA.value;
++      const dec = prop && prop.elements.DEC && prop.elements.DEC.value;
++      if (typeof ra === "number" && typeof dec === "number") {
++        engine.mountRaDeg = ra * 15;
++        engine.mountDecDeg = dec;
++        engine.render();
++        if (onMountUpdate) onMountUpdate();
++      }
++      // Keep the "center on mount"/"lock on mount" quicknav buttons' enabled
++      // state current even though this doesn't trigger a module rebuild (see
++      // those entries' own doc comment in mount()'s build()) - a no-op
++      // before they exist yet (first dump, build() hasn't reached
++      // updateQuickNav() yet).
++      const btn = getQuickNavButton("centerOnMount");
++      if (btn) btn.disabled = engine.mountRaDeg === null;
++      const lockBtn = getQuickNavButton("lockOnMount");
++      if (lockBtn) lockBtn.disabled = engine.mountRaDeg === null;
++    });
++  }
++  const unsubDevices = client.subscribe(client.topics.property(moduleName, "devices"), (prop) => {
++    subscribeMountPosition(prop && prop.elements.mount && prop.elements.mount.value);
++  });
++
++  // Sensor field of view (Gilles, 2026-10-03: "le champ du capteur (cadre
++  // rouge)") - the camera-FOV-not-eyepiece decision from this chantier's
++  // own requirements (Gilles, 2026-09-29: "on peut determiner le champ
++  // avec [le GPS, la camera et l'optique]"). `sampling` (arcsec/px) is
++  // always available once camera+optic are configured, independent of any
++  // plate solve - see OST/libs/model/element/common.h's own doc comment
++  // on ImgData::sampling.
++  const unsubImage = client.subscribe(client.topics.property(moduleName, "image"), (prop) => {
++    const img = prop && prop.elements.image && prop.elements.image.value;
++    const sampling = img && img.sampling;
++    if (sampling > 0 && img.width > 0 && img.height > 0) {
++      engine.sensorFovWidthDeg = (img.width * sampling) / 3600;
++      engine.sensorFovHeightDeg = (img.height * sampling) / 3600;
++      // Only meaningful once a plate solve has actually succeeded (see
++      // ImgData::solverOrientation's own doc comment in common.h) -
++      // Gilles, 2026-10-0X: "on ne tient pas compte de l'orientation
++      // (pourtant je te l'ai demande)" - navigator.cpp's own
++      // OnSucessSolve() has populated this since the earlier backend
++      // work in this chantier, it just wasn't read here yet.
++      if (img.issolved) engine.sensorOrientationDeg = img.solverorientation || 0;
++      // The captured JPEG itself, warped into the FOV frame (Gilles,
++      // 2026-10-01: "dans le cadre du capteur de la camera essaie de
++      // m'afficher l'image prise ... toujours en optionnel") - same
++      // urljpeg/urlthumbnail + cache-busting-query-param convention as
++      // js/imagelayer.js's own jpegSrc(), not reused directly since that
++      // one takes a property-element wrapper rather than the already-
++      // unwrapped `img` this handler already has. Gated on issolved, same
++      // as sensorOrientationDeg just above - the frame's own placement
++      // (and therefore where the image would land inside it) is only
++      // trustworthy once solved.
++      if (img.issolved) {
++        const path = img.urljpeg || img.urlthumbnail;
++        if (path) engine.setSensorImage(mediaUrl(client.mediaBaseUrl, path) + "?t=" + Date.now());
++      }
++      engine.render();
++    }
++  });
++
++  // The sky visibly moves even standing still - a light periodic refresh
++  // keeps it live without needing a real interaction. 30s is plenty (the
++  // whole dome shifts ~0.125deg/30s from Earth's rotation, imperceptible
++  // faster than that anyway).
++  const timer = setInterval(() => engine.render(), 30000);
++
++  return {
++    engine,
++    hips: hipsBg,
++    dispose: () => {
++      unsub();
++      unsubDevices();
++      if (unsubMountPos) unsubMountPos();
++      unsubImage();
++      ro.disconnect();
++      themeObserver.disconnect();
++      clearInterval(timer);
++      engine.destroy();
++      hipsBg.dispose();
++      bgLayer.innerHTML = "";
++      bgLayer.classList.remove("sky-active");
++    },
++  };
++}
+diff --git a/front/js/templates/navigator.js b/front/js/templates/navigator.js
+index abd2f003..9c4abe1d 100644
+--- a/front/js/templates/navigator.js
++++ b/front/js/templates/navigator.js
+@@ -1,5 +1,5 @@
+ // templates/navigator.js — bespoke screen for the "navigator" module: the
+-// planetarium sky-dome view (js/sky-engine.js) as the full background,
++// planetarium sky-dome view (js/sky-screen.js) as the full background,
+ // same #bg-layer treatment as guider's own guide-frame image
+ // (js/imagelayer.js) — see notes/NOTES-frontend-ostcore-planetarium.md for
+ // the full chantier context and the decisions this implements:
+@@ -36,12 +36,9 @@
+ import { renderProperty, updateQuickNav, moduleLifecycle, renderActionsPanel, getQuickNavButton } from "../render.js";
+ import { el, iconButton } from "../dom.js";
+ import * as Panels from "../panels.js";
+-import { SkyEngine, ZOOM_MIN, ZOOM_MAX } from "../sky-engine.js";
+-import { createHipsBackground } from "../hips-background.js";
+-import { STAR_DEPTHS } from "../sky-catalog.js";
++import { buildSkyDome, buildSettingsPanel, buildMosaicDefinitionPanel, perInstanceKey } from "../sky-screen.js";
+ import { sunAltitudeCurve, altitudeCurve, mosaicTileCenterRaDec } from "../sky-projection.js";
+ import { t } from "../i18n.js";
+-import { mediaUrl } from "../../core/index.js";
+ import { showToast } from "../toast.js";
+ import { buildMountControlsPanel } from "../mountcontrolpanel.js";
+ 
+@@ -392,263 +389,6 @@ function buildSelectionPanel(client, moduleName, getEngine, getSimTime, setSimTi
+   return { node: wrap, onSelect, onTimeChange };
+ }
+ 
+-// Per (backend, module) instance, not one global key like the theme/UI-zoom
+-// widgets elsewhere in this app - those are genuine app-wide prefs, this is
+-// an instrument/view's own presentation state, and two backends can each
+-// load their own "Navigator" instance (Gilles, 2026-11-05, after catching
+-// one backend's display settings bleeding into another's: "il faut tout
+-// individualiser, etancheite totale"). perInstanceKey() below builds the
+-// composite key (same "<backendId>::<moduleName>" shape Panels.setScope()/
+-// panels.js's own per-panel layout keys already use).
+-// saveDisplaySettings() takes the engine itself (reads its current fields)
+-// so *every* path that changes a setting — the panel's own checkboxes/
+-// slider, but also the canvas's own wheel-zoom (Gilles, 2026-09-30: "le
+-// niveau de zoom ne persiste pas" — wheel-zoom went through sky-engine.js's
+-// own _onWheel(), which never called back into this file's save logic at
+-// all) — can call the exact same function instead of two copies drifting
+-// apart.
+-function perInstanceKey(prefix, client, moduleName) { return `${prefix}:${client.backendId}::${moduleName}`; }
+-const DISPLAY_SETTINGS_KEY = "ostcore-ui3.navigator.display";
+-function loadDisplaySettings(client, moduleName) {
+-  try { return JSON.parse(localStorage.getItem(perInstanceKey(DISPLAY_SETTINGS_KEY, client, moduleName))) || {}; } catch (e) { return {}; }
+-}
+-function saveDisplaySettings(client, moduleName, engine) {
+-  try {
+-    localStorage.setItem(perInstanceKey(DISPLAY_SETTINGS_KEY, client, moduleName), JSON.stringify({
+-      showConstellations: engine.showConstellations,
+-      showCardinals: engine.showCardinals,
+-      showMessier: engine.showMessier,
+-      showPlanets: engine.showPlanets,
+-      showTrueHorizon: engine.showTrueHorizon,
+-      showEquatorialGrid: engine.showEquatorialGrid,
+-      showAzimuthalGrid: engine.showAzimuthalGrid,
+-      showMeridian: engine.showMeridian,
+-      showMilkyWay: engine.showMilkyWay,
+-      showEcliptic: engine.showEcliptic,
+-      showNames: engine.showNames,
+-      showMountPosition: engine.showMountPosition,
+-      showSensorFov: engine.showSensorFov,
+-      showSensorImage: engine.showSensorImage,
+-      showHips: engine.showHips,
+-      dayMode: engine.dayMode,
+-      zoom: engine.zoom,
+-      rotation: engine.rotation, // pan/trackball state - a plain {w,x,y,z} quaternion, see js/quaternion.js
+-      projection: engine.projection,
+-      catalogDepth: engine.catalogDepth,
+-    }));
+-  } catch (e) { /* ignore */ }
+-}
+-
+-/** The "Settings" panel's body — Gilles, 2026-09-30: "ajoute un bouton
+- * 'reglages' ... qui ouvre une fenetre pour personnaliser l'affichage
+- * (reperes, horizon, niveau de zoom, jour/nuit)". Plain checkboxes/slider
+- * directly flipping js/sky-engine.js's own public display-setting fields
+- * and calling render() again — no server round-trip, this is purely
+- * client-side presentation, so it's persisted to localStorage instead
+- * (same pattern as the theme/UI-zoom widgets). Saved settings are already
+- * applied to `engine` by buildSkyDome() before this is even called (so the
+- * very first render is correct, not a flash-then-jump) — this only needs
+- * to reflect that starting state in the controls themselves. */
+-function buildSettingsPanel(client, moduleName, engine, hipsBg) {
+-  const wrap = el("div");
+-
+-  function persistAndRender() {
+-    saveDisplaySettings(client, moduleName, engine);
+-    engine.render();
+-  }
+-
+-  function checkboxRow(label, key) {
+-    const cb = el("input", { type: "checkbox" });
+-    cb.checked = engine[key];
+-    cb.addEventListener("change", () => { engine[key] = cb.checked; persistAndRender(); });
+-    return el("label", { class: "form-row", style: "cursor:pointer" }, [cb, el("span", { text: label })]);
+-  }
+-
+-  // Star catalog depth - Gilles, 2026-09-29: "leger par defaut, mais
+-  // parametrable par l'utilisateur - donc prevoir tous les catalogues
+-  // possibles des le depart" (the actual selector was deferred until now:
+-  // 2026-10-03, "le grand saut : on augmente la densite, on passe la
+-  // taille au dessus sur les catalogues", after which sky-catalog.js
+-  // gained the "full" depth this exposes).
+-  //
+-  // A native <select> here (Gilles, 2026-10-06, mobile/touch
+-  // specifically: "je n'arrive pas a modifier le 'star catalog'") went
+-  // through two real fixes - moving it above the long checkbox list
+-  // (it needed an in-panel scroll to reach, "il faut scroller pour
+-  // l'atteindre") - that still didn't help ("Ko sur le probleme ...
+-  // aucun progres"). The actual wall: desktop Chrome's own touch/device
+-  // emulation (everything this project can test against) still renders a
+-  // <select> as the DESKTOP in-page dropdown - real mobile Chrome/Android
+-  // WebView instead opens an OS-level native picker, a genuinely
+-  // different code path no amount of viewport/touch-event emulation ever
+-  // exercises. Every "it works" result this session got was from testing
+-  // the wrong implementation entirely.
+-  //
+-  // Replaced with a plain 3-button toggle group instead of chasing an
+-  // unreproducible native-picker bug further - same "des boutons plutot
+-  // que des cases a cocher/puces" convention this project already uses
+-  // for booleans (checkboxRow() above), now extended to this one other
+-  // small closed set. No native OS control involved at all, so there's no
+-  // platform-specific picker behavior left to break.
+-  const depthRow = el("div", { class: "form-row" }, [el("span", { class: "muted small", text: t("navigator.catalogDepth") })]);
+-  const depthBtns = el("div", { class: "form-row" });
+-  const depthButtons = {};
+-  let currentDepth = engine.catalogDepth || "light";
+-  function setDepthActive(depth) {
+-    for (const key of Object.keys(depthButtons)) depthButtons[key].classList.toggle("active", key === depth);
+-  }
+-  for (const key of Object.keys(STAR_DEPTHS)) {
+-    const btn = el("button", { type: "button", class: "btn btn-sm toggle-btn", title: STAR_DEPTHS[key].label, text: t("navigator.catalogDepth." + key + "Short") });
+-    btn.addEventListener("click", () => {
+-      if (currentDepth === key) return;
+-      currentDepth = key;
+-      setDepthActive(key);
+-      engine.loadCatalog(key).then(() => persistAndRender()).catch((e) => console.error("[navigator] catalog load", e));
+-    });
+-    depthButtons[key] = btn;
+-    depthBtns.appendChild(btn);
+-  }
+-  setDepthActive(currentDepth);
+-  wrap.appendChild(depthRow);
+-  wrap.appendChild(depthBtns);
+-
+-  const zoomRow = el("div", { class: "form-row" }, [el("span", { class: "muted small", text: t("navigator.zoom") })]);
+-  const zoomSlider = el("input", { type: "range", min: String(ZOOM_MIN), max: String(ZOOM_MAX), step: "0.1", value: String(engine.zoom), style: "flex:1" });
+-  zoomSlider.addEventListener("input", () => { engine.zoom = parseFloat(zoomSlider.value); persistAndRender(); });
+-  zoomRow.appendChild(zoomSlider);
+-  wrap.appendChild(zoomRow);
+-  // Kept in sync when zoom changes some other way (wheel, or a future
+-  // pinch-zoom) — same "one listener reflects every path" idea as
+-  // app.js's own panelvisibility listener for the quicknav buttons.
+-  engine.onZoomChange = () => { zoomSlider.value = String(engine.zoom); saveDisplaySettings(client, moduleName, engine); };
+-  // Gilles, 2026-10-01: "quand je fais F5 la position du planetarium n'est
+-  // pas preservee" - see sky-engine.js's own onRotationChange doc comment.
+-  engine.onRotationChange = () => saveDisplaySettings(client, moduleName, engine);
+-
+-  wrap.appendChild(checkboxRow(t("navigator.constellations"), "showConstellations"));
+-  wrap.appendChild(checkboxRow(t("navigator.cardinalPoints"), "showCardinals"));
+-  wrap.appendChild(checkboxRow(t("navigator.messierObjects"), "showMessier"));
+-  // Gilles, 2026-10-06: "je n'ai pas de coche pour afficher/masquer les
+-  // planetes" - genuinely missing (sky-engine.js's own render loop drew
+-  // them unconditionally until now, no show* flag existed at all).
+-  wrap.appendChild(checkboxRow(t("navigator.planets"), "showPlanets"));
+-  wrap.appendChild(checkboxRow(t("navigator.trueHorizon"), "showTrueHorizon"));
+-  wrap.appendChild(checkboxRow(t("navigator.equatorialGrid"), "showEquatorialGrid"));
+-  wrap.appendChild(checkboxRow(t("navigator.azimuthalGrid"), "showAzimuthalGrid"));
+-  wrap.appendChild(checkboxRow(t("navigator.meridian"), "showMeridian"));
+-  wrap.appendChild(checkboxRow(t("navigator.milkyWay"), "showMilkyWay"));
+-  wrap.appendChild(checkboxRow(t("navigator.ecliptic"), "showEcliptic"));
+-  wrap.appendChild(checkboxRow(t("navigator.objectNames"), "showNames"));
+-  wrap.appendChild(checkboxRow(t("navigator.mountPosition"), "showMountPosition"));
+-  wrap.appendChild(checkboxRow(t("navigator.sensorFov"), "showSensorFov"));
+-  wrap.appendChild(checkboxRow(t("navigator.sensorImage"), "showSensorImage"));
+-  wrap.appendChild(checkboxRow(t("navigator.dayMode"), "dayMode"));
+-
+-  // Not a plain checkboxRow() (it also needs to flip the Aladin layer's
+-  // own visibility, not just this engine field + a re-render) - Gilles,
+-  // 2026-10-13: "ajouter les images de fond 'hips'". See js/hips-
+-  // background.js's own header for what this actually turns on/off.
+-  const hipsCb = el("input", { type: "checkbox" });
+-  hipsCb.checked = engine.showHips;
+-  hipsCb.addEventListener("change", () => {
+-    engine.showHips = hipsCb.checked;
+-    hipsBg.setEnabled(engine.showHips);
+-    persistAndRender();
+-  });
+-  wrap.appendChild(el("label", { class: "form-row", style: "cursor:pointer" }, [hipsCb, el("span", { text: t("navigator.hipsBackground") })]));
+-  // Keeps this checkbox in sync if hipsBg.onFailure (buildSkyDome) rolls
+-  // engine.showHips back off because Aladin actually failed to load -
+-  // same "one listener reflects every path" idea as onZoomChange above.
+-  engine.onHipsFailure = () => { hipsCb.checked = false; };
+-
+-  // Not a plain boolean engine field (it's the string "orthographic"/
+-  // "stereographic", see sky-engine.js's own `projection` doc comment) -
+-  // checkboxRow() above only knows how to flip a boolean field directly,
+-  // so this one gets its own row instead. Gilles, 2026-10-02: "dans les
+-  // settings d'affichage prevois un toggle pour afficher en
+-  // stereographique/orthographique et implemente le".
+-  const projCb = el("input", { type: "checkbox" });
+-  projCb.checked = engine.projection === "stereographic";
+-  projCb.addEventListener("change", () => {
+-    engine.projection = projCb.checked ? "stereographic" : "orthographic";
+-    persistAndRender();
+-  });
+-  wrap.appendChild(el("label", { class: "form-row", style: "cursor:pointer" }, [projCb, el("span", { text: t("navigator.stereographic") })]));
+-
+-  wrap._dispose = () => { engine.onZoomChange = null; engine.onRotationChange = null; engine.onHipsFailure = null; };
+-  return wrap;
+-}
+-
+-// Persisted the same way search-catalog prefs are (SEARCH_CATALOGS_KEY
+-// above) - a client-side preference with no server round-trip, own
+-// localStorage key rather than folding into DISPLAY_SETTINGS_KEY since
+-// it's not an engine field at all. Per (backend, module) instance too, same
+-// reasoning as DISPLAY_SETTINGS_KEY above. Gilles, 2026-10-21: rows/cols 1-9
+-// (default 1), overlap 10-30% (default 20%).
+-const MOSAIC_SETTINGS_KEY = "ostcore-ui3.navigator.mosaic";
+-function loadMosaicSettings(client, moduleName) {
+-  let d = {};
+-  try { d = JSON.parse(localStorage.getItem(perInstanceKey(MOSAIC_SETTINGS_KEY, client, moduleName))) || {}; } catch (e) { /* ignore */ }
+-  const clamp = (v, lo, hi, dflt) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : dflt);
+-  return {
+-    rows: clamp(d.rows, 1, 9, 1),
+-    cols: clamp(d.cols, 1, 9, 1),
+-    overlap: clamp(d.overlap, 10, 30, 20),
+-  };
+-}
+-function saveMosaicSettings(client, moduleName, state) {
+-  try { localStorage.setItem(perInstanceKey(MOSAIC_SETTINGS_KEY, client, moduleName), JSON.stringify(state)); } catch (e) { /* ignore */ }
+-}
+-
+-/** The Mosaic definition panel's body - a plain floating panel (draggable,
+- * non-blocking) rather than the blocking modal this started as, so the
+- * grid drawn on the dome (sky-engine.js's own framing-preview block) can
+- * be watched updating live while these fields are adjusted - a modal's own
+- * backdrop would hide the dome entirely regardless of where the dialog box
+- * itself sat, defeating that. */
+-function buildMosaicDefinitionPanel(client, moduleName, engine) {
+-  const state = loadMosaicSettings(client, moduleName);
+-  const wrap = el("div");
+-
+-  function numberField(value, min, max) {
+-    return el("input", { type: "number", class: "field-input tiny", min: String(min), max: String(max), step: "1", value: String(value) });
+-  }
+-  const rowsInput = numberField(state.rows, 1, 9);
+-  const colsInput = numberField(state.cols, 1, 9);
+-  const overlapInput = numberField(state.overlap, 10, 30);
+-  const clamp = (v, lo, hi, dflt) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : dflt);
+-  function persist() {
+-    state.rows = clamp(parseInt(rowsInput.value, 10), 1, 9, 1);
+-    state.cols = clamp(parseInt(colsInput.value, 10), 1, 9, 1);
+-    state.overlap = clamp(parseInt(overlapInput.value, 10), 10, 30, 20);
+-    rowsInput.value = String(state.rows);
+-    colsInput.value = String(state.cols);
+-    overlapInput.value = String(state.overlap);
+-    saveMosaicSettings(client, moduleName, state);
+-    // Live update - the mosaic grid itself reads these same three fields
+-    // on the engine, not localStorage directly, same pattern as every
+-    // other display setting.
+-    engine.mosaicRows = state.rows;
+-    engine.mosaicCols = state.cols;
+-    engine.mosaicOverlapPercent = state.overlap;
+-    engine.render();
+-  }
+-  rowsInput.addEventListener("change", persist);
+-  colsInput.addEventListener("change", persist);
+-  overlapInput.addEventListener("change", persist);
+-
+-  wrap.appendChild(el("div", { class: "form-row" }, [
+-    el("span", { text: t("navigator.mosaicRows") }), rowsInput,
+-    el("span", { text: t("navigator.mosaicCols") }), colsInput,
+-  ]));
+-  wrap.appendChild(el("div", { class: "form-row" }, [
+-    el("span", { text: t("navigator.mosaicOverlap") }), overlapInput, el("span", { text: "%" }),
+-  ]));
+-
+-  wrap._dispose = () => {};
+-  return wrap;
+-}
+-
+ // ---- search panel + catalog-selection modal (Gilles, 2026-10-06) --------
+ //
+ // "Fonction de recherche multicriteres ... nouveau bouton 'search' ...
+@@ -894,232 +634,6 @@ function buildSearchPanel(client, moduleName, engine, onSelect) {
+   return wrap;
+ }
+ 
+-// Same shared #bg-layer element imagelayer.js targets for guider/focus/
+-// sequencer's own image background - looked up directly here (unlike
+-// imagelayer.js's setBgLayer() indirection) since this is the only
+-// consumer and there's no boot-time ordering to get right either way.
+-
+-// app.js's own applyZoom() publishes the "UI size" slider's current value
+-// as a real CSS custom property (needed there so #zoom-widget can counter
+-// it - see that file's own comment) - reused here as the one clean way to
+-// read it without a direct import/coupling to app.js's own module-local
+-// state. Gilles, 2026-10-02: "il faudrait que les libelles ... tiennent
+-// compte du niveau d'affichage Tt" (that same "UI size" slider) - see
+-// sky-engine.js's own `uiZoom` field for what it does with this value.
+-function readUiZoom() {
+-  const raw = parseFloat(document.documentElement.style.getPropertyValue("--ui-zoom"));
+-  return raw > 0 ? raw : 1;
+-}
+-
+-function buildSkyDome(client, moduleName, onSelect, getTime, onMountUpdate) {
+-  const bgLayer = document.getElementById("bg-layer");
+-  if (!bgLayer) return { dispose: () => {}, engine: null };
+-  bgLayer.classList.add("sky-active");
+-  bgLayer.innerHTML = "";
+-  // Created before the canvas (js/hips-background.js's own
+-  // createHipsBackground() inserts itself as bgLayer's first child
+-  // either way, but this keeps the actual DOM order - and therefore the
+-  // visual stacking, background behind canvas - obvious at a glance too).
+-  const hipsBg = createHipsBackground(bgLayer);
+-  const canvas = el("canvas", { id: "sky-canvas" });
+-  bgLayer.appendChild(canvas);
+-
+-  const engine = new SkyEngine(canvas, {
+-    onNeedsRender: () => engine.render(),
+-    onSelect,
+-    getTime,
+-    lightUI: document.documentElement.getAttribute("data-theme") === "light",
+-    uiZoom: readUiZoom(),
+-  });
+-  engine.onViewChange = (view) => hipsBg.sync(view);
+-  // Rolls the setting back off if Aladin actually failed to load/init
+-  // (js/hips-background.js's own onFailure - e.g. WebGL2 unavailable,
+-  // confirmed live 2026-10-13 on Chrome specifically) - without this,
+-  // engine.showHips (and the settings checkbox) would keep claiming "on"
+-  // while render() still skips its own opaque background fill for
+-  // nothing, leaving the dome visibly blank instead of just reverting.
+-  hipsBg.onFailure = () => {
+-    engine.showHips = false;
+-    saveDisplaySettings(client, moduleName, engine);
+-    engine.render();
+-    if (engine.onHipsFailure) engine.onHipsFailure();
+-  };
+-  // Applied before the catalog/first render below, not in the settings
+-  // panel (built later, after this function returns) — so the very first
+-  // frame already reflects saved settings instead of a brief flash at the
+-  // defaults. buildSettingsPanel() takes it from here for the ongoing
+-  // wheel-zoom -> persist wiring (engine.onZoomChange).
+-  const savedSettings = loadDisplaySettings(client, moduleName);
+-  Object.assign(engine, savedSettings);
+-  const savedMosaic = loadMosaicSettings(client, moduleName);
+-  engine.mosaicRows = savedMosaic.rows;
+-  engine.mosaicCols = savedMosaic.cols;
+-  engine.mosaicOverlapPercent = savedMosaic.overlap;
+-  hipsBg.setEnabled(engine.showHips);
+-  // "leger par defaut, mais parametrable" (Gilles, 2026-09-29) - actually
+-  // reads back whichever depth was last chosen (buildSettingsPanel()'s own
+-  // selector, added 2026-10-03: "le grand saut ... on passe la taille au
+-  // dessus sur les catalogues") instead of hardcoding one regardless. Set
+-  // synchronously here (loadCatalog() itself only sets it once the fetch
+-  // actually resolves) so buildSettingsPanel() - built right after this
+-  // function returns, well before that fetch is likely to have finished -
+-  // shows the right depth selected immediately instead of always flashing
+-  // the fallback first. That fallback was "light" until Gilles, 2026-10-16,
+-  // after settling on the other display-settings defaults: "coche aussi
+-  // ... l'affichage deep pour le nombre d'etoiles".
+-  const initialDepth = savedSettings.catalogDepth || "deep";
+-  engine.catalogDepth = initialDepth;
+-  engine.loadCatalog(initialDepth).then(() => engine.render()).catch((e) => console.error("[navigator] catalog load", e));
+-
+-  // lightUI/uiZoom track the app's own live theme/UI-size, not saved
+-  // preferences of their own (unlike the fields loadDisplaySettings()
+-  // restores above) — they'd just drift out of sync with the real
+-  // setting otherwise. Gilles, 2026-09-30, having switched the app to
+-  // light theme: "en mode clair le fond reste noir ... il faut aussi
+-  // inverser les couleurs"; 2026-10-02, on the UI-size slider: "il
+-  // faudrait que les libelles ... tiennent compte du niveau d'affichage
+-  // Tt". The app sets <html data-theme> on toggle and publishes the UI
+-  // size as <html>'s own --ui-zoom custom property (both in app.js) -
+-  // watch both attributes directly (setProperty() touches the `style`
+-  // attribute's own serialised value, which "style" in attributeFilter
+-  // does catch).
+-  const themeObserver = new MutationObserver(() => {
+-    engine.lightUI = document.documentElement.getAttribute("data-theme") === "light";
+-    engine.uiZoom = readUiZoom();
+-    engine.render();
+-  });
+-  themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "style"] });
+-
+-  const ro = new ResizeObserver(() => {
+-    const r = bgLayer.getBoundingClientRect();
+-    engine.resize(r.width, r.height);
+-    engine.render();
+-  });
+-  ro.observe(bgLayer);
+-
+-  // Site: prefer the module's own configured "location" (see
+-  // giveMeALocation()) - always present once the module is loaded, unlike
+-  // gpslocation which depends on an actual GPS sensor being wired up.
+-  const unsub = client.subscribe(client.topics.property(moduleName, "location"), (prop) => {
+-    const lat = prop && prop.elements.lat && prop.elements.lat.value;
+-    const lon = prop && prop.elements.lon && prop.elements.lon.value;
+-    const alt = prop && prop.elements.alt && prop.elements.alt.value;
+-    if (typeof lat === "number" && typeof lon === "number") {
+-      engine.setSite(lat, lon, alt || 0);
+-      engine.render();
+-    }
+-  });
+-
+-  // Telescope position (Gilles, 2026-10-03: "affiche la position du
+-  // telescope (repere orange)") - fed straight from the mount's own
+-  // mirrored EQUATORIAL_EOD_COORD (giveMeMountControls(), issue #284;
+-  // navigator.cpp's own separate "mountposition" mirror of the same INDI
+-  // property was removed as redundant - two OST properties independently
+-  // carrying the same RA/DEC on every single update). RA in HOURS,
+-  // of-date - see engine.mountRaDeg's own doc comment in sky-engine.js
+-  // for why that's a different conversion than everything else here uses;
+-  // /15 here mirrors the *15 templates/navigator.js already does the
+-  // other way for target.targetra.
+-  //
+-  // The mirrored property's own key is prefixed with whatever device is
+-  // currently configured as "devices.mount" (same convention as every
+-  // other giveMeMountControls()-mirrored property) - unlike the old fixed
+-  // "mountposition" topic, this re-subscribes whenever that device name
+-  // changes instead of assuming a stable one.
+-  let mountPosDevice = null;
+-  let unsubMountPos = null;
+-  function subscribeMountPosition(mountDevice) {
+-    if (mountDevice === mountPosDevice) return;
+-    if (unsubMountPos) { unsubMountPos(); unsubMountPos = null; }
+-    mountPosDevice = mountDevice;
+-    if (!mountDevice) return;
+-    unsubMountPos = client.subscribe(client.topics.property(moduleName, mountDevice + "EQUATORIAL_EOD_COORD"), (prop) => {
+-      const ra = prop && prop.elements.RA && prop.elements.RA.value;
+-      const dec = prop && prop.elements.DEC && prop.elements.DEC.value;
+-      if (typeof ra === "number" && typeof dec === "number") {
+-        engine.mountRaDeg = ra * 15;
+-        engine.mountDecDeg = dec;
+-        engine.render();
+-        if (onMountUpdate) onMountUpdate();
+-      }
+-      // Keep the "center on mount"/"lock on mount" quicknav buttons' enabled
+-      // state current even though this doesn't trigger a module rebuild (see
+-      // those entries' own doc comment in mount()'s build()) - a no-op
+-      // before they exist yet (first dump, build() hasn't reached
+-      // updateQuickNav() yet).
+-      const btn = getQuickNavButton("centerOnMount");
+-      if (btn) btn.disabled = engine.mountRaDeg === null;
+-      const lockBtn = getQuickNavButton("lockOnMount");
+-      if (lockBtn) lockBtn.disabled = engine.mountRaDeg === null;
+-    });
+-  }
+-  const unsubDevices = client.subscribe(client.topics.property(moduleName, "devices"), (prop) => {
+-    subscribeMountPosition(prop && prop.elements.mount && prop.elements.mount.value);
+-  });
+-
+-  // Sensor field of view (Gilles, 2026-10-03: "le champ du capteur (cadre
+-  // rouge)") - the camera-FOV-not-eyepiece decision from this chantier's
+-  // own requirements (Gilles, 2026-09-29: "on peut determiner le champ
+-  // avec [le GPS, la camera et l'optique]"). `sampling` (arcsec/px) is
+-  // always available once camera+optic are configured, independent of any
+-  // plate solve - see OST/libs/model/element/common.h's own doc comment
+-  // on ImgData::sampling.
+-  const unsubImage = client.subscribe(client.topics.property(moduleName, "image"), (prop) => {
+-    const img = prop && prop.elements.image && prop.elements.image.value;
+-    const sampling = img && img.sampling;
+-    if (sampling > 0 && img.width > 0 && img.height > 0) {
+-      engine.sensorFovWidthDeg = (img.width * sampling) / 3600;
+-      engine.sensorFovHeightDeg = (img.height * sampling) / 3600;
+-      // Only meaningful once a plate solve has actually succeeded (see
+-      // ImgData::solverOrientation's own doc comment in common.h) -
+-      // Gilles, 2026-10-0X: "on ne tient pas compte de l'orientation
+-      // (pourtant je te l'ai demande)" - navigator.cpp's own
+-      // OnSucessSolve() has populated this since the earlier backend
+-      // work in this chantier, it just wasn't read here yet.
+-      if (img.issolved) engine.sensorOrientationDeg = img.solverorientation || 0;
+-      // The captured JPEG itself, warped into the FOV frame (Gilles,
+-      // 2026-10-01: "dans le cadre du capteur de la camera essaie de
+-      // m'afficher l'image prise ... toujours en optionnel") - same
+-      // urljpeg/urlthumbnail + cache-busting-query-param convention as
+-      // js/imagelayer.js's own jpegSrc(), not reused directly since that
+-      // one takes a property-element wrapper rather than the already-
+-      // unwrapped `img` this handler already has. Gated on issolved, same
+-      // as sensorOrientationDeg just above - the frame's own placement
+-      // (and therefore where the image would land inside it) is only
+-      // trustworthy once solved.
+-      if (img.issolved) {
+-        const path = img.urljpeg || img.urlthumbnail;
+-        if (path) engine.setSensorImage(mediaUrl(client.mediaBaseUrl, path) + "?t=" + Date.now());
+-      }
+-      engine.render();
+-    }
+-  });
+-
+-  // The sky visibly moves even standing still - a light periodic refresh
+-  // keeps it live without needing a real interaction. 30s is plenty (the
+-  // whole dome shifts ~0.125deg/30s from Earth's rotation, imperceptible
+-  // faster than that anyway).
+-  const timer = setInterval(() => engine.render(), 30000);
+-
+-  return {
+-    engine,
+-    hips: hipsBg,
+-    dispose: () => {
+-      unsub();
+-      unsubDevices();
+-      if (unsubMountPos) unsubMountPos();
+-      unsubImage();
+-      ro.disconnect();
+-      themeObserver.disconnect();
+-      clearInterval(timer);
+-      engine.destroy();
+-      hipsBg.dispose();
+-      bgLayer.innerHTML = "";
+-      bgLayer.classList.remove("sky-active");
+-    },
+-  };
+-}
+-
+ export function mount(client, moduleName) {
+   Panels.setScope(client.backendId + "::" + moduleName);
+   Panels.clear();
+-- 
+2.53.0
+

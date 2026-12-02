@@ -1,0 +1,331 @@
+From 02080a9ce5ce4b9f80c5a44ec0539c27d6441e91 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Mon, 9 Nov 2026 06:14:02 +0100
+Subject: [PATCH] front: open the sky from the GlobalDatastore, without a
+ navigator
+
+Problem: a page reaches the planetarium only through a navigator's screen.
+
+Root cause: the sky screen was built for navigator's properties only, and
+no view opens it otherwise.
+
+Fix: a new view, `__sky`, always reachable from the module bar, built on
+js/templates/sky.js: js/sky-screen.js's dome reading the GlobalDatastore's
+mountposition and location, no navigator imported, no goto, search nor
+sensor frame offered. The marker follows the real position and appears only
+when one is received; the sky follows the GPS's time when there is one
+(advancing between its updates), the browser's otherwise; the location is
+chosen there.
+
+Verification: tests/sky_proof.py, criteria 8 to 13. Without this patch the page has no Sky entry (criterion 8, trial run
+4657); breaking the screen's own lines turns criteria 9 to 13 red in the
+same run.
+
+Rebased on 2579a243: the base's sky reads a navigator's mount from
+its mirrored <mount>EQUATORIAL_EOD_COORD (aa1a7f63, the navigator's
+mountposition removed). The GlobalDatastore's mountposition (L14.2) is
+read beside it, its withdrawal taking away only a position it gave.
+
+Lot: L14
+Depends on: L15.1 15-front-on-demand/01-screens-on-demand.patch (the registry's load())
+Depends on: L15.2 15-front-on-demand/02-sky-screen.patch
+Depends on: L14.2 14-sky-without-navigator/02-mount-position.patch
+Depends on: L14.3 14-sky-without-navigator/03-location-chosen.patch
+Depends on: L14.5 14-sky-without-navigator/05-gps-time.patch
+---
+ front/js/app.js             | 17 +++++--
+ front/js/i18n.js            |  8 ++++
+ front/js/sky-screen.js      | 38 +++++++++++++--
+ front/js/templates/index.js |  3 ++
+ front/js/templates/sky.js   | 92 +++++++++++++++++++++++++++++++++++++
+ front/js/views.js           |  9 ++++
+ 6 files changed, 159 insertions(+), 8 deletions(-)
+ create mode 100644 front/js/templates/sky.js
+
+diff --git a/front/js/app.js b/front/js/app.js
+index e17922c9..3d75042f 100644
+--- a/front/js/app.js
++++ b/front/js/app.js
+@@ -562,7 +562,7 @@ function isModuleView() {
+   // kept here only so a value saved before this change doesn't get
+   // treated as a real module name for the one render before the modules()
+   // bounce-to-home below self-heals it.
+-  return activeView && activeView !== "__home" && activeView !== "__controller";
++  return activeView && activeView !== "__home" && activeView !== "__controller" && activeView !== "__sky";
+ }
+ 
+ // Swaps the single quicknav button between "hide all" and "reorganize"
+@@ -781,7 +781,11 @@ function renderContentNow() {
+   Panels.clear();
+   dockedViewEl.innerHTML = "";
+ 
+-  const isModule = isModuleView();
++  // The sky without a navigator (templates/sky.js): a screen and its floating
++  // panels like a module's, with no module behind it - the focused backend's,
++  // whose GlobalDatastore it reads.
++  const isSky = activeView === "__sky";
++  const isModule = isModuleView() || isSky;
+ 
+   // A bespoke template (templates/index.js) wins over the generic,
+   // level1-grouped renderer when infos.template names one we have — see
+@@ -799,7 +803,7 @@ function renderContentNow() {
+   // inchangé" direction), never a mix.
+   const fc = isModule ? focusedClient() : null;
+   const mod = isModule && fc && fc.get(fc.topics.module(activeView));
+-  const wanted = isModule && fc && !getDisableTemplates(fc.backendId, activeView) && mod && templates.has(mod.infos.template) ? mod.infos.template : null;
++  const wanted = isSky ? (fc ? "sky" : null) : isModule && fc && !getDisableTemplates(fc.backendId, activeView) && mod && templates.has(mod.infos.template) ? mod.infos.template : null;
+   // Nothing of a screen can be read before it has arrived - DOCKED and
+   // PANEL_LAYOUT below no more than mount() - so nothing is mounted until
+   // then. One that can't load falls to the generic renderer, with a notice
+@@ -866,7 +870,7 @@ function renderContentNow() {
+     // buildParamsPanel's own onTemplateToggle below, for a bespoke
+     // template that embeds the disable-templates checkbox itself
+     // (globaldatastore.js, which has no Parameters box to put it in).
+-    const result = bespoke ? bespoke.mount(fc, activeView, renderContentNow) : renderModuleView(fc, activeView);
++    const result = bespoke ? bespoke.mount(fc, activeView, renderContentNow) : isSky ? { dispose: () => {} } : renderModuleView(fc, activeView);
+     if (docked) dockedViewEl.appendChild(result.node);
+     const notice = failed ? showScreenFailedNotice(wanted) : null;
+     // A cleared cache or a module opened for the very first time starts
+@@ -1167,6 +1171,9 @@ function addBackend(host, ssl) {
+       maybeAutoOpenSettingsDialog();
+       if (id !== activeBackendId) return;
+       applyFocusedConnStatus();
++      // The sky reads this backend's GlobalDatastore: gone with it, back to
++      // Home, as a module view is once its module list empties (below).
++      if (s !== "connected" && activeView === "__sky") selectView(id, "__home");
+       // Nothing else to do here on a drop - connection.js now clears this
+       // backend's whole datastore on every close (2026-11-05), so the
+       // modules() subscription right below sees an empty list and its own
+@@ -1253,7 +1260,7 @@ function addBackend(host, ssl) {
+         // A stale "__controller" (saved before settings became a modal)
+         // falls through to the "__home" default below, same as any other
+         // no-longer-valid value.
+-        const stillThere = last === "__home" || client.get(client.topics.modules()).includes(last);
++        const stillThere = last === "__home" || last === "__sky" || client.get(client.topics.modules()).includes(last);
+         selectView(id, stillThere ? last : "__home");
+       } else if (id === activeBackendId) {
+         applyFocusedGrantUI();
+diff --git a/front/js/i18n.js b/front/js/i18n.js
+index e02cfe4e..55c979f2 100644
+--- a/front/js/i18n.js
++++ b/front/js/i18n.js
+@@ -258,6 +258,14 @@ const STRINGS = {
+   "navigator.star": { en: "Star", fr: "Étoile", de: "Stern", it: "Stella", es: "Estrella" },
+   "navigator.dso": { en: "DSO", fr: "OCP", de: "DSO", it: "OCP", es: "OCP" },
+   "navigator.point": { en: "Point", fr: "Point", de: "Punkt", it: "Punto", es: "Punto" },
++  "views.sky": { en: "Sky", fr: "Ciel", de: "Himmel", it: "Cielo", es: "Cielo" },
++  "sky.location": { en: "Location", fr: "Lieu", de: "Standort", it: "Luogo", es: "Lugar" },
++  "sky.locationHint": { en: "Places are managed under Global data, in the Locations grid.", fr: "Les lieux se gèrent dans Global data, grille Locations.", de: "Orte werden unter Global data, Tabelle Locations, verwaltet.", it: "I luoghi si gestiscono in Global data, tabella Locations.", es: "Los lugares se gestionan en Global data, tabla Locations." },
++  "sky.devices": { en: "Mount and GPS", fr: "Monture et GPS", de: "Montierung und GPS", it: "Montatura e GPS", es: "Montura y GPS" },
++  "sky.noMount": { en: "No position received: choose the mount here.", fr: "Aucune position reçue : choisissez la monture ici.", de: "Keine Position empfangen: Montierung hier wählen.", it: "Nessuna posizione ricevuta: scegli la montatura qui.", es: "Ninguna posición recibida: elija la montura aquí." },
++  "sky.time": { en: "Time", fr: "Heure", de: "Zeit", it: "Ora", es: "Hora" },
++  "sky.timeGps": { en: "GPS time", fr: "heure du GPS", de: "GPS-Zeit", it: "ora GPS", es: "hora GPS" },
++  "sky.timeBrowser": { en: "browser time", fr: "heure du navigateur", de: "Browserzeit", it: "ora del browser", es: "hora del navegador" },
+   "navigator.magPrefix": { en: "mag ", fr: "mag ", de: "mag ", it: "mag ", es: "mag " },
+   "navigator.constellations": { en: "Constellations", fr: "Constellations", de: "Sternbilder", it: "Costellazioni", es: "Constelaciones" },
+   "navigator.cardinalPoints": { en: "Cardinal points", fr: "Points cardinaux", de: "Himmelsrichtungen", it: "Punti cardinali", es: "Puntos cardinales" },
+diff --git a/front/js/sky-screen.js b/front/js/sky-screen.js
+index 118f5f93..898536c7 100644
+--- a/front/js/sky-screen.js
++++ b/front/js/sky-screen.js
+@@ -71,7 +71,8 @@ function saveDisplaySettings(client, moduleName, engine) {
+  * applied to `engine` by buildSkyDome() before this is even called (so the
+  * very first render is correct, not a flash-then-jump) — this only needs
+  * to reflect that starting state in the controls themselves. */
+-export function buildSettingsPanel(client, moduleName, engine, hipsBg) {
++export function buildSettingsPanel(client, moduleName, engine, hipsBg, opts) {
++  const sensor = !opts || opts.sensor !== false;
+   const wrap = el("div");
+ 
+   function persistAndRender() {
+@@ -162,8 +163,10 @@ export function buildSettingsPanel(client, moduleName, engine, hipsBg) {
+   wrap.appendChild(checkboxRow(t("navigator.ecliptic"), "showEcliptic"));
+   wrap.appendChild(checkboxRow(t("navigator.objectNames"), "showNames"));
+   wrap.appendChild(checkboxRow(t("navigator.mountPosition"), "showMountPosition"));
+-  wrap.appendChild(checkboxRow(t("navigator.sensorFov"), "showSensorFov"));
+-  wrap.appendChild(checkboxRow(t("navigator.sensorImage"), "showSensorImage"));
++  if (sensor) {
++    wrap.appendChild(checkboxRow(t("navigator.sensorFov"), "showSensorFov"));
++    wrap.appendChild(checkboxRow(t("navigator.sensorImage"), "showSensorImage"));
++  }
+   wrap.appendChild(checkboxRow(t("navigator.dayMode"), "dayMode"));
+ 
+   // Not a plain checkboxRow() (it also needs to flip the Aladin layer's
+@@ -403,6 +406,34 @@ export function buildSkyDome(client, moduleName, onSelect, getTime, onMountUpdat
+   // other giveMeMountControls()-mirrored property) - unlike the old fixed
+   // "mountposition" topic, this re-subscribes whenever that device name
+   // changes instead of assuming a stable one.
++  //
++  // The GlobalDatastore publishes the position of its mount as its own
++  // "mountposition" (RA in hours, DEC), which the sky without a navigator
++  // reads (templates/sky.js), created and withdrawn with the mount: a position
++  // withdrawn takes the marker away, rather than leaving it at the last place
++  // it was seen. A navigator has no such property, and its mirrored one below
++  // is left alone: only a position this one gave is taken away.
++  let fromMountPosition = false;
++  const unsubMount = client.subscribe(client.topics.property(moduleName, "mountposition"), (prop) => {
++    const ra = prop && prop.elements.RA && prop.elements.RA.value;
++    const dec = prop && prop.elements.DEC && prop.elements.DEC.value;
++    if (typeof ra === "number" && typeof dec === "number") {
++      fromMountPosition = true;
++      engine.mountRaDeg = ra * 15;
++      engine.mountDecDeg = dec;
++      engine.render();
++      if (onMountUpdate) onMountUpdate();
++    } else if (!prop && fromMountPosition) {
++      fromMountPosition = false;
++      engine.mountRaDeg = null;
++      engine.mountDecDeg = null;
++      engine.render();
++    }
++    const btn = getQuickNavButton("centerOnMount");
++    if (btn) btn.disabled = engine.mountRaDeg === null;
++    const lockBtn = getQuickNavButton("lockOnMount");
++    if (lockBtn) lockBtn.disabled = engine.mountRaDeg === null;
++  });
+   let mountPosDevice = null;
+   let unsubMountPos = null;
+   function subscribeMountPosition(mountDevice) {
+@@ -483,6 +514,7 @@ export function buildSkyDome(client, moduleName, onSelect, getTime, onMountUpdat
+     hips: hipsBg,
+     dispose: () => {
+       unsub();
++      unsubMount();
+       unsubDevices();
+       if (unsubMountPos) unsubMountPos();
+       unsubImage();
+diff --git a/front/js/templates/index.js b/front/js/templates/index.js
+index a413662f..0cd913a4 100644
+--- a/front/js/templates/index.js
++++ b/front/js/templates/index.js
+@@ -31,6 +31,9 @@ const LOADERS = {
+   indipanel: () => import("./indipanel.js"),
+   stacker: () => import("./stacker.js"),
+   globaldatastore: () => import("./globaldatastore.js"),
++  // Not a module's screen: the sky without a navigator, its own view in
++  // app.js; no module's infos.template names it.
++  sky: () => import("./sky.js"),
+ };
+ 
+ const loaded = new Map();
+diff --git a/front/js/templates/sky.js b/front/js/templates/sky.js
+new file mode 100644
+index 00000000..87c19391
+--- /dev/null
++++ b/front/js/templates/sky.js
+@@ -0,0 +1,92 @@
++// templates/sky.js — the sky without a navigator: js/sky-screen.js's dome on
++// #bg-layer, its mount marker, site and clock taken from the GlobalDatastore
++// (mountposition, location, gpstime), which publishes them with no module
++// loaded. Reached from the module bar; it never imports navigator.js and
++// offers nothing that supposes one: no goto, no search, no sensor frame.
++//
++// A GPS, when there is one, gives the time: the sky follows it (and keeps
++// advancing between its updates) and the clock panel says so; without one the
++// sky follows the browser's clock.
++
++import { renderProperty, updateQuickNav } from "../render.js";
++import { el } from "../dom.js";
++import * as Panels from "../panels.js";
++import { buildSkyDome, buildSettingsPanel } from "../sky-screen.js";
++import { t } from "../i18n.js";
++
++const SOURCE = "GlobalDatastore";
++
++// The running view, for whoever needs its engine and clock (the page's own
++// console, the browser proof): null when it is not on screen.
++let current = null;
++export function currentSky() { return current; }
++
++function gpsOffsetMs(prop) {
++  const date = prop && prop.elements.date && prop.elements.date.value;
++  const time = prop && prop.elements.time && prop.elements.time.value;
++  if (!date || !time) return null;
++  return Date.UTC(date.year, date.month - 1, date.day, time.hh, time.mm, time.ss, time.ms || 0) - Date.now();
++}
++
++export function mount(client) {
++  Panels.setScope(client.backendId + "::__sky");
++  Panels.clear();
++  const disposers = [];
++  const track = (node) => { disposers.push(node._dispose); return node; };
++
++  let offset = null; // the GPS's clock minus the browser's, null without a GPS
++  const getTime = () => new Date(Date.now() + (offset === null ? 0 : offset));
++
++  const sky = buildSkyDome(client, SOURCE, () => {}, getTime);
++  disposers.push(sky.dispose);
++  current = { engine: sky.engine, getTime };
++
++  const entries = [];
++
++  const locationPanel = Panels.make({ id: "location", title: t("sky.location"), x: 20, y: 92, w: 300 });
++  locationPanel.appendChild(el("div", { class: "muted small", text: t("sky.locationHint") }));
++  locationPanel.appendChild(track(renderProperty(client, SOURCE, "location", { framed: false })));
++  entries.push({ id: "location", label: t("sky.location"), icon: "location_on", iconOnly: true });
++
++  const sourcePanel = Panels.make({ id: "source", title: t("sky.devices"), x: 20, y: 330, w: 300 });
++  const noMount = el("div", { id: "sky-no-mount", class: "muted small", text: t("sky.noMount") });
++  sourcePanel.appendChild(noMount);
++  sourcePanel.appendChild(track(renderProperty(client, SOURCE, "devices", { framed: false })));
++  entries.push({ id: "source", label: t("sky.devices"), icon: "settings_input_antenna", iconOnly: true });
++  disposers.push(client.subscribe(client.topics.property(SOURCE, "mountposition"), (prop) => {
++    noMount.classList.toggle("hidden", !!prop);
++  }));
++
++  const timePanel = Panels.make({ id: "time", title: t("sky.time"), x: 20, y: 560, w: 300 });
++  const clock = el("div", { id: "sky-clock" });
++  timePanel.appendChild(clock);
++  const drawClock = () => {
++    clock.textContent = getTime().toISOString().slice(0, 19).replace("T", " ") + " UTC, "
++      + t(offset === null ? "sky.timeBrowser" : "sky.timeGps");
++  };
++  disposers.push(client.subscribe(client.topics.property(SOURCE, "gpstime"), (prop) => {
++    offset = gpsOffsetMs(prop);
++    drawClock();
++    if (sky.engine) sky.engine.render();
++  }));
++  drawClock();
++  const clockTimer = setInterval(drawClock, 1000);
++  disposers.push(() => clearInterval(clockTimer));
++  entries.push({ id: "time", label: t("sky.time"), icon: "schedule", iconOnly: true });
++
++  if (sky.engine) {
++    const settings = Panels.make({ id: "settings", title: t("navigator.displaySettings"), x: 660, y: 92, w: 260 });
++    settings.appendChild(track(buildSettingsPanel(client, SOURCE, sky.engine, sky.hips, { sensor: false })));
++    entries.push({ id: "settings", label: t("navigator.settingsQuicknav"), icon: "tune", iconOnly: true });
++  }
++  updateQuickNav(entries);
++
++  return {
++    dispose: () => {
++      current = null;
++      while (disposers.length) disposers.pop()();
++      Panels.clear();
++      updateQuickNav([]);
++    },
++  };
++}
+diff --git a/front/js/views.js b/front/js/views.js
+index 99e733cd..336b602e 100644
+--- a/front/js/views.js
++++ b/front/js/views.js
+@@ -86,6 +86,15 @@ export function renderModbar(backends, client, activeKey, onSelect, onToggleSwit
+       class: "mod-btn" + (activeKey === "__home" ? " active" : ""), title: t("views.home"),
+       onclick: () => onSelect(client ? client.backendId : null, "__home"),
+     }, [icon("home"), el("span", { class: "mod-btn-label", text: t("views.home") })]));
++    // The sky without a navigator (templates/sky.js): always there, whatever
++    // is loaded, the focused backend's GlobalDatastore being what it reads -
++    // so only while a backend is focused.
++    if (client) {
++      bar.appendChild(el("button", {
++        class: "mod-btn" + (activeKey === "__sky" ? " active" : ""), title: t("views.sky"),
++        onclick: () => onSelect(client.backendId, "__sky"),
++      }, [icon("explore"), el("span", { class: "mod-btn-label", text: t("views.sky") })]));
++    }
+   }
+   // Switch-server button (issue #256, "Direction retenue": a button
+   // after Home to change which backend is at focus) - right after Home,
+-- 
+2.53.0
+

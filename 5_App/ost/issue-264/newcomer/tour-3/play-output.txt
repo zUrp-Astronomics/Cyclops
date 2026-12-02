@@ -1,0 +1,29 @@
+ost-bench: the copy of OST is ref/ost/amont/ostserver-05aa1ef0.bundle of workshop (8feae3791d95141160cbfe34bf9ba72fee171910), 49617260 bytes
+ost-bench: OST 05aa1ef0ba8d4b099bff054c4e8bc847061e2af8 (2026-11-06, debian: sync changelog version to 0.0.25+git94.gea8e8bf8e), archive SHA-256 184d603652fdcfcebc50b5872f9bc790340392971597fda61348b04c6f5e953c: as pinned; the copy's SHA-256 8fdb4913b5ac0a30410f0d2cdd7ae3df27aa182d20b9cf964ad00b8169079cfb: as pinned
+[play] run: 4652
+[play] OST: 05aa1ef0ba8d4b099bff054c4e8bc847061e2af8
+[play] patch 0001-Rewrite-the-dummy-module-as-a-working-feature-catalo.patch: sha256=3f18870ffd76bc0ebb94e6920f49aa0de1e5f3fdf06252174fa7549775f64d05
+[play] patch 0002-Document-how-to-build-a-module-with-dummy-as-the-reference.patch: sha256=d725b3a611a3260ad9f7839687de117eb58dab99767077797933053d67eccbe9
+[play] tour: tour-3
+[play] build block, as written (target ostmaxexposure):
+mkdir build && cd build
+cmake ..
+cmake --build . --target ostserver ostmaxexposure
+[play] CMAKE_BUILD_PARALLEL_LEVEL=6 (the commands are not changed)
+[100%] Built target ostmaxexposure
+[play] build ok: -rwxrwxrwx 1 root root 1635568 Nov  9 06:42 /tmp/ost-264-play/git/build/libostmaxexposure.so
+[play] run block, as written (sent to the background):
+mkdir -p run/media
+QT_QPA_PLATFORM=offscreen LD_LIBRARY_PATH=$PWD:$PWD/libs/stellarsolver \
+  ./ostserver --webroot=$PWD/run/media --dbpath=$PWD/run/ --libpath=$PWD --indiserver=N --grant=0 --lng=en
+[play] server pid 5906
+[play] modules at start: ['GlobalDatastore']
+[play] ok ml: ML lib=maxexposure label='Max exposure': module 'Maxexposure' in the dump
+[play] ok state.initial: at load: signals.state=0, statedescription='' (want 0, '', as skeleton says)
+[play] ok param: parms.focal = 250 read back from a fresh dump: 250
+[play] ok result: action with 250 mm: result.maxexposure = 2 (want 2.0)
+[play] ok state.ready: signals.state=1, statedescription='ready' (want 1, 'ready')
+[play] ok state.error: action with 0 mm: signals.state=3, statedescription='error' (want 3)
+[play] ok result.after-error: action with 0 mm: result.maxexposure = 0 (no new result)
+[play] ok result.again: action with 1000 mm: result.maxexposure = 0.5, signals.state=1, statedescription='ready'
+[play] every check passed

@@ -1,0 +1,9 @@
+# SOURCE: cyclops — 4_Firmware/image/br2-external/package/rpi-vcgencmd/rpi-vcgencmd.hash
+# AUTHOR: engineer
+# DATE: 2026-10-18 (#195)
+# STATUS: active
+# Measured on GitHub's archive of the commit (2026-10-18), fetched as Buildroot's github helper
+# fetches it.
+sha256  6891c2d3dff0cbc74af2dfd7d43a1d7082e7f401115e73330fe401b524cf64cf  rpi-vcgencmd-ebc4a56bac3a896d5c14e56fe27dcd6cb36dd373.tar.gz
+# Licence file
+sha256  731da956431d1a7c5073e7ee5ebe01f54e359c5339310b32f0893c6fe6507d5a  LICENCE

@@ -1,0 +1,289 @@
+From d8647e591d0662a6a4e2692a53bc055c29338fd7 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Wed, 18 Nov 2026 15:11:35 +0100
+Subject: [PATCH] Drive indiserver's systemd unit instead of starting
+ indiserver
+
+Problem: installed by its package, ostserver starts indiserver itself
+(--indiserver=Y in ostserver.parms), as its child, and nothing supervises
+it: an indiserver that dies stays dead until the front's YA, and YZ and YT
+kill a process by its PID - the PID ostserver holds, or any indiserver or
+indi_* the front names - whoever supervises it.
+
+Root cause: the controller has two modes, "Y" (it starts indiserver and
+kills it) and "N" (indiserver is someone else's, and YA starts one all the
+same); none where indiserver is a systemd unit and the controller drives
+it.
+
+Fix: when ostserver's environment names indiserver's unit (OST_INDI_UNIT)
+and its FIFO (OST_INDI_FIFO) - what ostserver.service reads from the file
+indiserver's unit reads too (the next patch, the package) - ostserver
+starts no indiserver, whatever --indiserver says (an ostserver.parms kept
+across an upgrade still says Y; the log says it is not applied). YA
+restarts the unit (systemctl restart, which starts it when stopped), YZ
+stops it (systemctl stop), YT restarts it with its drivers killed
+(systemctl kill --signal=SIGKILL, then restart): each step a systemctl
+started inheriting nothing (L4.1), never a signal of ostserver's; with
+--user when ostserver runs under a user's manager, and --no-ask-password.
+The state the front reads ("U", "D") follows the bus. The FIFO's path is
+defined once, from the environment under the unit, ostserver's own
+otherwise, read wherever the FIFO is opened. Without OST_INDI_UNIT nothing
+changes: --indiserver=Y and N keep their modes.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository), the part
+indiunit: the bench plays systemd for indiserver's unit and answers
+systemctl, ostserver started with the package's environment and
+--indiserver=Y, under strace: ostserver starts no indiserver and finds the
+unit's; killed and started again, it finds it again, one process of each
+driver; YA, YZ and YT each give their systemctl steps, the unit restarted,
+stopped, restarted with its drivers killed, and no signal of ostserver's
+reaches a process of the unit; each systemctl inherits nothing
+(indiunit.*). Without it, ostserver reuses the unit's indiserver as an
+orphan, YA and YT call no systemctl, YZ sends SIGKILL to indiserver's PID.
+Proved on the base, L5.4 and L4.1, and stacked with the series.
+
+Rebased on 2579a243 without change. The guard it relied on against
+a second driver on an indiserver that outlived ostserver, L4.4's, is the
+base's own since a0c97bde (scanIndiOsProcesses() in startIndiDriver()):
+L4.4 is retired.
+
+Lot: L4
+Depends on: L4.1 04-systemd/01-processes-without-inherited-descriptors.patch (startInheritingNothing(), which starts systemctl)
+---
+ src/controller.cpp | 107 +++++++++++++++++++++++++++++++++++++++++----
+ src/controller.h   |   8 ++++
+ 2 files changed, 106 insertions(+), 9 deletions(-)
+
+diff --git a/src/controller.cpp b/src/controller.cpp
+index 662d0b03..6ca976bf 100644
+--- a/src/controller.cpp
++++ b/src/controller.cpp
+@@ -193,7 +193,44 @@ Controller::Controller(const QString &webroot, const QString &dbpath,
+     connect(_indiBusRetryTimer, &QTimer::timeout, this, &Controller::onIndiBusRetryTimer);
+     _indiBusRetryTimer->start(2000);
+ 
+-    if (_indiserver != "N")
++    // Installed by its package, indiserver runs in a systemd unit of its own,
++    // which ostserver's unit names with the FIFO its drivers are started
++    // through (OST_INDI_UNIT, OST_INDI_FIFO), both read from the one file both
++    // units read: ostserver starts no indiserver then, whatever --indiserver
++    // says (an ostserver.parms kept across an upgrade still says Y), and YA,
++    // YZ and YT drive the unit through systemctl (pilotIndiUnit()). Run by
++    // hand or by the bench, without the unit, --indiserver keeps its modes.
++    // The FIFO's path, defined here only: the unit's, or ostserver's own.
++    _indiUnit = qEnvironmentVariable("OST_INDI_UNIT");
++    _indiFifo = _indiUnit.isEmpty() ? QString("/tmp/ostserverIndiFIFO") : qEnvironmentVariable("OST_INDI_FIFO");
++    if (!_indiUnit.isEmpty())
++    {
++        _indiUnitOptions << "--no-ask-password";
++        // A service of a user's manager runs in its cgroup (user@<uid>.service).
++        QFile cgroup("/proc/self/cgroup");
++        if (cgroup.open(QIODevice::ReadOnly) && QString(cgroup.readAll()).contains("/user@"))
++            _indiUnitOptions.prepend("--user");
++        mLogger->info("indiserver is the systemd unit " + _indiUnit + " (systemctl " + _indiUnitOptions.join(' ') +
++                      "), its FIFO " + _indiFifo + ": ostserver starts no indiserver" +
++                      (_indiserver == "N" ? QString() : " (--indiserver=" + _indiserver + " not applied)"));
++        if (_indiFifo.isEmpty())
++            mLogger->error("OST_INDI_UNIT is set without OST_INDI_FIFO: no INDI driver can be started");
++        setIndiServerState(false);
++        // The unit is started before ostserver (After=): its FIFO is awaited
++        // as startIndi() awaits its own, so that the configuration's drivers
++        // can be started at once (loadConf() below).
++        for (int i = 0; i < 30 && !_indiFifo.isEmpty(); ++i)
++        {
++            const int fd = ::open(_indiFifo.toLocal8Bit().constData(), O_WRONLY | O_NONBLOCK);
++            if (fd >= 0)
++            {
++                ::close(fd);
++                break;
++            }
++            QThread::msleep(100);
++        }
++    }
++    else if (_indiserver != "N")
+     {
+         this->startIndi();
+     }
+@@ -1812,9 +1849,39 @@ void Controller::processFinished(int exitCode, QProcess::ExitStatus exitStatus)
+ // running, "D" once it isn't. "N" mode is left untouched.
+ void Controller::setIndiServerState(bool running)
+ {
+-    if (_indiserver != "Y") return;
++    if (_indiserver != "Y" && _indiUnit.isEmpty()) return;
+     updateControllerData("indiserver", QVariant(running ? QString("U") : QString("D")));
+ }
++// YA, YZ and YT under indiserver's unit: each step one systemctl, started
++// inheriting nothing, the next once it has ended; ostserver sends no signal
++// to any process itself. Each step's end is logged, a failure with what
++// systemctl said (a polkit rule missing, the unit not installed).
++void Controller::pilotIndiUnit(QList<QStringList> steps)
++{
++    if (steps.isEmpty()) return;
++    const QStringList arguments = QStringList(_indiUnitOptions) << steps.takeFirst() << _indiUnit;
++    QProcess *systemctl = new QProcess(this);
++    systemctl->setProcessChannelMode(QProcess::MergedChannels);
++    connect(systemctl, &QProcess::finished, this, [this, systemctl, arguments, steps](int code, QProcess::ExitStatus status)
++    {
++        const QString said = QString::fromLocal8Bit(systemctl->readAll()).trimmed();
++        systemctl->deleteLater();
++        if (status == QProcess::NormalExit && code == 0)
++            mLogger->info("indiserver's unit: systemctl " + arguments.join(' ') + " done");
++        else
++            mLogger->error("indiserver's unit: systemctl " + arguments.join(' ') + " failed (exit " + QString::number(code) + ")" +
++                           (said.isEmpty() ? QString() : ": " + said));
++        pilotIndiUnit(steps);
++    });
++    connect(systemctl, &QProcess::errorOccurred, this, [this, systemctl, arguments](QProcess::ProcessError error)
++    {
++        if (error != QProcess::FailedToStart) return;
++        mLogger->error("indiserver's unit: systemctl " + arguments.join(' ') + " not started: " + systemctl->errorString());
++        systemctl->deleteLater();
++    });
++    mLogger->info("indiserver's unit: systemctl " + arguments.join(' '));
++    startInheritingNothing(*systemctl, "systemctl", arguments);
++}
+ void Controller::processOutput()
+ {
+     QString output = _process->readAllStandardOutput();
+@@ -1849,6 +1916,11 @@ void Controller::startPublish()
+ }
+ void Controller::startIndi(void)
+ {
++    if (!_indiUnit.isEmpty())
++    {
++        pilotIndiUnit({{"restart"}});
++        return;
++    }
+     // Clean up our own QProcess if still alive
+     if (_indiProcess)
+     {
+@@ -1869,7 +1941,7 @@ void Controller::startIndi(void)
+     QString pidStr = pgrep.readAllStandardOutput().trimmed().split('\n').first();
+     if (!pidStr.isEmpty())
+     {
+-        int fd = ::open("/tmp/ostserverIndiFIFO", O_WRONLY | O_NONBLOCK);
++        int fd = ::open(_indiFifo.toLocal8Bit().constData(), O_WRONLY | O_NONBLOCK);
+         if (fd >= 0)
+         {
+             ::close(fd);
+@@ -1892,8 +1964,8 @@ void Controller::startIndi(void)
+     }
+ 
+     // The FIFO made again by the calls themselves, no process started for it.
+-    QFile::remove("/tmp/ostserverIndiFIFO");
+-    if (::mkfifo("/tmp/ostserverIndiFIFO", 0666) != 0)
++    QFile::remove(_indiFifo);
++    if (::mkfifo(_indiFifo.toLocal8Bit().constData(), 0666) != 0)
+         mLogger->warning("Cannot make indiserver's FIFO: " + QString::fromLocal8Bit(strerror(errno)));
+ 
+     _indiProcess = new QProcess(this);
+@@ -1910,7 +1982,7 @@ void Controller::startIndi(void)
+     // driver stays down; a clean FIFO "stop" was never affected by this
+     // (indiserver only auto-restarts on an unexpected exit), only an
+     // external kill was.
+-    startInheritingNothing(*_indiProcess, "indiserver", {"-f", "/tmp/ostserverIndiFIFO", "-m", "1000", "-r", "0"});
++    startInheritingNothing(*_indiProcess, "indiserver", {"-f", _indiFifo, "-m", "1000", "-r", "0"});
+ 
+     if (!_indiProcess->waitForStarted(3000))
+     {
+@@ -1926,7 +1998,7 @@ void Controller::startIndi(void)
+     for (int i = 0; i < 30 && !fifoReady; ++i)
+     {
+         QThread::msleep(100);
+-        int fd = ::open("/tmp/ostserverIndiFIFO", O_WRONLY | O_NONBLOCK);
++        int fd = ::open(_indiFifo.toLocal8Bit().constData(), O_WRONLY | O_NONBLOCK);
+         if (fd >= 0)
+         {
+             ::close(fd);
+@@ -1942,6 +2014,11 @@ void Controller::startIndi(void)
+ }
+ void Controller::stopIndi(void)
+ {
++    if (!_indiUnit.isEmpty())
++    {
++        pilotIndiUnit({{"stop"}});
++        return;
++    }
+     if (_indiBus->isServerConnected()) _indiBus->disconnectServer();
+ 
+     if (_indiProcess && _indiProcess->state() != QProcess::NotRunning)
+@@ -2003,7 +2080,7 @@ void Controller::startIndiDriver(const QString &pDriver)
+         }
+     }
+ 
+-    int fd = ::open("/tmp/ostserverIndiFIFO", O_WRONLY | O_NONBLOCK);
++    int fd = ::open(_indiFifo.toLocal8Bit().constData(), O_WRONLY | O_NONBLOCK);
+     if (fd < 0)
+     {
+         mLogger->error("Cannot start driver " + pDriver + ": FIFO not available (" + QString::fromLocal8Bit(strerror(errno)) + ")");
+@@ -2059,7 +2136,7 @@ void Controller::startIndiDriver(const QString &pDriver)
+ }
+ void Controller::stopIndiDriver(const QString &pDriver)
+ {
+-    int fd = ::open("/tmp/ostserverIndiFIFO", O_WRONLY | O_NONBLOCK);
++    int fd = ::open(_indiFifo.toLocal8Bit().constData(), O_WRONLY | O_NONBLOCK);
+     if (fd < 0)
+     {
+         mLogger->error("Cannot stop driver " + pDriver + ": FIFO not available (" + QString::fromLocal8Bit(strerror(errno)) + ")");
+@@ -2220,6 +2297,15 @@ void Controller::killIndiProcess(qint64 pPid)
+         mLogger->warning("Refusing to kill PID " + QString::number(pPid) + ": not an INDI process (" + binary + ")");
+         return;
+     }
++    // Under indiserver's unit, no process is killed by its PID: the unit is
++    // restarted, every one of its processes - indiserver and its drivers -
++    // killed first.
++    if (!_indiUnit.isEmpty())
++    {
++        mLogger->info("INDI process " + binary + " (PID " + QString::number(pPid) + "): indiserver's unit restarted, its drivers killed");
++        pilotIndiUnit({{"kill", "--signal=SIGKILL"}, {"restart"}});
++        return;
++    }
+ 
+     if (::kill(static_cast<pid_t>(pPid), SIGKILL) != 0)
+     {
+@@ -2301,6 +2387,8 @@ void Controller::onIndiBusRetryTimer()
+ void Controller::onIndiBusConnected()
+ {
+     mLogger->info("Connected to the INDI bus");
++    // Under indiserver's unit, the bus says whether it runs.
++    if (!_indiUnit.isEmpty()) setIndiServerState(true);
+     // Nothing else to do here - INDI replays a defDevice/defProperty set
+     // for every device already registered to any newly-connecting client,
+     // so onIndiBusDeviceRegistered() below already fires for whatever was
+@@ -2314,6 +2402,7 @@ void Controller::onIndiBusConnected()
+ // LOVs, applied here to Controller's own bus-level driver list.
+ void Controller::onIndiBusDisconnected()
+ {
++    if (!_indiUnit.isEmpty()) setIndiServerState(false);
+     _pendingMdpdBinaries.clear();
+     _pendingAutoConnectBinaries.clear();
+     if (!_activeIndiDrivers.isEmpty())
+diff --git a/src/controller.h b/src/controller.h
+index 5fda005b..42ad0a6b 100644
+--- a/src/controller.h
++++ b/src/controller.h
+@@ -88,6 +88,13 @@ class Controller : public QObject
+         QString _libpath;
+         QString _conf;
+         QString _indiserver;
++        // Installed by its package, indiserver is a systemd unit of its own:
++        // its name (OST_INDI_UNIT, empty otherwise), systemctl's options for
++        // its manager, and the FIFO its drivers are started through, the
++        // unit's (OST_INDI_FIFO) or ostserver's own (--indiserver=Y).
++        QString _indiUnit;
++        QStringList _indiUnitOptions;
++        QString _indiFifo;
+         QString _lng;
+         QString _grant;
+         QVariantMap _availableModuleLibs;
+@@ -200,6 +207,7 @@ class Controller : public QObject
+         void startIndi(void);
+         void stopIndi(void);
+         void setIndiServerState(bool running);
++        void pilotIndiUnit(QList<QStringList> steps);
+         void startIndiDriver(const QString &pDriver);
+         void stopIndiDriver(const QString &pDriver);
+         void reloadIndiDriver(const QString &pDriver);
+-- 
+2.53.0
+

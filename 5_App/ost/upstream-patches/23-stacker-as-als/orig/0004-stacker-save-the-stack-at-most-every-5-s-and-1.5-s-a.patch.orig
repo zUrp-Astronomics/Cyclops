@@ -1,0 +1,166 @@
+From add329bbac17804ca1bc55acd8f617eab5edf4b6 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Thu, 12 Nov 2026 06:09:16 +0100
+Subject: [PATCH 4/9] stacker: save the stack at most every 5 s, and 1.5 s
+ after the last result
+
+Problem: the stack is written to FITS (float32, 3 channels, ~108 MB at
+3008 x 3008) and read back for the preview after EVERY frame; under load
+the save stage is busy 93-95 % and the module's thread re-reads.
+
+Fix: SaveWorker keeps the latest result and saves it at most every 5 s
+while results come, and 1.5 s after they stop, as ALS writes its work
+file (Controller.WORK_FILE_PERIOD, WORK_FILE_QUIET_DELAY). Every frame is
+in the accumulator; only intermediate saves are skipped.
+
+Verification (m42, no alignment, capacity ramp 30 s per rate): stock
+~2.7 frames/s (2.73 / 2.68 / 2.64 at 3/4/5), RSS growing to 4.0 GB, 30 W;
+this patch ~3.2 (3.18 / 3.14 at 4/5), RSS 0.95 GB stable, 20-21 W. L21.1
+(latest result only) on the same ramp: ~2.9, RSS 1.15 GB, 29-30 W.
+---
+ src/modules/stacker/queueworker.h  |  6 ++++++
+ src/modules/stacker/saveworker.cpp | 34 ++++++++++++++++++++++++++++++
+ src/modules/stacker/saveworker.h   |  6 ++++++
+ src/modules/stacker/stackqueue.cpp | 21 ++++++++++++++++++
+ src/modules/stacker/stackqueue.h   |  4 ++++
+ 5 files changed, 71 insertions(+)
+
+diff --git a/src/modules/stacker/queueworker.h b/src/modules/stacker/queueworker.h
+index 29a3f8c..79e2aab 100644
+--- a/src/modules/stacker/queueworker.h
++++ b/src/modules/stacker/queueworker.h
+@@ -34,6 +34,12 @@ class QueueWorker : public QThread
+ 
+         QString mName;
+ 
++        // linbench H4: lets a stage with its own run() loop read its queue.
++        StackQueue *input() const
++        {
++            return mInput;
++        }
++
+     private:
+         StackQueue *mInput;
+         StackQueue *mOutput;
+diff --git a/src/modules/stacker/saveworker.cpp b/src/modules/stacker/saveworker.cpp
+index 1adc04d..b5048b3 100644
+--- a/src/modules/stacker/saveworker.cpp
++++ b/src/modules/stacker/saveworker.cpp
+@@ -3,6 +3,8 @@
+ #include <fileio.h>
+ #include <cstdio>
+ #include <cstring>
++#include <QElapsedTimer>
++#include "stackqueue.h"
+ 
+ void SaveWorker::setDestinationPath(const QString &path)
+ {
+@@ -79,3 +81,35 @@ QVariant SaveWorker::process(const QVariant &item)
+     emit saveComplete(mDestinationPath);
+     return item;
+ }
++
++void SaveWorker::run()
++{
++    constexpr qint64 kSavePeriodMs = 5000;
++    constexpr int kQuietMs = 1500;
++    QElapsedTimer sinceSave;
++    bool savedOnce = false;
++    QVariant pending;
++    for (;;)
++    {
++        bool timedOut = false;
++        QVariant item = pending.isValid() ? input()->popFor(kQuietMs, &timedOut) : input()->pop();
++        if (!item.isValid() && !timedOut)
++        {
++            break;  // stopped
++        }
++        if (item.isValid())
++        {
++            pending = item;  // the latest result replaces an unsaved one
++        }
++        const bool due = !savedOnce || timedOut || sinceSave.elapsed() >= kSavePeriodMs;
++        if (pending.isValid() && due)
++        {
++            emit busy();
++            process(pending);
++            emit idle();
++            pending = QVariant();
++            sinceSave.restart();
++            savedOnce = true;
++        }
++    }
++}
+diff --git a/src/modules/stacker/saveworker.h b/src/modules/stacker/saveworker.h
+index 38b09e8..232c431 100644
+--- a/src/modules/stacker/saveworker.h
++++ b/src/modules/stacker/saveworker.h
+@@ -29,6 +29,12 @@ class SaveWorker : public QueueWorker
+ 
+     protected:
+         QVariant process(const QVariant &item) override;
++        // linbench H4: saves the latest result at most every kSavePeriodMs
++        // while results keep coming, and the last one kQuietMs after they
++        // stop - as ALS writes its work file (5 s, then 1.5 s after the last
++        // stack). Results in between are replaced, never a frame: every
++        // frame is already in the accumulator.
++        void run() override;
+ 
+     private:
+         QString mDestinationPath;
+diff --git a/src/modules/stacker/stackqueue.cpp b/src/modules/stacker/stackqueue.cpp
+index 64ea62f..9819f3c 100644
+--- a/src/modules/stacker/stackqueue.cpp
++++ b/src/modules/stacker/stackqueue.cpp
+@@ -1,5 +1,6 @@
+ #include "stackqueue.h"
+ #include <QMutexLocker>
++#include <QDeadlineTimer>
+ 
+ StackQueue::StackQueue(QObject *parent) : QObject(parent)
+ {
+@@ -37,6 +38,26 @@ QVariant StackQueue::pop()
+     return item;
+ }
+ 
++QVariant StackQueue::popFor(int timeoutMs, bool *timedOut)
++{
++    *timedOut = false;
++    QMutexLocker locker(&mMutex);
++    if (mItems.isEmpty() && !mStopping)
++    {
++        mNotEmpty.wait(&mMutex, QDeadlineTimer(timeoutMs));
++    }
++    if (mItems.isEmpty())
++    {
++        *timedOut = !mStopping;
++        return QVariant();
++    }
++    QVariant item = mItems.dequeue();
++    int newSize = mItems.size();
++    locker.unlock();
++    emit sizeChanged(newSize);
++    return item;
++}
++
+ void StackQueue::stop()
+ {
+     QMutexLocker locker(&mMutex);
+diff --git a/src/modules/stacker/stackqueue.h b/src/modules/stacker/stackqueue.h
+index f0d7751..024d21c 100644
+--- a/src/modules/stacker/stackqueue.h
++++ b/src/modules/stacker/stackqueue.h
+@@ -24,6 +24,10 @@ class StackQueue : public QObject
+         // caller must treat that as "exit now".
+         QVariant pop();
+ 
++        // linbench H4: like pop(), but gives up after timeoutMs; *timedOut
++        // tells a timeout apart from a stop.
++        QVariant popFor(int timeoutMs, bool *timedOut);
++
+         // Wakes any blocked pop() so its worker thread can exit.
+         void stop();
+ 
+-- 
+2.53.0
+

@@ -1,0 +1,1136 @@
+From 7c30b2b89bad83de9e640d2d0f1bdfc5fec3f550 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Thu, 12 Nov 2026 06:09:16 +0100
+Subject: [PATCH] stacker: align by ALS's point match, astroalign's triangles
+ as fallback
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Problem: even with good stars (previous patch), the triangle matching on
+10 stars with a floor of 6 inliers fails on star (inliers 2) and only just
+holds on m42 (5-7).
+
+Root cause: 10 points are too few for a dense field, and the matcher has
+no memory of the previous alignment.
+
+Fix: a port of ALS's search (als src/als/stack.py, match_control_points and
+_find_transformation_by_point_match with the bench's point-match-fix), in
+libs/pointmatch.{h,cpp}, function for function: on the green channel,
+centred subsets of 10, 33 then 100 % (_get_image_subset_boundaries), 50
+control points each (the detection of the previous patch); the last
+accepted rotation and scale tried first, then rotations voted by pairs of
+the same length; translation voted in 2 x 2 boxes of 4 px; refined by
+mutual nearest matches within 12, 6, 2, 2 px and 3 passes of residual
+clipping (3 MAD, floor 0.3 px); accepted with 10 kept matches at least,
+half of all matches, scale within 10 % and RMS 1.0 px (ALS's reference is
+0.5; RMS measured here 0.4-0.9 px). When it does not conclude: astroalign
+2.6.2's find_transform on the same points (invariants of each point's 5
+nearest neighbours, radius 0.1, RANSAC on triangles at PIXEL_TOL 2,
+accepted at 25 matches, ALS's alignment_minimum_match_count), subsets 10,
+33, 100 %. Deliberate difference: the RANSAC shuffle uses a fixed seed.
+The "Alignment check" log keeps its format; its fields now read:
+features = control points (frame / reference), triangles = subset ratio
+in % / 1 for the point match, 0 for the fallback, matched triangle pairs
+= RMS in milli-pixels, correspondences = matches, inliers = kept matches.
+A subset of a reference one pixel wide or high is empty: no control point
+is detected there (SEP divides by its size), and nothing changes for a
+frame of two pixels or more. libs/pointmatch.{h,cpp} carry their origins:
+ALS (GPL v3 or later) and astroalign (its MIT notice and permission text).
+
+Verification (as above): aligned m42 21/21, m101 21/21, star 21/21 (stock
+1, 21, 1); 29-41 matches; the fallback alone (point match skipped) aligns
+star 18/21 and m42 21/21. Capacity with the next patches: see H4/H10.
+
+OST's bench (5_App/ost of the Cyclops repository): the pass stacker:match
+stacks two frames of a field of 100 stars of the same brightness, each
+star's flux drawn again in each frame, so that the ten brightest of one
+frame are not those of the other: the second frame aligned by the point
+match (« triangles 100 vs ref 1 »), stack.size 1, 2 (trial run 5053).
+Without this patch, the triangles of the ten brightest: « Could not
+align », 1, 1 (trial run 5057, job without-L23.2). The pass raise, whose
+first frame is one pixel wide, keeps its line « Dropped frame » (ORB's
+exception) and its worker.
+
+Rebased on 2579a243 without change.
+
+Lot: L23
+Depends on: L23.1 23-stacker-as-als/01-detect-stars-as-astroalign.patch (the detection of the control points)
+---
+ CMakeLists.txt           |   2 +
+ libs/framealigner.cpp    |  22 +-
+ libs/framealigner.h      |   7 +
+ libs/pointmatch.cpp      | 677 +++++++++++++++++++++++++++++++++++++++
+ libs/pointmatch.h        |  84 +++++
+ libs/sepframealigner.cpp | 145 +++++++++
+ libs/sepframealigner.h   |  22 ++
+ 7 files changed, 953 insertions(+), 6 deletions(-)
+ create mode 100644 libs/pointmatch.cpp
+ create mode 100644 libs/pointmatch.h
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index d338993a..84af3bf0 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -755,6 +755,8 @@ add_library(oststacker SHARED
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/framealigner.cpp
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/sepframealigner.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/sepframealigner.cpp
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/pointmatch.h
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/pointmatch.cpp
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/opencvframealigner.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/opencvframealigner.cpp
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/modules/stacker/saveworker.h
+diff --git a/libs/framealigner.cpp b/libs/framealigner.cpp
+index 5c6440f2..6c84be19 100644
+--- a/libs/framealigner.cpp
++++ b/libs/framealigner.cpp
+@@ -41,13 +41,18 @@ constexpr int kMinInliers = 6;
+ void FrameAligner::setReference(const cv::Mat &reference)
+ {
+     mReferenceSize = reference.size();
+-    cacheReference(toMono(reference));
++    cacheReference(detectionProxy(reference));
+ }
+ 
+-bool FrameAligner::align(const cv::Mat &frame, cv::Mat &aligned, FrameAlignerDiagnostics &diagnostics) const
++cv::Mat FrameAligner::detectionProxy(const cv::Mat &frame) const
++{
++    return toMono(frame);
++}
++
++bool FrameAligner::findTransform(const cv::Mat &proxy, cv::Mat &transform, FrameAlignerDiagnostics &diagnostics) const
+ {
+     std::vector<cv::Point2f> framePoints, referencePoints;
+-    if (!findCorrespondences(toMono(frame), framePoints, referencePoints, diagnostics)
++    if (!findCorrespondences(proxy, framePoints, referencePoints, diagnostics)
+             || int(framePoints.size()) < kMinCorrespondences)
+     {
+         diagnostics.correspondences = int(framePoints.size());
+@@ -56,13 +61,18 @@ bool FrameAligner::align(const cv::Mat &frame, cv::Mat &aligned, FrameAlignerDia
+     diagnostics.correspondences = int(framePoints.size());
+ 
+     cv::Mat inliers;
+-    cv::Mat transform = cv::estimateAffinePartial2D(framePoints, referencePoints, inliers, cv::RANSAC);
++    transform = cv::estimateAffinePartial2D(framePoints, referencePoints, inliers, cv::RANSAC);
+     diagnostics.inliers = transform.empty() ? 0 : cv::countNonZero(inliers);
+-    if (transform.empty() || diagnostics.inliers < kMinInliers)
++    return !transform.empty() && diagnostics.inliers >= kMinInliers;
++}
++
++bool FrameAligner::align(const cv::Mat &frame, cv::Mat &aligned, FrameAlignerDiagnostics &diagnostics) const
++{
++    cv::Mat transform;
++    if (!findTransform(detectionProxy(frame), transform, diagnostics))
+     {
+         return false;
+     }
+-
+     cv::warpAffine(frame, aligned, transform, mReferenceSize);
+     return true;
+ }
+diff --git a/libs/framealigner.h b/libs/framealigner.h
+index e8654695..da6aff1d 100644
+--- a/libs/framealigner.h
++++ b/libs/framealigner.h
+@@ -71,6 +71,13 @@ class FrameAligner
+                                           std::vector<cv::Point2f> &referencePoints,
+                                           FrameAlignerDiagnostics &diagnostics) const = 0;
+ 
++        // The single-channel image correspondences are searched on
++        // (stock: the mean of the channels), and the search of the transform
++        // itself (stock: findCorrespondences, then RANSAC and kMinInliers).
++        virtual cv::Mat detectionProxy(const cv::Mat &frame) const;
++        virtual bool findTransform(const cv::Mat &proxy, cv::Mat &transform,
++                                   FrameAlignerDiagnostics &diagnostics) const;
++
+     private:
+         cv::Size mReferenceSize;
+ };
+diff --git a/libs/pointmatch.cpp b/libs/pointmatch.cpp
+new file mode 100644
+index 00000000..f7b71fbe
+--- /dev/null
++++ b/libs/pointmatch.cpp
+@@ -0,0 +1,677 @@
++/*
++    The point match of the stacker's alignment, and its fallback.
++
++    matchControlPoints() and its helpers are a port of ALS, Astro Live Stacker
++    (https://github.com/gehelem/als), src/als/stack.py (match_control_points and the
++    functions it calls), from als-app's fork of ALS at main 041c87b4. ALS is free
++    software under the GNU General Public License version 3 or later, copyright The ALS
++    Authors, as OST is under the GNU General Public License version 3.
++
++    astroalignFindTransform() and its helpers are a port of find_transform of astroalign
++    2.6.2 (https://github.com/quatrope/astroalign, astroalign.py: _generate_invariants,
++    _arrangetriplet, _ransac, find_transform), under its licence:
++
++    The MIT License (MIT)
++
++    Copyright (c) 2016-2019 Martin Beroiz
++
++    Permission is hereby granted, free of charge, to any person obtaining a copy
++    of this software and associated documentation files (the "Software"), to deal
++    in the Software without restriction, including without limitation the rights
++    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++    copies of the Software, and to permit persons to whom the Software is
++    furnished to do so, subject to the following conditions:
++
++    The above copyright notice and this permission notice shall be included in all
++    copies or substantial portions of the Software.
++
++    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++    SOFTWARE.
++*/
++
++#include "pointmatch.h"
++
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <complex>
++#include <cstdint>
++#include <map>
++#include <random>
++#include <set>
++#include <unordered_map>
++
++// Line for line with src/als/stack.py (ALS fork, main 041c87b4), function by function.
++
++namespace
++{
++constexpr double kTranslationVoteBin = 4.0;                                   // _TRANSLATION_VOTE_BIN_IN_PIXELS
++const double kRefinementRadii[] = {12.0, 6.0, pointmatch::kPointMatchTolerance, pointmatch::kPointMatchTolerance};
++constexpr double kRotationVoteMinimumPairLength = 40.0;                       // _ROTATION_VOTE_MINIMUM_PAIR_LENGTH_IN_PIXELS
++constexpr double kRotationVoteLengthTolerance = 1.5;                          // _ROTATION_VOTE_LENGTH_TOLERANCE_IN_PIXELS
++constexpr double kRotationVoteBin = 0.01;                                     // _ROTATION_VOTE_BIN_IN_RADIANS
++constexpr double kSameRotation = 0.01;                                        // _SAME_ROTATION_IN_RADIANS
++constexpr double kResidualClipDeviations = 3.0;
++constexpr double kResidualClipFloor = 0.3;
++constexpr int kResidualClipPasses = 3;
++
++using Points = std::vector<cv::Point2d>;
++
++cv::Point2d apply(const cv::Matx23d &m, const cv::Point2d &p)
++{
++    return {m(0, 0) * p.x + m(0, 1) * p.y + m(0, 2), m(1, 0) * p.x + m(1, 1) * p.y + m(1, 2)};
++}
++
++double wrapAngle(double angle)
++{
++    double a = std::fmod(angle + M_PI, 2 * M_PI);
++    if (a < 0)
++    {
++        a += 2 * M_PI;
++    }
++    return a - M_PI;
++}
++
++cv::Matx23d rotationMatrix(double rotation, double scale)
++{
++    const double c = scale * std::cos(rotation), s = scale * std::sin(rotation);
++    return cv::Matx23d(c, -s, 0, s, c, 0);
++}
++
++// _estimate_similarity: linear least squares of a similarity
++bool estimateSimilarity(const Points &source, const Points &target, cv::Matx23d &out)
++{
++    const size_t n = source.size();
++    cv::Point2d sm(0, 0), tm(0, 0);
++    for (size_t i = 0; i < n; ++i)
++    {
++        sm += source[i];
++        tm += target[i];
++    }
++    sm *= 1.0 / double(n);
++    tm *= 1.0 / double(n);
++    double norm = 0, cosine = 0, sine = 0;
++    for (size_t i = 0; i < n; ++i)
++    {
++        const cv::Point2d cs = source[i] - sm, ct = target[i] - tm;
++        norm += cs.x * cs.x + cs.y * cs.y;
++        cosine += cs.x * ct.x + cs.y * ct.y;
++        sine += cs.x * ct.y - cs.y * ct.x;
++    }
++    if (norm == 0)
++    {
++        return false;
++    }
++    cosine /= norm;
++    sine /= norm;
++    out = cv::Matx23d(cosine, -sine, tm.x - (cosine * sm.x - sine * sm.y),
++                      sine, cosine, tm.y - (sine * sm.x + cosine * sm.y));
++    return true;
++}
++
++// _match_nearest_points: mutual nearest neighbours within a radius
++void matchNearest(const Points &source, const Points &target, const cv::Matx23d &m, double radius,
++                  std::vector<int> &sources, std::vector<int> &targets)
++{
++    sources.clear();
++    targets.clear();
++    const size_t ns = source.size(), nt = target.size();
++    if (ns == 0 || nt == 0)
++    {
++        return;
++    }
++    Points moved(ns);
++    for (size_t i = 0; i < ns; ++i)
++    {
++        moved[i] = apply(m, source[i]);
++    }
++    std::vector<int> nearestTarget(ns), nearestSource(nt, -1);
++    std::vector<double> bestForTarget(nt, INFINITY);
++    std::vector<double> distanceToNearest(ns);
++    for (size_t i = 0; i < ns; ++i)
++    {
++        double best = INFINITY;
++        int bestJ = 0;
++        for (size_t j = 0; j < nt; ++j)
++        {
++            const double d = std::hypot(moved[i].x - target[j].x, moved[i].y - target[j].y);
++            if (d < best)
++            {
++                best = d;
++                bestJ = int(j);
++            }
++            if (d < bestForTarget[j])
++            {
++                bestForTarget[j] = d;
++                nearestSource[j] = int(i);
++            }
++        }
++        nearestTarget[i] = bestJ;
++        distanceToNearest[i] = best;
++    }
++    for (size_t i = 0; i < ns; ++i)
++    {
++        if (nearestSource[nearestTarget[i]] == int(i) && distanceToNearest[i] <= radius)
++        {
++            sources.push_back(int(i));
++            targets.push_back(nearestTarget[i]);
++        }
++    }
++}
++
++// _vote_translation: the mode of the differences, in boxes of 2 x 2 bins
++cv::Point2d voteTranslation(const Points &source, const Points &target)
++{
++    std::vector<cv::Point2d> differences;
++    differences.reserve(source.size() * target.size());
++    for (const auto &s : source)
++    {
++        for (const auto &t : target)
++        {
++            differences.emplace_back(t - s);
++        }
++    }
++    std::unordered_map<int64_t, int> counts;
++    auto key = [](int64_t column, int64_t row)
++    {
++        return ((column + (1 << 24)) << 26) + (row + (1 << 24));
++    };
++    std::vector<std::pair<int64_t, int64_t>> bins(differences.size());
++    for (size_t k = 0; k < differences.size(); ++k)
++    {
++        const int64_t bx = int64_t(std::floor(differences[k].x / kTranslationVoteBin));
++        const int64_t by = int64_t(std::floor(differences[k].y / kTranslationVoteBin));
++        bins[k] = {bx, by};
++        ++counts[key(bx, by)];
++        ++counts[key(bx - 1, by)];
++        ++counts[key(bx, by - 1)];
++        ++counts[key(bx - 1, by - 1)];
++    }
++    // the lowest key among the largest counts, as numpy's argmax over the sorted unique boxes
++    int64_t bestKey = 0;
++    int bestCount = -1;
++    for (const auto &kv : counts)
++    {
++        if (kv.second > bestCount || (kv.second == bestCount && kv.first < bestKey))
++        {
++            bestCount = kv.second;
++            bestKey = kv.first;
++        }
++    }
++    const int64_t bestColumn = (bestKey >> 26) - (1 << 24);
++    const int64_t bestRow = (bestKey & ((int64_t(1) << 26) - 1)) - (1 << 24);
++    cv::Point2d sum(0, 0);
++    int n = 0;
++    auto floorDiv2 = [](int64_t v)
++    {
++        return v >= 0 ? v / 2 : -((-v + 1) / 2);
++    };
++    for (size_t k = 0; k < differences.size(); ++k)
++    {
++        if (floorDiv2(bins[k].first - bestColumn) == 0 && floorDiv2(bins[k].second - bestRow) == 0)
++        {
++            sum += differences[k];
++            ++n;
++        }
++    }
++    return n ? sum * (1.0 / n) : cv::Point2d(0, 0);
++}
++
++// _vote_rotations: the mode of the angles between pairs of the same length, known up to a half turn
++std::vector<double> voteRotations(const Points &source, const Points &target)
++{
++    struct Pair
++    {
++        double length, direction;
++    };
++    auto describe = [](const Points &points, bool longOnly)
++    {
++        std::vector<Pair> pairs;
++        for (size_t i = 0; i < points.size(); ++i)
++        {
++            for (size_t j = i + 1; j < points.size(); ++j)
++            {
++                const cv::Point2d v = points[j] - points[i];
++                const double length = std::hypot(v.x, v.y);
++                if (!longOnly || length >= kRotationVoteMinimumPairLength)
++                {
++                    pairs.push_back({length, std::atan2(v.y, v.x)});
++                }
++            }
++        }
++        return pairs;
++    };
++    const std::vector<Pair> sourcePairs = describe(source, true);
++    std::vector<Pair> targetPairs = describe(target, false);
++    std::sort(targetPairs.begin(), targetPairs.end(), [](const Pair & a, const Pair & b)
++    {
++        return a.length < b.length;
++    });
++    const int binCount = int(std::lround(M_PI / kRotationVoteBin));
++    std::vector<int> histogram(binCount, 0);
++    std::vector<std::pair<int, double>> votes;
++    for (const Pair &sp : sourcePairs)
++    {
++        auto first = std::lower_bound(targetPairs.begin(), targetPairs.end(), sp.length - kRotationVoteLengthTolerance,
++                                      [](const Pair & p, double v)
++        {
++            return p.length < v;
++        });
++        auto end = std::lower_bound(targetPairs.begin(), targetPairs.end(), sp.length + kRotationVoteLengthTolerance,
++                                    [](const Pair & p, double v)
++        {
++            return p.length < v;
++        });
++        for (auto it = first; it != end; ++it)
++        {
++            double angle = std::fmod(it->direction - sp.direction, M_PI);
++            if (angle < 0)
++            {
++                angle += M_PI;
++            }
++            const int bin = std::min(int(angle / kRotationVoteBin), binCount - 1);
++            ++histogram[bin];
++            votes.emplace_back(bin, angle);
++        }
++    }
++    if (votes.empty())
++    {
++        return {};
++    }
++    int bestBin = 0, bestValue = -1;
++    for (int b = 0; b < binCount; ++b)
++    {
++        const int value = histogram[b] + histogram[(b + 1) % binCount];
++        if (value > bestValue)
++        {
++            bestValue = value;
++            bestBin = b;
++        }
++    }
++    std::complex<double> mean(0, 0);
++    int n = 0;
++    for (const auto &v : votes)
++    {
++        if (v.first == bestBin || v.first == (bestBin + 1) % binCount)
++        {
++            mean += std::polar(1.0, 2 * v.second);
++            ++n;
++        }
++    }
++    const double rotation = std::arg(mean / double(n)) / 2;
++    return {rotation, wrapAngle(rotation + M_PI)};
++}
++
++double median(std::vector<double> values)
++{
++    std::sort(values.begin(), values.end());
++    const size_t n = values.size();
++    return n % 2 ? values[n / 2] : 0.5 * (values[n / 2 - 1] + values[n / 2]);
++}
++
++// _refine_point_match
++bool refine(const Points &source, const Points &target, cv::Matx23d matrix, PointMatchResult &out)
++{
++    std::vector<int> sources, targets;
++    for (double radius : kRefinementRadii)
++    {
++        matchNearest(source, target, matrix, radius, sources, targets);
++        if (sources.size() < 3)
++        {
++            return false;
++        }
++        Points s, t;
++        for (size_t k = 0; k < sources.size(); ++k)
++        {
++            s.push_back(source[sources[k]]);
++            t.push_back(target[targets[k]]);
++        }
++        if (!estimateSimilarity(s, t, matrix))
++        {
++            return false;
++        }
++    }
++    auto residualsOf = [&](const cv::Matx23d & m)
++    {
++        std::vector<double> r(sources.size());
++        for (size_t k = 0; k < sources.size(); ++k)
++        {
++            const cv::Point2d d = apply(m, source[sources[k]]) - target[targets[k]];
++            r[k] = std::hypot(d.x, d.y);
++        }
++        return r;
++    };
++    for (int pass = 0; pass < kResidualClipPasses; ++pass)
++    {
++        const std::vector<double> residuals = residualsOf(matrix);
++        const double med = median(residuals);
++        std::vector<double> deviations(residuals.size());
++        for (size_t k = 0; k < residuals.size(); ++k)
++        {
++            deviations[k] = std::abs(residuals[k] - med);
++        }
++        const double limit = std::max(med + kResidualClipDeviations * 1.4826 * median(deviations), kResidualClipFloor);
++        std::vector<int> keptSources, keptTargets;
++        for (size_t k = 0; k < residuals.size(); ++k)
++        {
++            if (residuals[k] <= limit)
++            {
++                keptSources.push_back(sources[k]);
++                keptTargets.push_back(targets[k]);
++            }
++        }
++        if (keptSources.size() == sources.size() || keptSources.size() < 3)
++        {
++            break;
++        }
++        sources = keptSources;
++        targets = keptTargets;
++        Points s, t;
++        for (size_t k = 0; k < sources.size(); ++k)
++        {
++            s.push_back(source[sources[k]]);
++            t.push_back(target[targets[k]]);
++        }
++        if (!estimateSimilarity(s, t, matrix))
++        {
++            return false;
++        }
++    }
++    const std::vector<double> residuals = residualsOf(matrix);
++    double sumSquares = 0;
++    for (double r : residuals)
++    {
++        sumSquares += r * r;
++    }
++    std::vector<int> ms, mt;
++    matchNearest(source, target, matrix, pointmatch::kPointMatchTolerance, ms, mt);
++    out.transform = matrix;
++    out.matchCount = int(ms.size());
++    out.fitCount = int(sources.size());
++    out.rmsResidual = std::sqrt(sumSquares / double(residuals.size()));
++    out.scale = std::hypot(matrix(0, 0), matrix(1, 0));
++    out.rotation = std::atan2(matrix(1, 0), matrix(0, 0));
++    return true;
++}
++
++// _is_consistent_point_match
++bool isConsistent(const PointMatchResult &pm)
++{
++    return pm.fitCount >= pointmatch::kMinimumMatchCount && pm.fitCount * 2 >= pm.matchCount
++           && pm.rmsResidual <= pointmatch::kMaximumRmsResidual
++           && 1 / pointmatch::kMaximumScaleChange <= pm.scale && pm.scale <= pointmatch::kMaximumScaleChange;
++}
++}
++
++namespace pointmatch
++{
++PointMatchResult matchControlPoints(const Points &source, const Points &target, int requiredMatchCount,
++                                    const std::vector<std::pair<double, double>> &rotationHints)
++{
++    PointMatchResult bestConsistent;
++    if (int(std::min(source.size(), target.size())) < std::max(requiredMatchCount, kMinimumMatchCount))
++    {
++        return bestConsistent;
++    }
++    requiredMatchCount = std::max(requiredMatchCount, kMinimumMatchCount);
++    std::vector<double> tried;
++
++    auto tryCandidate = [&](double rotation, double scale, PointMatchResult & confident)
++    {
++        for (double t : tried)
++        {
++            if (std::abs(wrapAngle(rotation - t)) < kSameRotation)
++            {
++                return false;
++            }
++        }
++        tried.push_back(rotation);
++        cv::Matx23d guess = rotationMatrix(rotation, scale);
++        Points rotated(source.size());
++        for (size_t i = 0; i < source.size(); ++i)
++        {
++            rotated[i] = apply(guess, source[i]);
++        }
++        const cv::Point2d translation = voteTranslation(rotated, target);
++        guess(0, 2) = translation.x;
++        guess(1, 2) = translation.y;
++        PointMatchResult pm;
++        if (!refine(source, target, guess, pm) || !isConsistent(pm))
++        {
++            return false;
++        }
++        pm.found = true;
++        if (pm.matchCount >= requiredMatchCount)
++        {
++            pm.confident = true;
++            confident = pm;
++            return true;
++        }
++        if (!bestConsistent.found || pm.matchCount > bestConsistent.matchCount)
++        {
++            bestConsistent = pm;
++        }
++        return false;
++    };
++
++    PointMatchResult confident;
++    for (const auto &hint : rotationHints)
++    {
++        if (tryCandidate(hint.first, hint.second, confident))
++        {
++            return confident;
++        }
++    }
++    for (double rotation : voteRotations(source, target))
++    {
++        if (tryCandidate(rotation, 1.0, confident))
++        {
++            return confident;
++        }
++    }
++    return bestConsistent;
++}
++}
++
++namespace
++{
++constexpr int kNearestNeighbours = 5;      // NUM_NEAREST_NEIGHBORS
++constexpr double kPixelTolerance = 2.0;    // PIXEL_TOL
++constexpr double kMinMatchesFraction = 0.8; // MIN_MATCHES_FRACTION
++constexpr double kInvariantRadius = 0.1;   // query_ball_tree(r=0.1)
++
++struct Triangle
++{
++    std::array<int, 3> v;  // arranged (a, b, c), _arrangetriplet
++    double inv0, inv1;     // _invariantfeatures: L3/L2, L2/L1
++};
++
++double dist(const cv::Point2d &a, const cv::Point2d &b)
++{
++    return std::hypot(a.x - b.x, a.y - b.y);
++}
++
++std::array<int, 3> arrange(const Points &p, int i1, int i2, int i3)
++{
++    const int sides[3][2] = {{i1, i2}, {i2, i3}, {i3, i1}};
++    const double lengths[3] = {dist(p[i1], p[i2]), dist(p[i2], p[i3]), dist(p[i3], p[i1])};
++    int order[3] = {0, 1, 2};
++    std::stable_sort(order, order + 3, [&](int a, int b)
++    {
++        return lengths[a] < lengths[b];
++    });
++    auto meet = [&](int s1, int s2)
++    {
++        // the vertex shared by two sides
++        for (int u : sides[s1])
++            for (int w : sides[s2])
++                if (u == w)
++                    return u;
++        return sides[s1][0];
++    };
++    return {meet(order[0], order[1]), meet(order[1], order[2]), meet(order[2], order[0])};
++}
++
++std::vector<Triangle> generateInvariants(const Points &p)
++{
++    std::vector<Triangle> all;
++    const int knn = std::min(int(p.size()), kNearestNeighbours);
++    for (size_t i = 0; i < p.size(); ++i)
++    {
++        std::vector<std::pair<double, int>> d;
++        for (size_t j = 0; j < p.size(); ++j)
++        {
++            d.emplace_back(dist(p[i], p[j]), int(j));
++        }
++        std::stable_sort(d.begin(), d.end());
++        std::vector<int> idx;
++        for (int k = 0; k < knn; ++k)
++        {
++            idx.push_back(d[k].second);
++        }
++        for (int a = 0; a < knn; ++a)
++            for (int b = a + 1; b < knn; ++b)
++                for (int c = b + 1; c < knn; ++c)
++                {
++                    Triangle t;
++                    t.v = arrange(p, idx[a], idx[b], idx[c]);
++                    double sides[3] = {dist(p[idx[a]], p[idx[b]]), dist(p[idx[b]], p[idx[c]]), dist(p[idx[a]], p[idx[c]])};
++                    std::sort(sides, sides + 3);
++                    t.inv0 = sides[2] / sides[1];
++                    t.inv1 = sides[1] / sides[0];
++                    all.push_back(t);
++                }
++    }
++    // duplicates removed, the last occurrence kept (astroalign: elem not in inv[pos + 1:])
++    std::vector<Triangle> unique;
++    for (size_t k = 0; k < all.size(); ++k)
++    {
++        bool later = false;
++        for (size_t m = k + 1; m < all.size() && !later; ++m)
++        {
++            later = all[m].inv0 == all[k].inv0 && all[m].inv1 == all[k].inv1;
++        }
++        if (!later)
++        {
++            unique.push_back(all[k]);
++        }
++    }
++    return unique;
++}
++
++using Match = std::array<std::pair<int, int>, 3>;  // (source vertex, target vertex) x 3
++
++bool fitMatches(const Points &source, const Points &target, const std::vector<Match> &matches,
++                const std::vector<int> &which, cv::Matx23d &out)
++{
++    Points s, t;
++    for (int k : which)
++        for (const auto &pair : matches[k])
++        {
++            s.push_back(source[pair.first]);
++            t.push_back(target[pair.second]);
++        }
++    return !s.empty() && estimateSimilarity(s, t, out);
++}
++
++double matchError(const Points &source, const Points &target, const Match &m, const cv::Matx23d &t)
++{
++    double e = 0;
++    for (const auto &pair : m)
++    {
++        e = std::max(e, dist(apply(t, source[pair.first]), target[pair.second]));
++    }
++    return e;
++}
++}
++
++namespace pointmatch
++{
++bool astroalignFindTransform(const Points &source, const Points &target, cv::Matx23d &transform, int &matchCount)
++{
++    matchCount = 0;
++    if (source.size() < 3 || target.size() < 3)
++    {
++        return false;
++    }
++    const std::vector<Triangle> st = generateInvariants(source), tt = generateInvariants(target);
++    std::vector<Match> matches;
++    for (const Triangle &a : st)
++        for (const Triangle &b : tt)
++            if (std::hypot(a.inv0 - b.inv0, a.inv1 - b.inv1) <= kInvariantRadius)
++                matches.push_back({std::make_pair(a.v[0], b.v[0]), std::make_pair(a.v[1], b.v[1]),
++                                   std::make_pair(a.v[2], b.v[2])});
++    const int n = int(matches.size());
++    if (n == 0)
++    {
++        return false;
++    }
++    const int minMatches = std::max(1, std::min(10, int(n * kMinMatchesFraction)));
++    std::vector<int> inliers;
++    cv::Matx23d best;
++    if ((source.size() == 3 || target.size() == 3) && n == 1)
++    {
++        inliers = {0};
++        if (!fitMatches(source, target, matches, inliers, best))
++            return false;
++    }
++    else
++    {
++        // _ransac; astroalign shuffles with an unseeded default_rng, here a fixed seed for reproducible runs
++        std::vector<int> order(n);
++        for (int k = 0; k < n; ++k)
++            order[k] = k;
++        std::mt19937 rng(0);
++        std::shuffle(order.begin(), order.end(), rng);
++        bool found = false;
++        cv::Matx23d fit;
++        for (int it = 0; it < n && !found; ++it)
++        {
++            cv::Matx23d maybe;
++            if (!fitMatches(source, target, matches, {order[it]}, maybe))
++                continue;
++            std::vector<int> good = {order[it]};
++            for (int k = 0; k < n; ++k)
++                if (k != it && matchError(source, target, matches[order[k]], maybe) < kPixelTolerance)
++                    good.push_back(order[k]);
++            if (int(good.size()) - 1 >= minMatches)
++            {
++                found = fitMatches(source, target, matches, good, fit);
++            }
++        }
++        if (!found)
++            return false;
++        best = fit;
++        for (int i = 0; i < 3; ++i)
++        {
++            inliers.clear();
++            for (int k = 0; k < n; ++k)
++                if (matchError(source, target, matches[k], best) < kPixelTolerance)
++                    inliers.push_back(k);
++            if (!fitMatches(source, target, matches, inliers, best))
++                return false;
++        }
++    }
++    // the unique (source, target) vertex pairs of the inlier triangles, one target per source, the closest
++    std::map<int, std::pair<int, double>> bySource;
++    std::set<std::pair<int, int>> uniquePairs;
++    for (int k : inliers)
++        for (const auto &pair : matches[k])
++            uniquePairs.insert(pair);
++    for (const auto &pair : uniquePairs)
++    {
++        const double e = dist(apply(best, source[pair.first]), target[pair.second]);
++        auto it = bySource.find(pair.first);
++        if (it == bySource.end() || e < it->second.second)
++            bySource[pair.first] = {pair.second, e};
++    }
++    transform = best;
++    matchCount = int(bySource.size());
++    return true;
++}
++}
+diff --git a/libs/pointmatch.h b/libs/pointmatch.h
+new file mode 100644
+index 00000000..4443ef95
+--- /dev/null
++++ b/libs/pointmatch.h
+@@ -0,0 +1,84 @@
++/*
++    The point match of the stacker's alignment, and its fallback.
++
++    matchControlPoints() and its helpers are a port of ALS, Astro Live Stacker
++    (https://github.com/gehelem/als), src/als/stack.py (match_control_points and the
++    functions it calls), from als-app's fork of ALS at main 041c87b4. ALS is free
++    software under the GNU General Public License version 3 or later, copyright The ALS
++    Authors, as OST is under the GNU General Public License version 3.
++
++    astroalignFindTransform() and its helpers are a port of find_transform of astroalign
++    2.6.2 (https://github.com/quatrope/astroalign, astroalign.py: _generate_invariants,
++    _arrangetriplet, _ransac, find_transform), under its licence:
++
++    The MIT License (MIT)
++
++    Copyright (c) 2016-2019 Martin Beroiz
++
++    Permission is hereby granted, free of charge, to any person obtaining a copy
++    of this software and associated documentation files (the "Software"), to deal
++    in the Software without restriction, including without limitation the rights
++    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++    copies of the Software, and to permit persons to whom the Software is
++    furnished to do so, subject to the following conditions:
++
++    The above copyright notice and this permission notice shall be included in all
++    copies or substantial portions of the Software.
++
++    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++    SOFTWARE.
++*/
++
++#ifndef POINTMATCH_h_
++#define POINTMATCH_h_
++
++// A port of ALS's point match (src/als/stack.py, match_control_points and its
++// helpers, ALS fork als-app main 041c87b4 with its point-match-fix; licences above).
++// It finds the similarity that maps the control points of a frame onto those of the
++// reference without triangles: for each candidate rotation (the last accepted one,
++// then none, then those voted by pairs of points of the same length), the translation
++// is voted, then refined by mutual nearest-point matches within shrinking radii and
++// least squares, with outlying residuals clipped. The first confident candidate wins.
++
++#include <opencv2/core.hpp>
++#include <utility>
++#include <vector>
++
++struct PointMatchResult
++{
++    bool found = false;      // a consistent match (see isConsistent in pointmatch.cpp)
++    bool confident = false;  // consistent, and matchCount >= the required count
++    cv::Matx23d transform;   // maps frame points onto reference points
++    int matchCount = 0;      // frame points within kPointMatchTolerance of a distinct reference point
++    int fitCount = 0;        // matches the least squares kept
++    double rmsResidual = 0;  // RMS distance of the kept matches, in pixels
++    double rotation = 0;     // radians
++    double scale = 1;
++};
++
++namespace pointmatch
++{
++// ALS's constants (src/als/stack.py:393-426); kMaximumRmsResidual is point-match-fix's 1.0 px (ALS reference: 0.5)
++constexpr double kPointMatchTolerance = 2.0;
++constexpr int kMinimumMatchCount = 10;
++constexpr double kMaximumRmsResidual = 1.0;
++constexpr double kMaximumScaleChange = 1.1;
++
++// astroalign 2.6.2's find_transform on given control points (its fallback in ALS):
++// invariants of the triangles of each point's 5 nearest neighbours, matched within 0.1,
++// RANSAC on whole triangles at PIXEL_TOL = 2 px, then the unique vertex pairs.
++// Returns false like astroalign raises (fewer than 3 points, no acceptable model).
++bool astroalignFindTransform(const std::vector<cv::Point2d> &source, const std::vector<cv::Point2d> &target,
++                             cv::Matx23d &transform, int &matchCount);
++
++PointMatchResult matchControlPoints(const std::vector<cv::Point2d> &source, const std::vector<cv::Point2d> &target,
++                                    int requiredMatchCount,
++                                    const std::vector<std::pair<double, double>> &rotationHints);
++}
++
++#endif
+diff --git a/libs/sepframealigner.cpp b/libs/sepframealigner.cpp
+index 18366eff..b2c1ad2e 100644
+--- a/libs/sepframealigner.cpp
++++ b/libs/sepframealigner.cpp
+@@ -1,4 +1,5 @@
+ #include "sepframealigner.h"
++#include "pointmatch.h"
+ #include "sep/extract.h"
+ #include "sep/sep.h"
+ #include <fitsio.h>
+@@ -314,9 +315,153 @@ QList<FITSImage::Star> SepFrameAligner::detectStars(const cv::Mat &image, int ma
+     return stars;
+ }
+ 
++namespace
++{
++// stack.py: _ALIGNMENT_SUBSET_RATIOS, astroalign's MAX_CONTROL_POINTS
++const double kSubsetRatios[] = {0.1, 0.33, 1.0};
++constexpr int kControlPoints = 50;
++
++std::vector<cv::Point2d> toPoints(const QList<FITSImage::Star> &stars)
++{
++    std::vector<cv::Point2d> points;
++    for (const FITSImage::Star &star : stars)
++    {
++        points.emplace_back(star.x, star.y);
++    }
++    return points;
++}
++}
++
++cv::Mat SepFrameAligner::detectionProxy(const cv::Mat &frame) const
++{
++    // stack.py _get_alignment_subsets: the green channel when the image has color
++    if (frame.channels() == 3)
++    {
++        cv::Mat green;
++        cv::extractChannel(frame, green, 1);
++        return green;
++    }
++    return frame;
++}
++
+ void SepFrameAligner::cacheReference(const cv::Mat &reference)
+ {
+     mReferenceStars = detectStars(reference, kMaxStars);
++    mSubsets.clear();
++    mHasLastAccepted = false;
++    for (double ratio : kSubsetRatios)
++    {
++        // stack.py _get_image_subset_boundaries
++        const int hMargin = int((reference.cols - reference.cols * ratio) / 2);
++        const int vMargin = int((reference.rows - reference.rows * ratio) / 2);
++        Subset subset{ratio, hMargin, vMargin, reference.cols - 2 * hMargin - 1, reference.rows - 2 * vMargin - 1, {}};
++        // A subset of a reference one pixel wide or high is empty, and SEP divides by its size:
++        // no control point there.
++        if (!subset.empty())
++        {
++            const cv::Mat crop = reference(cv::Rect(subset.left, subset.top, subset.width, subset.height));
++            subset.referencePoints = toPoints(detectStars(crop, kControlPoints));
++        }
++        mSubsets.push_back(subset);
++    }
++}
++
++bool SepFrameAligner::findTransform(const cv::Mat &proxy, cv::Mat &transform,
++                                    FrameAlignerDiagnostics &diagnostics) const
++{
++    // Diagnostics, as logged by the stacker ("Alignment check"): features = control points of the
++    // frame's subset / of the reference's; triangles = subset ratio in % / 1 for the point match,
++    // 0 for the stock fallback; matched triangle pairs = RMS residual in milli-pixels;
++    // correspondences = matches; inliers = matches the least squares kept.
++    const int required = pointmatch::kMinimumMatchCount;
++    std::vector<std::vector<cv::Point2d>> sources(mSubsets.size());
++    std::vector<bool> detected(mSubsets.size(), false);
++    for (size_t k = 0; k < mSubsets.size(); ++k)
++    {
++        const Subset &subset = mSubsets[k];
++        const bool last = k + 1 == mSubsets.size();
++        if (int(subset.referencePoints.size()) < required)
++        {
++            continue;
++        }
++        const cv::Mat crop = proxy(cv::Rect(subset.left, subset.top, subset.width, subset.height));
++        const std::vector<cv::Point2d> source = toPoints(detectStars(crop, kControlPoints));
++        sources[k] = source;
++        detected[k] = true;
++        if (int(source.size()) < required)
++        {
++            continue;
++        }
++        std::vector<std::pair<double, double>> hints;
++        if (mHasLastAccepted)
++        {
++            hints.emplace_back(mLastRotation, mLastScale);
++        }
++        hints.emplace_back(0.0, 1.0);
++        const PointMatchResult pm = pointmatch::matchControlPoints(source, subset.referencePoints, required, hints);
++        if (!pm.found && !last)
++        {
++            continue;  // point-match-fix: a subset with no consistent match hands over to the next, larger one
++        }
++        if (!pm.found)
++        {
++            break;
++        }
++        if (!pm.confident)
++        {
++            continue;
++        }
++        // stack.py _convert_subset_transform_to_full_frame: x_ref = R (x - o) + t + o
++        const cv::Matx23d &m = pm.transform;
++        const double ox = subset.left, oy = subset.top;
++        transform = (cv::Mat_<double>(2, 3) << m(0, 0), m(0, 1), m(0, 2) + ox - (m(0, 0) * ox + m(0, 1) * oy),
++                     m(1, 0), m(1, 1), m(1, 2) + oy - (m(1, 0) * ox + m(1, 1) * oy));
++        mHasLastAccepted = true;
++        mLastRotation = pm.rotation;
++        mLastScale = pm.scale;
++        diagnostics.frameFeatures = int(source.size());
++        diagnostics.referenceFeatures = int(subset.referencePoints.size());
++        diagnostics.frameTriangles = int(std::lround(subset.ratio * 100));
++        diagnostics.referenceTriangles = 1;
++        diagnostics.matchedTrianglePairs = int(std::lround(pm.rmsResidual * 1000));
++        diagnostics.correspondences = pm.matchCount;
++        diagnostics.inliers = pm.fitCount;
++        return true;
++    }
++    // ALS's fallback: astroalign's search, subsets of 10, 33 then 100 %, given the control points already
++    // detected; a transformation is accepted with ALS's minimum match count (alignment_minimum_match_count, 25)
++    constexpr int kMinimumMatchCount = 25;
++    for (size_t k = 0; k < mSubsets.size(); ++k)
++    {
++        const Subset &subset = mSubsets[k];
++        if (!detected[k] && !subset.empty())
++        {
++            const cv::Mat crop = proxy(cv::Rect(subset.left, subset.top, subset.width, subset.height));
++            sources[k] = toPoints(detectStars(crop, kControlPoints));
++        }
++        cv::Matx23d m;
++        int matches = 0;
++        const bool found = pointmatch::astroalignFindTransform(sources[k], subset.referencePoints, m, matches);
++        diagnostics = FrameAlignerDiagnostics();
++        diagnostics.frameFeatures = int(sources[k].size());
++        diagnostics.referenceFeatures = int(subset.referencePoints.size());
++        diagnostics.frameTriangles = int(std::lround(subset.ratio * 100));
++        diagnostics.referenceTriangles = 0;
++        diagnostics.correspondences = matches;
++        diagnostics.inliers = matches;
++        if (!found || matches < kMinimumMatchCount)
++        {
++            continue;
++        }
++        const double ox = subset.left, oy = subset.top;
++        transform = (cv::Mat_<double>(2, 3) << m(0, 0), m(0, 1), m(0, 2) + ox - (m(0, 0) * ox + m(0, 1) * oy),
++                     m(1, 0), m(1, 1), m(1, 2) + oy - (m(1, 0) * ox + m(1, 1) * oy));
++        mHasLastAccepted = true;
++        mLastRotation = std::atan2(m(1, 0), m(0, 0));
++        mLastScale = std::hypot(m(0, 0), m(1, 0));
++        return true;
++    }
++    return false;
+ }
+ 
+ bool SepFrameAligner::findCorrespondences(const cv::Mat &frame,
+diff --git a/libs/sepframealigner.h b/libs/sepframealigner.h
+index e531016a..1c14aa5e 100644
+--- a/libs/sepframealigner.h
++++ b/libs/sepframealigner.h
+@@ -2,6 +2,7 @@
+ #define SEPFRAMEALIGNER_h_
+ 
+ #include "framealigner.h"
++#include <vector>
+ #include <QList>
+ #include <structuredefinitions.h>
+ 
+@@ -18,6 +19,13 @@ class SepFrameAligner : public FrameAligner
+                                   std::vector<cv::Point2f> &framePoints,
+                                   std::vector<cv::Point2f> &referencePoints,
+                                   FrameAlignerDiagnostics &diagnostics) const override;
++        // ALS's search (stack.py, _find_transformation_by_point_match with
++        // point-match-fix): on the green channel, centered subsets of 10, 33 then 100 %,
++        // 50 control points each, matched by point match (pointmatch.h), the last accepted
++        // rotation tried first; when it does not conclude, the stock search on the whole frame.
++        cv::Mat detectionProxy(const cv::Mat &frame) const override;
++        bool findTransform(const cv::Mat &proxy, cv::Mat &transform,
++                           FrameAlignerDiagnostics &diagnostics) const override;
+ 
+     private:
+         // SEP's background, then its extraction at 5 sigma, as
+@@ -29,6 +37,20 @@ class SepFrameAligner : public FrameAligner
+         // it again for every incoming frame would be pure waste, the
+         // reference never changes within a session.
+         QList<FITSImage::Star> mReferenceStars;
++        // Per subset ratio, the reference's control points and the subset's offset
++        struct Subset
++        {
++            double ratio;
++            int left, top, width, height;
++            std::vector<cv::Point2d> referencePoints;
++            bool empty() const
++            {
++                return width <= 0 || height <= 0;
++            }
++        };
++        std::vector<Subset> mSubsets;
++        mutable bool mHasLastAccepted = false;
++        mutable double mLastRotation = 0, mLastScale = 1;
+ };
+ 
+ #endif
+-- 
+2.53.0
+

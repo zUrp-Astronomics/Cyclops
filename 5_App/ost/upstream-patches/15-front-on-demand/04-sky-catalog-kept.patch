@@ -1,0 +1,149 @@
+From d07a0b114b7297abb33298565947f2e38ef3fd97 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Fri, 6 Nov 2026 10:51:14 +0100
+Subject: [PATCH] front: keep the sky's catalogue in the page
+
+Problem: each construction of the sky (a module opened again, a reconnection, a
+profile loaded) transfers and parses again 5.4 MB of stars and the rest of the
+catalogue, and a page that hides the Milky Way still pays for its outline.
+
+Root cause: loadCatalog() fetches every file at each call and mw.json with them.
+
+Fix: sky-catalog.js keeps what it loaded, by file, and forgets a file that failed
+so that the next construction asks for it again; a star list whose names failed
+is good for that sky only. loadMilkyWay() is apart, called by the first render
+that shows the Milky Way, whether on from the start, as by default, or switched
+on later.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository),
+tests/front_proof.py in a headless Chromium: the sky closed and opened again asks
+for no file of the catalogue, another depth for its stars only, a depth already
+loaded for nothing; with the Milky Way off mw.json is not asked for, and it is
+when switched on (trial run 4555). Without this patch the criterion 9 fails, the
+sky opened again asking for the whole catalogue (trial run 4555). Proved on the
+base, stacked with the series, and at every position.
+
+Rebased on 2579a243 without change.
+
+Lot: L15
+Depends on: none
+---
+ front/js/sky-catalog.js | 48 ++++++++++++++++++++++++++++++-----------
+ front/js/sky-engine.js  | 17 +++++++++++++--
+ 2 files changed, 51 insertions(+), 14 deletions(-)
+
+diff --git a/front/js/sky-catalog.js b/front/js/sky-catalog.js
+index ccc6cc29..e994a305 100644
+--- a/front/js/sky-catalog.js
++++ b/front/js/sky-catalog.js
+@@ -124,22 +124,46 @@ function messierFromGeoJson(geo, orientations) {
+   }));
+ }
+ 
++// What a page already loaded, by file: a sky built again (reconnection, profile
++// loaded, module added or removed) and a depth chosen again ask for nothing. A
++// file that failed is forgotten, so that the next build asks for it again.
++const kept = new Map();
++function keep(name, load) {
++  if (!kept.has(name)) {
++    const pending = load();
++    kept.set(name, pending);
++    pending.catch(() => kept.delete(name));
++  }
++  return kept.get(name);
++}
++
++async function starsOf(file) {
++  // A star list whose names failed is good for this sky only, not kept as it is.
++  const names = await keep("star-proper-names.json", () => fetchJson("star-proper-names.json")).catch((e) => { console.error(e); return null; });
++  const stars = await keep(file, async () => starsFromGeoJson(await fetchJson(file), names || {}));
++  if (!names) kept.delete(file);
++  return stars;
++}
++
++/** The Milky Way outline, asked for only by a sky that shows it. */
++export function loadMilkyWay() {
++  return keep("mw.json", () => fetchJson("mw.json").then(milkyWayFromGeoJson));
++}
++
+ /**
+  * Loads the catalog: stars (depth: "light"|"deep"), constellation lines,
+- * Messier objects, Milky Way outline. Returns {stars, constellationLines,
+- * messier, milkyWay}. Any one catalog failing to load doesn't block the
+- * others (each caught independently) - a partial sky (e.g. stars but no
+- * constellation lines) is still useful, not a hard failure.
++ * Messier objects. Returns {stars, constellationLines, messier}. Any one
++ * catalog failing to load doesn't block the others (each caught independently)
++ * - a partial sky (e.g. stars but no constellation lines) is still useful, not
++ * a hard failure. The Milky Way outline isn't part of it: loadMilkyWay().
+  */
+ export async function loadCatalog(depth) {
+   const starFile = (STAR_DEPTHS[depth] || STAR_DEPTHS.light).file;
+-  const properNames = await fetchJson("star-proper-names.json").catch((e) => { console.error(e); return {}; });
+-  const orientations = await fetchJson("messier-orientation.json").catch((e) => { console.error(e); return {}; });
+-  const [stars, constellationLines, messier, milkyWay] = await Promise.all([
+-    fetchJson(starFile).then((geo) => starsFromGeoJson(geo, properNames)).catch((e) => { console.error(e); return []; }),
+-    fetchJson("constellations.lines.json").then(constellationLinesFromGeoJson).catch((e) => { console.error(e); return []; }),
+-    fetchJson("messier.json").then((geo) => messierFromGeoJson(geo, orientations)).catch((e) => { console.error(e); return []; }),
+-    fetchJson("mw.json").then(milkyWayFromGeoJson).catch((e) => { console.error(e); return []; }),
++  const orientations = await keep("messier-orientation.json", () => fetchJson("messier-orientation.json")).catch((e) => { console.error(e); return {}; });
++  const [stars, constellationLines, messier] = await Promise.all([
++    starsOf(starFile).catch((e) => { console.error(e); return []; }),
++    keep("constellations.lines.json", () => fetchJson("constellations.lines.json").then(constellationLinesFromGeoJson)).catch((e) => { console.error(e); return []; }),
++    keep("messier.json", () => fetchJson("messier.json").then((geo) => messierFromGeoJson(geo, orientations))).catch((e) => { console.error(e); return []; }),
+   ]);
+-  return { stars, constellationLines, messier, milkyWay };
++  return { stars, constellationLines, messier };
+ }
+diff --git a/front/js/sky-engine.js b/front/js/sky-engine.js
+index 183447f4..604da191 100644
+--- a/front/js/sky-engine.js
++++ b/front/js/sky-engine.js
+@@ -31,7 +31,7 @@
+ import { Body, Horizon, Equator, Illumination } from "../lib/astronomy-engine.js";
+ import { makeObserver, equatorialToHorizontal, equatorialOfDateToHorizontal, equatorialHorizontalRotation, horizontalToEquatorial, horizontalOfDateToEquatorial, horizontalToVector, vectorToHorizontal, vectorToScreen, screenToVector, magnitudeToRadius, starMagnitudeLimit, sensorFovCorners, sensorMosaicTileCorners, eclipticToEquatorial } from "./sky-projection.js";
+ import { identity, multiply, conjugate, rotateVector, fromTwoVectors } from "./quaternion.js";
+-import { loadCatalog } from "./sky-catalog.js";
++import { loadCatalog, loadMilkyWay } from "./sky-catalog.js";
+ import { clipPolygonToHemisphere, polygonContainsLonLat } from "../lib/sphere-clip.js";
+ 
+ // Below this many CSS px of total movement between pointerdown and
+@@ -604,7 +604,7 @@ export class SkyEngine {
+   }
+ 
+   async loadCatalog(depth) {
+-    this.catalog = await loadCatalog(depth);
++    this.catalog = { ...await loadCatalog(depth), milkyWay: this.catalog.milkyWay };
+     // Bookkeeping only (sky-catalog.js's own loadCatalog() already
+     // defaults an unrecognised depth to "light" internally) - lets a
+     // caller (templates/navigator.js's settings panel) read back which
+@@ -613,6 +613,18 @@ export class SkyEngine {
+     this.catalogDepth = depth;
+   }
+ 
++  // mw.json is asked for by the first render that shows it, whether it is on
++  // from the start or switched on later; once for this sky, and kept in the page
++  // (sky-catalog.js) for the next one.
++  _ensureMilkyWay() {
++    if (this._milkyWayAsked) return;
++    this._milkyWayAsked = true;
++    loadMilkyWay().then((polygons) => {
++      this.catalog.milkyWay = polygons;
++      this.render();
++    }).catch((e) => console.error(e));
++  }
++
+   /**
+    * The last successfully solved image, to draw inside the sensor FOV
+    * frame (Gilles, 2026-10-01: "essaie de m'afficher l'image prise",
+@@ -1352,6 +1364,7 @@ export class SkyEngine {
+     // closing-chord guesswork, no evenodd workaround, holes just read as
+     // holes via the canvas's own default ("nonzero") fill rule.
+     if (this.showMilkyWay) {
++      this._ensureMilkyWay();
+       ctx.strokeStyle = fg.milkyway;
+       ctx.fillStyle = fg.milkywayFill;
+       ctx.lineWidth = 1;
+-- 
+2.53.0
+

@@ -1,0 +1,1000 @@
+From 8e850842f13501a66a778fb1763d5208c01a9c18 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Mon, 19 Oct 2026 00:43:39 +0200
+Subject: [PATCH] Tracking offset lease for :SXRr/:SXRh/:SXRd (:SXRL, :GXRL)
+
+Problem: a client that closes a tracking loop by rewriting the tracking
+offsets (:SXRr#, :SXRh#, :SXRd#) at 1-10 Hz, e.g. a camera on a Raspberry
+Pi acting as hand controller on Serial1, leaves its last offset in force
+indefinitely when it freezes: the offset persists until another rate
+command replaces it, and the mount walks off. Only the firmware can bound
+that when the client is dead.
+
+Change: an opt-in lease (MountTrackingLease.h/.cpp, volatile, no EEPROM).
+- :SXRL,VVVVV# arms it for VVVVV ms (500..60000) and takes a snapshot of
+  the tracking rates in effect: requested HA and Dec rates and sidereal
+  mode. Arming again while armed keeps the first snapshot. :SXRL,0#
+  disarms without restoring.
+- While armed, every accepted :SXRr/:SXRh/:SXRd write, from any port,
+  restarts the countdown; a refused :SXRd# (compensation RA only) does not.
+- The main loop (Application::loopSiderealAndSafety) checks the deadline on
+  millis(). At expiry the snapshot is re-applied as the rate commands apply
+  a rate (fields + computeTrackingRate(true)), the lease disarms and records
+  the expiry. Tracking on/off is never changed.
+- Any other change of the requested rates or of the sidereal mode cancels
+  the lease without restoring: Mount::setTrackingRate() (:T+ :T- :TS :TL
+  :TQ :TR :TT and the updateSideral() resets from updateRatios()) and :ST
+  with a rate value. :T1#/:T2#, :Te#/:Td#, :ST0# and the periodic
+  recomputation (onSiderealTick -> computeTrackingRate) do not cancel.
+- :GXRL# replies "A,MMMMM,P,E#": armed, ms left, port that armed the
+  current or last lease (U USB, S Serial1, W WiFi under EMU_MAINUNIT, -
+  none), last lease ended by expiry. Command_SX() now receives the command
+  port from Command_S().
+- Without arming, :SXRr/:SXRh/:SXRd behave as before.
+- LX200Client: armTrackingLease(), disarmTrackingLease(),
+  getTrackingLease(). Reply length of :GXRL# added by hand to
+  command_reply_lengths.json, CommandReplyLength.h and
+  lx200_reply_lengths.dart. Commands.md documents both commands, the
+  snapshot/restore, what cancels and what does not, and the volatility.
+  The emulator's single TU includes the new source.
+
+Tests: tests/test/test_tracking_lease (env native), the firmware booted in
+one translation unit (mainunit_sources.inc), commands through the real
+dispatcher from mock USB and Serial1 streams, millis() driven by the test,
+sidereal ticks through the Timer1 ISR: unarmed writes persist; expiry
+restores a sidereal and a lunar snapshot, tracking unchanged; refresh from
+either port keeps the offset; re-arm keeps the snapshot; :TL# and :ST60.0#
+cancel without restoring; a full sidereal phase cycle runs the periodic
+recomputation (sentinel on the axis rate) while armed without cancelling;
+:T1# :T2# :Te# :Td# :ST0# do not cancel; disarm with 0; timeout bounds; a
+refused :SXRd# does not refresh; LX200Client methods against the firmware.
+The suite fails if the expiry or the restore is removed, if the cancel is
+hooked to computeTrackingRate(), or if setTrackingRate() does not cancel.
+
+  pio test -d tests -e native --filter test_tracking_lease
+
+Bench (USB terminal): tracking on, :TQ#, note :GXDR3# (axis 1 rate) and
+:GXRr# (0000000000000000 at sidereal). :SXRL,2000# (reply 1), then an
+offset, e.g. :SXRr,0.01# :SXRd,5.0#: :GXRr# and :GXDR3# change, :GXRL#
+gives 1,0xxxx,U,0#. Stop sending offsets: within 2 s :GXRL# gives
+0,00000,U,1# and :GXDR3#/:GXRr# are back to the noted values; tracking is
+still on. Then :SXRL,2000#, an offset, and :TL# before the deadline:
+:GXRL# gives 0,00000,U,0#, and 2 s later the lunar rate is still in force
+(cancelled, nothing restored). Same from Serial1: :GXRL# shows S.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+Co-authored-by: LCARS-engineer <engineer@lcars.local>
+---
+ TeenAstroEmulator/src/emu_mainunit_main.cpp   |   1 +
+ TeenAstroMainUnit/Application.cpp             |   3 +-
+ TeenAstroMainUnit/Command.h                   |   2 +-
+ TeenAstroMainUnit/Command_GX.cpp              |  17 +
+ TeenAstroMainUnit/Command_S.cpp               |   3 +-
+ TeenAstroMainUnit/Command_SX.cpp              |  26 +-
+ TeenAstroMainUnit/Commands.md                 |  30 ++
+ TeenAstroMainUnit/MainUnit.h                  |   1 +
+ TeenAstroMainUnit/MountQueriesTracking.cpp    |   2 +
+ TeenAstroMainUnit/MountTrackingLease.cpp      |  65 +++
+ TeenAstroMainUnit/MountTrackingLease.h        |  52 +++
+ .../data/command_reply_lengths.json           |   1 +
+ .../src/CommandReplyLength.h                  |   1 +
+ .../TeenAstroLX200io/src/LX200Client.cpp      |  33 ++
+ libraries/TeenAstroLX200io/src/LX200Client.h  |   7 +
+ .../lib/models/lx200_reply_lengths.dart       |   1 +
+ .../test_tracking_lease.cpp                   | 436 ++++++++++++++++++
+ 17 files changed, 675 insertions(+), 6 deletions(-)
+ create mode 100644 TeenAstroMainUnit/MountTrackingLease.cpp
+ create mode 100644 TeenAstroMainUnit/MountTrackingLease.h
+ create mode 100644 tests/test/test_tracking_lease/test_tracking_lease.cpp
+
+diff --git a/TeenAstroEmulator/src/emu_mainunit_main.cpp b/TeenAstroEmulator/src/emu_mainunit_main.cpp
+index 47ee0b1f..05a220dd 100644
+--- a/TeenAstroEmulator/src/emu_mainunit_main.cpp
++++ b/TeenAstroEmulator/src/emu_mainunit_main.cpp
+@@ -85,6 +85,7 @@
+ #include "../../TeenAstroMainUnit/MountParkHomeController.cpp"
+ #include "../../TeenAstroMainUnit/MountQueriesTracking.cpp"
+ #include "../../TeenAstroMainUnit/MountST4.cpp"
++#include "../../TeenAstroMainUnit/MountTrackingLease.cpp"
+ #include "../../TeenAstroMainUnit/PushTo.cpp"
+ #include "../../TeenAstroMainUnit/Timer.cpp"
+ #include "../../TeenAstroMainUnit/ValueToString.cpp"
+diff --git a/TeenAstroMainUnit/Application.cpp b/TeenAstroMainUnit/Application.cpp
+index 96eda782..5972f100 100644
+--- a/TeenAstroMainUnit/Application.cpp
++++ b/TeenAstroMainUnit/Application.cpp
+@@ -212,9 +212,10 @@ void Application::updateForceTracking(bool& forceTracking)
+     mount.tracking.lastSetTrakingEnable = m + FORCE_TRACKING_GRACE_MS;
+ }
+ 
+-// Sidereal tick, timer loop, then safety check.
++// Tracking offset lease expiry, sidereal tick, timer loop, then safety check.
+ void Application::loopSiderealAndSafety(bool& forceTracking)
+ {
++  trackingLease.update();
+   long elapsed = rtk.updatesiderealTimer();
+   if (elapsed > 0)
+   {
+diff --git a/TeenAstroMainUnit/Command.h b/TeenAstroMainUnit/Command.h
+index 772bfe20..66a815ec 100644
+--- a/TeenAstroMainUnit/Command.h
++++ b/TeenAstroMainUnit/Command.h
+@@ -86,7 +86,7 @@ void Command_M();      // M  Move / slew
+ void Command_Q();      // Q  Halt
+ void Command_R();      // R  Slew rate
+ void Command_S(Command& process_command);  // S  Set (LX200)
+-void Command_SX();     // SX TeenAstro set
++void Command_SX(Command process_command);  // SX TeenAstro set
+ void Command_T();      // T  Tracking
+ void Command_U();      // U  Precision
+ void Command_W();      // W  Site
+diff --git a/TeenAstroMainUnit/Command_GX.cpp b/TeenAstroMainUnit/Command_GX.cpp
+index d4596b64..eae549c7 100644
+--- a/TeenAstroMainUnit/Command_GX.cpp
++++ b/TeenAstroMainUnit/Command_GX.cpp
+@@ -641,6 +641,23 @@ static void Command_GX_Rates()
+   case 'f':
+     sprintf(commandState.reply, "%ld#", (long)mount.tracking.storedTrakingRateDEC);
+     break;
++  case 'L':
++  {
++    // :GXRL# Tracking offset lease: armed, ms left, arming port, last lease expired
++    char port = '-';
++    switch (trackingLease.port())
++    {
++    case COMMAND_SERIAL:  port = 'U'; break;
++    case COMMAND_SERIAL1: port = 'S'; break;
++#ifdef EMU_MAINUNIT
++    case COMMAND_WIFI:    port = 'W'; break;
++#endif
++    default: break;
++    }
++    sprintf(commandState.reply, "%d,%05lu,%c,%d#", trackingLease.isArmed() ? 1 : 0,
++      trackingLease.remaining(), port, trackingLease.lastExpired() ? 1 : 0);
++  }
++  break;
+   case 'r':
+     // :GXRr# — ASCOM RA tracking offset (RA sec/sidereal sec) as 16 lowercase hex chars (IEEE754 LE) + '#'
+   {
+diff --git a/TeenAstroMainUnit/Command_S.cpp b/TeenAstroMainUnit/Command_S.cpp
+index 2dbbe99d..13d88017 100644
+--- a/TeenAstroMainUnit/Command_S.cpp
++++ b/TeenAstroMainUnit/Command_S.cpp
+@@ -311,6 +311,7 @@ void Command_S(Command& process_command)
+         else
+         {
+           mount.tracking.RequestedTrackingRateHA = (f / 60.0) / 1.00273790935;
++          trackingLease.cancel();
+         }
+       }
+     }
+@@ -329,7 +330,7 @@ void Command_S(Command& process_command)
+   }
+   break;
+   case 'X':
+-    Command_SX();
++    Command_SX(process_command);
+     break;
+   case 'z':
+     //  :SzDDD*MM#
+diff --git a/TeenAstroMainUnit/Command_SX.cpp b/TeenAstroMainUnit/Command_SX.cpp
+index 6ba0194e..c7464cb3 100644
+--- a/TeenAstroMainUnit/Command_SX.cpp
++++ b/TeenAstroMainUnit/Command_SX.cpp
+@@ -228,7 +228,7 @@ static void Command_SX_Refraction()
+ }
+ 
+ // ---- SX Rates  :SXRn,V# ----------------------------------------------------
+-static void Command_SX_Rates()
++static void Command_SX_Rates(Command process_command)
+ {
+   switch (commandState.command[3])
+   {
+@@ -290,6 +290,7 @@ static void Command_SX_Rates()
+       mount.tracking.sideralMode = SIDM_TARGET;
+       mount.tracking.RequestedTrackingRateHA = 1.0 - ascVal;
+       mount.computeTrackingRate(true);
++      trackingLease.refresh();
+       replyValueSetShort(true);
+     }
+     break;
+@@ -298,6 +299,7 @@ static void Command_SX_Rates()
+     mount.tracking.sideralMode = SIDM_TARGET;
+     mount.tracking.RequestedTrackingRateHA = (double)strtol(&commandState.command[5], NULL, 10) / 10000.0;
+     mount.computeTrackingRate(true);
++    trackingLease.refresh();
+     replyValueSetShort(true);
+     break;
+   case 'd':
+@@ -314,6 +316,7 @@ static void Command_SX_Rates()
+       mount.tracking.sideralMode = SIDM_TARGET;
+       mount.tracking.RequestedTrackingRateDEC = decVal;
+       mount.computeTrackingRate(true);
++      trackingLease.refresh();
+       replyValueSetShort(true);
+     }
+     else
+@@ -321,6 +324,23 @@ static void Command_SX_Rates()
+       replyValueSetShort(false);
+     }
+     break;
++  case 'L':
++  {
++    // :SXRL,VVVVV# Arm the tracking offset lease for VVVVV ms (500-60000), 0 disarms
++    const char* val = &commandState.command[5];
++    char* pEnd;
++    unsigned long ms = strtoul(val, &pEnd, 10);
++    bool ok = isdigit((unsigned char)*val) && *pEnd == '\0';
++    if (ok)
++    {
++      if (ms == 0)
++        trackingLease.disarm();
++      else
++        ok = trackingLease.arm(ms, process_command);
++    }
++    replyValueSetShort(ok);
++  }
++  break;
+   case 'e':
+     // :SXRe,VVVVVVVVVV# Store Rate for RA
+   {
+@@ -891,14 +911,14 @@ static void Command_SX_KnownGeom()
+   replyValueSetShort(ok);
+ }
+ 
+-void Command_SX() {
++void Command_SX(Command process_command) {
+   switch (commandState.command[2])
+   {
+   case 'A': Command_SX_Alignment();  break;
+   case 'K': Command_SX_KnownGeom();  break;
+   case 'E': Command_SX_Encoders();   break;
+   case 'r': Command_SX_Refraction(); break;
+-  case 'R': Command_SX_Rates();      break;
++  case 'R': Command_SX_Rates(process_command); break;
+   case 'L': Command_SX_Limits();     break;
+   case 'T': Command_SX_Time();       break;
+   case 'M': Command_SX_Motors();     break;
+diff --git a/TeenAstroMainUnit/Commands.md b/TeenAstroMainUnit/Commands.md
+index 82ddc378..8abbc10d 100644
+--- a/TeenAstroMainUnit/Commands.md
++++ b/TeenAstroMainUnit/Commands.md
+@@ -245,6 +245,7 @@ All `:GXnn#` commands are TeenAstro extensions. **Standard:** TeenAstro extensio
+ | `:GXRB#` | Get backlash take-up rate. | `long#` |
+ | `:GXRD#` | Get default rate index. | `0`–`4#` |
+ | `:GXRX#` | Get max slew rate. | `int#` |
++| `:GXRL#` | Get the tracking offset lease state, see `:SXRL`. | `A,MMMMM,P,E#` |
+ 
+ Current and stored tracking rates (RA/Dec/HA) are included in the **:GXAS#** packet only; there are no separate get commands for them.
+ 
+@@ -419,6 +420,35 @@ All `:SXnnn,V#` commands are TeenAstro extensions. **Standard:** TeenAstro exten
+ | `:SXRX,VVVV#` | Set max slew rate. |
+ | `:SXRr,VVVVVVVVVV#` `:SXRh,…#` `:SXRd,…#` | Set RA/HA/DEC tracking rate. |
+ | `:SXRe,VVVVVVVVVV#` `:SXRf,…#` | Store RA/DEC rate in EEPROM. |
++| `:SXRL,VVVVV#` | Arm the tracking offset lease for VVVVV ms (500–60000); `0` disarms (see below). |
++
++**Tracking offset lease** (`:SXRL`, `:GXRL`): a watchdog for a client that steers the mount by
++rewriting the tracking offsets (`:SXRr`, `:SXRh`, `:SXRd`) in a closed loop. Without arming, those
++commands behave as without the lease: the offset stays in force until another rate command replaces it.
++
++- `:SXRL,VVVVV#` with VVVVV = 500 … 60000 (ms, decimal digits only) arms the lease and replies `1`;
++  `:SXRL,0#` disarms it without restoring anything and replies `1`; any other value is refused (`0`).
++  Arming takes a **snapshot** of the tracking rates in effect: requested HA and Dec rates and sidereal
++  mode. Arming again while armed sets the new timeout and port, restarts the countdown and keeps the
++  first snapshot.
++- While armed, every **accepted** `:SXRr`, `:SXRh` or `:SXRd` write, from any port, restarts the
++  countdown. A refused write (`:SXRd` when the compensation is RA only, `:T1#`) does not.
++- When the timeout elapses without such a write, the main loop restores the snapshot (HA rate, Dec
++  rate, sidereal mode), applies it as the rate commands apply a rate, disarms the lease and records the
++  expiry. As for every rate command, a snapshot of HA rate 1 and Dec rate 0 comes back as sidereal mode.
++  Expiry never starts or stops tracking.
++- **Cancel** (disarm, nothing restored): any other change of the requested rates or of the sidereal
++  mode, i.e. `:T+#` `:T-#` `:TS#` `:TL#` `:TQ#` `:TR#` `:TT#`, `:ST` with a rate value, and the
++  reset to the default rate when the step ratios are reloaded (`:SXMG`, `:SXMS`, `:SXMM`, `:SXEP` with
++  motors disabled, `:$X#`).
++- **Not cancelled**: `:T1#` / `:T2#` (compensation mode), tracking on/off (`:Te#`, `:Td#`, `:ST0#`),
++  and the periodic recomputation of the axis rates (about once per second): none of them changes the
++  requested rates or the sidereal mode.
++- `:GXRL#` replies `A,MMMMM,P,E#`: `A` = `1` armed / `0` not; `MMMMM` = ms left (`00000` when not
++  armed); `P` = port that armed the current or last lease: `U` USB, `S` Serial1 (hand controller),
++  `W` WiFi (emulator only), `-` none since boot; `E` = `1` if the last lease ended by expiry, `0` if it
++  was disarmed or cancelled or one is armed now.
++- Volatile: nothing is written to EEPROM; a reboot disarms the lease.
+ 
+ ### Limits
+ | Syntax | Description |
+diff --git a/TeenAstroMainUnit/MainUnit.h b/TeenAstroMainUnit/MainUnit.h
+index 9b21b2c4..4c0f010b 100644
+--- a/TeenAstroMainUnit/MainUnit.h
++++ b/TeenAstroMainUnit/MainUnit.h
+@@ -5,3 +5,4 @@
+  */
+ #include "Mount.h"
+ #include "MainUnitDecl.h"
++#include "MountTrackingLease.h"
+diff --git a/TeenAstroMainUnit/MountQueriesTracking.cpp b/TeenAstroMainUnit/MountQueriesTracking.cpp
+index fa707abd..bd5ddb11 100644
+--- a/TeenAstroMainUnit/MountQueriesTracking.cpp
++++ b/TeenAstroMainUnit/MountQueriesTracking.cpp
+@@ -109,6 +109,8 @@ void Mount::applyTrackingRate()
+ 
+ void Mount::setTrackingRate(double rHA, double rDEC)
+ {
++  // :T... rate commands and the updateSideral() resets take over from an offset lease
++  trackingLease.cancel();
+   tracking.RequestedTrackingRateHA = rHA;
+   tracking.RequestedTrackingRateDEC = rDEC;
+   computeTrackingRate(true);
+diff --git a/TeenAstroMainUnit/MountTrackingLease.cpp b/TeenAstroMainUnit/MountTrackingLease.cpp
+new file mode 100644
+index 00000000..3b55a1fc
+--- /dev/null
++++ b/TeenAstroMainUnit/MountTrackingLease.cpp
+@@ -0,0 +1,65 @@
++/**
++ * TrackingLease: opt-in watchdog on the tracking offsets of :SXRr# :SXRh# :SXRd#.
++ * See MountTrackingLease.h; commands :SXRL (Command_SX.cpp) and :GXRL (Command_GX.cpp).
++ *
++ * SOURCE: issue-68 (tracking offset lease)  AUTHOR: engineer  DATE: 2026-10-19  STATUS: active
++ */
++#include "MainUnit.h"
++
++TrackingLease trackingLease;
++
++bool TrackingLease::arm(unsigned long timeoutMs, int cmdPort)
++{
++  if (timeoutMs < MIN_TIMEOUT_MS || timeoutMs > MAX_TIMEOUT_MS)
++    return false;
++  if (!armed)
++  {
++    // Rates in effect now, restored at expiry
++    snapshotHA = mount.tracking.RequestedTrackingRateHA;
++    snapshotDEC = mount.tracking.RequestedTrackingRateDEC;
++    snapshotMode = mount.tracking.sideralMode;
++    expired = false;
++  }
++  armed = true;
++  armedPort = cmdPort;
++  timeout = timeoutMs;
++  lastRefresh = millis();
++  return true;
++}
++
++void TrackingLease::disarm()
++{
++  armed = false;
++}
++
++void TrackingLease::refresh()
++{
++  if (armed)
++    lastRefresh = millis();
++}
++
++void TrackingLease::cancel()
++{
++  armed = false;
++}
++
++void TrackingLease::update()
++{
++  if (!armed || millis() - lastRefresh < timeout)
++    return;
++  armed = false;
++  expired = true;
++  // Re-applied as :SXRr# / :SXRd# apply a rate; tracking on/off is left as it is.
++  mount.tracking.RequestedTrackingRateHA = snapshotHA;
++  mount.tracking.RequestedTrackingRateDEC = snapshotDEC;
++  mount.tracking.sideralMode = snapshotMode;
++  mount.computeTrackingRate(true);
++}
++
++unsigned long TrackingLease::remaining() const
++{
++  if (!armed)
++    return 0;
++  unsigned long elapsed = millis() - lastRefresh;
++  return elapsed < timeout ? timeout - elapsed : 0;
++}
+diff --git a/TeenAstroMainUnit/MountTrackingLease.h b/TeenAstroMainUnit/MountTrackingLease.h
+new file mode 100644
+index 00000000..1d3a55b9
+--- /dev/null
++++ b/TeenAstroMainUnit/MountTrackingLease.h
+@@ -0,0 +1,52 @@
++#pragma once
++/**
++ * Tracking offset lease (:SXRL / :GXRL).
++ *
++ * Opt-in watchdog on the tracking offsets written by :SXRr# :SXRh# :SXRd#.
++ * Once armed, every accepted offset write re-arms the deadline; when no write
++ * arrives within the timeout, the tracking rates in effect at arming (requested
++ * HA and Dec rates, sidereal mode) are restored. Any other change of the
++ * requested rates or of the sidereal mode cancels the lease without restoring.
++ * Volatile: a reboot disarms it.
++ *
++ * SOURCE: issue-68 (tracking offset lease)  AUTHOR: engineer  DATE: 2026-10-19  STATUS: active
++ */
++#include "MountTypes.h"
++
++class TrackingLease {
++public:
++  static const unsigned long MIN_TIMEOUT_MS = 500;
++  static const unsigned long MAX_TIMEOUT_MS = 60000;
++
++  /// Arm with a timeout (MIN_TIMEOUT_MS..MAX_TIMEOUT_MS) for the given command port.
++  /// Takes the snapshot when not armed yet; re-arming keeps the first snapshot.
++  bool arm(unsigned long timeoutMs, int cmdPort);
++  /// Disarm without restoring.
++  void disarm();
++  /// An accepted :SXRr# :SXRh# :SXRd# write: restart the countdown if armed.
++  void refresh();
++  /// The requested rates or the sidereal mode were changed by something else:
++  /// disarm without restoring.
++  void cancel();
++  /// Main loop: at the deadline restore the snapshot and disarm.
++  void update();
++
++  bool isArmed() const { return armed; }
++  bool lastExpired() const { return expired; }
++  /// Port of the current or last lease (Command value), COMMAND_NONE if never armed.
++  int port() const { return armedPort; }
++  /// Milliseconds left before expiry, 0 when not armed.
++  unsigned long remaining() const;
++
++private:
++  bool armed = false;
++  bool expired = false;
++  int armedPort = 0;
++  unsigned long timeout = 0;
++  unsigned long lastRefresh = 0;
++  double snapshotHA = 1.0;
++  double snapshotDEC = 0.0;
++  SID_Mode snapshotMode = SIDM_STAR;
++};
++
++extern TrackingLease trackingLease;
+diff --git a/libraries/TeenAstroCommandDef/data/command_reply_lengths.json b/libraries/TeenAstroCommandDef/data/command_reply_lengths.json
+index 45477c2a..e8b6c5c5 100644
+--- a/libraries/TeenAstroCommandDef/data/command_reply_lengths.json
++++ b/libraries/TeenAstroCommandDef/data/command_reply_lengths.json
+@@ -131,6 +131,7 @@
+   ":GXRB#": 12,
+   ":GXRD#": 2,
+   ":GXRX#": 6,
++  ":GXRL#": 11,
+   ":GXRr#": 16,
+   ":GXRd#": 16,
+   ":GXrt#": 2,
+diff --git a/libraries/TeenAstroCommandDef/src/CommandReplyLength.h b/libraries/TeenAstroCommandDef/src/CommandReplyLength.h
+index c3dbfc7e..3b164675 100644
+--- a/libraries/TeenAstroCommandDef/src/CommandReplyLength.h
++++ b/libraries/TeenAstroCommandDef/src/CommandReplyLength.h
+@@ -132,6 +132,7 @@ inline int getExpectedReplyLength(const char* command)
+   if (strcmp(command, ":GXRA#") == 0) return 16;
+   if (strcmp(command, ":GXRB#") == 0) return 16;
+   if (strcmp(command, ":GXRD#") == 0) return 4;
++  if (strcmp(command, ":GXRL#") == 0) return 16;
+   if (strcmp(command, ":GXRX#") == 0) return 8;
+   if (strcmp(command, ":GXRe#") == 0) return 16;
+   if (strcmp(command, ":GXRf#") == 0) return 16;
+diff --git a/libraries/TeenAstroLX200io/src/LX200Client.cpp b/libraries/TeenAstroLX200io/src/LX200Client.cpp
+index 2569d8cf..54aba18d 100644
+--- a/libraries/TeenAstroLX200io/src/LX200Client.cpp
++++ b/libraries/TeenAstroLX200io/src/LX200Client.cpp
+@@ -1141,6 +1141,39 @@ LX200RETURN LX200Client::setTrackingOffsetDec(double rate)
+   return set(cmd);
+ }
+ 
++LX200RETURN LX200Client::armTrackingLease(unsigned long timeoutMs)
++{
++  char cmd[LX200_SBUF];
++  snprintf(cmd, sizeof(cmd), ":SXRL,%lu#", timeoutMs);
++  return set(cmd);
++}
++
++LX200RETURN LX200Client::disarmTrackingLease()
++{
++  return set(":SXRL,0#");
++}
++
++LX200RETURN LX200Client::getTrackingLease(bool& armed, unsigned long& remainingMs,
++                                          char& port, bool& expired)
++{
++  char out[LX200_SBUF];
++  LX200RETURN ret = get(":GXRL#", out, sizeof(out));
++  if (ret != LX200_VALUEGET) return ret;
++  // "A,MMMMM,P,E": armed 0/1, ms left, arming port, last lease expired 0/1
++  char* p = out;
++  if ((p[0] != '0' && p[0] != '1') || p[1] != ',') return LX200_GETVALUEFAILED;
++  char* end;
++  unsigned long ms = strtoul(p + 2, &end, 10);
++  if (end == p + 2 || end[0] != ',' || end[1] == '\0' || end[2] != ',' ||
++      (end[3] != '0' && end[3] != '1') || end[4] != '\0')
++    return LX200_GETVALUEFAILED;
++  armed = p[0] == '1';
++  remainingMs = ms;
++  port = end[1];
++  expired = end[3] == '1';
++  return ret;
++}
++
+ // ===========================================================================
+ //  Extended GX/SX — Limits
+ // ===========================================================================
+diff --git a/libraries/TeenAstroLX200io/src/LX200Client.h b/libraries/TeenAstroLX200io/src/LX200Client.h
+index c13c612c..9e8cb84f 100644
+--- a/libraries/TeenAstroLX200io/src/LX200Client.h
++++ b/libraries/TeenAstroLX200io/src/LX200Client.h
+@@ -361,6 +361,13 @@ public:
+   /// ASCOM tracking offsets as IEEE754 little-endian doubles on the wire (:SXRr# / :SXRd#, same as ASCOM driver).
+   LX200RETURN setTrackingOffsetRa(double ascomRaSecPerSiderealSec);   // :SXRr,<16 hex LE>#
+   LX200RETURN setTrackingOffsetDec(double decArcsecPerSec);           // :SXRd,<16 hex LE>#
++  /// Tracking offset lease: without a :SXRr/:SXRh/:SXRd write within the timeout,
++  /// the rates in effect at arming come back.
++  LX200RETURN armTrackingLease(unsigned long timeoutMs);              // :SXRL,ms# (500..60000)
++  LX200RETURN disarmTrackingLease();                                  // :SXRL,0#
++  /// port: 'U' USB, 'S' Serial1, 'W' WiFi (emulator), '-' never armed since boot.
++  LX200RETURN getTrackingLease(bool& armed, unsigned long& remainingMs,
++                               char& port, bool& expired);            // :GXRL#
+ 
+   // -----------------------------------------------------------------------
+   //  Extended GX/SX config — Limits
+diff --git a/teenastro_app/lib/models/lx200_reply_lengths.dart b/teenastro_app/lib/models/lx200_reply_lengths.dart
+index 1b11e7a3..65ac147e 100644
+--- a/teenastro_app/lib/models/lx200_reply_lengths.dart
++++ b/teenastro_app/lib/models/lx200_reply_lengths.dart
+@@ -119,6 +119,7 @@ int? getExpectedReplyLength(String cmd) {
+     case ":GXRA#": return 16;
+     case ":GXRB#": return 16;
+     case ":GXRD#": return 4;
++    case ":GXRL#": return 16;
+     case ":GXRX#": return 8;
+     case ":GXRe#": return 16;
+     case ":GXRf#": return 16;
+diff --git a/tests/test/test_tracking_lease/test_tracking_lease.cpp b/tests/test/test_tracking_lease/test_tracking_lease.cpp
+new file mode 100644
+index 00000000..053b8044
+--- /dev/null
++++ b/tests/test/test_tracking_lease/test_tracking_lease.cpp
+@@ -0,0 +1,436 @@
++/*
++ * test_tracking_lease.cpp - Tracking offset lease (:SXRL / :GXRL) on the real MainUnit firmware
++ *
++ * Single-TU native build of the MainUnit (every .cpp of TeenAstroMainUnit/, listed
++ * at build time by tests/mainunit_sources.py). The firmware boots with
++ * application.setup(); commands go through the real dispatcher (processCommands)
++ * from mock USB and Serial1 streams.
++ *
++ * Two clocks:
++ *   - the lease deadline runs on millis(): the tests drive sim::g_millis
++ *     (sim::g_realtime = false) and run the main loop (application.loop());
++ *   - the sidereal clock (rtk.m_lst) advances only when a test calls the Timer1
++ *     ISR (TIMER1_COMPA_vect): the shim's IntervalTimer is in manual mode.
++ *
++ * Covers:
++ *   - unarmed :SXRr/:SXRh/:SXRd writes persist
++ *   - arm, write, no refresh: expiry restores the snapshot (sidereal, lunar),
++ *     disarms, reports the expiry; tracking on/off untouched
++ *   - refreshes (from either port) keep the offset; re-arming keeps the snapshot
++ *   - :TL# and :ST with a rate cancel without restoring
++ *   - the periodic recomputation (onSiderealTick -> computeTrackingRate) runs
++ *     while armed and does not cancel
++ *   - :T1#/:T2#, :Te#/:Td# and :ST0# mid-lease do not cancel
++ *   - disarm with 0; timeout bounds; a refused :SXRd# does not refresh
++ *   - :GXRL# reply and port; LX200Client typed methods against the firmware
++ *
++ * SOURCE: issue-68 (tracking offset lease)  AUTHOR: engineer  DATE: 2026-10-19  STATUS: active
++ *
++ * Build:  pio test -d tests -e native --filter test_tracking_lease
++ */
++
++namespace sim {
++unsigned long g_micros = 0;
++unsigned long g_millis = 0;
++bool g_realtime = true;   // wall clock while booting; the tests switch to simulated time
++}
++
++#include "arduino.h"
++#include "SPI.h"
++#include "IntervalTimer.h"
++
++/* ---- Library .cpp files ---- */
++#include "TeenAstroLA3.cpp"
++#include "TeenAstroCoord_EQ.cpp"
++#include "TeenAstroCoord_HO.cpp"
++#include "TeenAstroCoord_IN.cpp"
++#include "TeenAstroCoord_LO.cpp"
++#include "TeenAstroCoordConv.cpp"
++#include "TeenAstroMath.cpp"
++#define atoi2 _codec_atoi2
++#include "CommandCodec.cpp"
++#undef atoi2
++
++/* ---- MainUnit firmware .cpp files ----
++ * Every .cpp of TeenAstroMainUnit/ in the tree, listed at build time by
++ * tests/mainunit_sources.py, except TeenAstroMainUnit.cpp (setup/loop/reboot)
++ * and Command_GX.cpp, included below: its static helpers clash with
++ * Command_G.cpp's in a single TU. */
++#define MAINUNIT_EXCLUDE_TeenAstroMainUnit
++#define MAINUNIT_EXCLUDE_Command_GX
++#include "mainunit_sources.inc"
++#define PrintAtitude _GX_PrintAtitude
++#define PrintAzimuth _GX_PrintAzimuth
++#define PrintDec     _GX_PrintDec
++#define PrintRa      _GX_PrintRa
++#include "Command_GX.cpp"
++#undef PrintAtitude
++#undef PrintAzimuth
++#undef PrintDec
++#undef PrintRa
++
++/* ---- LX200Client (hand controller side), talking to the firmware above ---- */
++#include "LX200Client.cpp"
++
++void reboot() {}
++
++#include <unity.h>
++#include <cmath>
++#include <cstring>
++#include <cstdio>
++
++// =====================================================================
++//  Mock streams: Serial (USB port) and Serial1 (hand controller port)
++// =====================================================================
++// (no <string>: the shim's min/max macros break it with recent libstdc++)
++class MockStream : public Stream {
++public:
++    using Print::write;
++    char in[64] = "";
++    size_t inLen = 0, pos = 0;
++    char out[256] = "";
++    size_t outLen = 0;
++    int available() override { return (int)(inLen - pos); }
++    int read() override { return pos < inLen ? (unsigned char)in[pos++] : -1; }
++    int peek() override { return pos < inLen ? (unsigned char)in[pos] : -1; }
++    size_t write(uint8_t b) override {
++        if (outLen < sizeof(out) - 1) { out[outLen++] = (char)b; out[outLen] = 0; }
++        return 1;
++    }
++    void load(const char* s) {
++        strncpy(in, s, sizeof(in) - 1);
++        in[sizeof(in) - 1] = 0;
++        inLen = strlen(in);
++        pos = 0;
++        outLen = 0;
++        out[0] = 0;
++    }
++};
++static MockStream usb;
++static MockStream shc;
++
++// Send one command through the real dispatcher on the given port; return the reply.
++static const char* cmdOn(MockStream& port, const char* c) {
++    port.load(c);
++    for (int i = 0; i < 4 && port.outLen == 0; i++)
++        processCommands();
++    return port.out;
++}
++static const char* cmd(const char* c) { return cmdOn(usb, c); }
++
++// LX200Client transport: writes go to the USB mock, the firmware dispatcher answers.
++class FirmwareTransport : public IX200Transport {
++public:
++    size_t rd = 0;
++    void flush() override {}
++    size_t write(const uint8_t* buf, size_t len) override {
++        char c[64];
++        size_t n = len < sizeof(c) - 1 ? len : sizeof(c) - 1;
++        memcpy(c, buf, n);
++        c[n] = 0;
++        usb.load(c);
++        rd = 0;
++        return len;
++    }
++    int available() override {
++        if (rd == usb.outLen)
++            processCommands();
++        return (int)(usb.outLen - rd);
++    }
++    int read() override { return rd < usb.outLen ? (unsigned char)usb.out[rd++] : -1; }
++    void setTimeout(unsigned long) override {}
++};
++
++// :GXRL# parsed: "A,MMMMM,P,E" after the leading pad blanks
++struct LeaseState { int armed; long remaining; char port; int expired; };
++static LeaseState lease() {
++    LeaseState s = { -1, -1, '?', -1 };
++    const char* r = cmd(":GXRL#");
++    while (*r == ' ') r++;
++    if (sscanf(r, "%d,%ld,%c,%d#", &s.armed, &s.remaining, &s.port, &s.expired) != 4)
++        TEST_FAIL_MESSAGE(r);
++    return s;
++}
++
++// Advance the millis() clock and run the firmware main loop once.
++static void advance(unsigned long ms) {
++    sim::g_millis += ms;
++    application.loop();
++}
++
++// One sidereal tick (1/100 s of rtk.m_lst) through the Timer1 ISR, then the main loop.
++static void siderealTick() {
++    TIMER1_COMPA_vect();
++    application.loop();
++}
++
++static const double TOL = 1e-12;
++
++static void assertRates(double ha, double dec, SID_Mode mode) {
++    TEST_ASSERT_DOUBLE_WITHIN(TOL, ha, mount.tracking.RequestedTrackingRateHA);
++    TEST_ASSERT_DOUBLE_WITHIN(TOL, dec, mount.tracking.RequestedTrackingRateDEC);
++    TEST_ASSERT_EQUAL(mode, mount.tracking.sideralMode);
++}
++
++// Offset written by the tests: :SXRr,0.001# (HA = 0.999) and :SXRd,1.5#
++static void writeOffset() {
++    TEST_ASSERT_EQUAL_STRING("1", cmd(":SXRr,0.001#"));
++    TEST_ASSERT_EQUAL_STRING("1", cmd(":SXRd,1.5#"));
++    assertRates(0.999, 1.5, SIDM_TARGET);
++}
++
++// Disarmed, sidereal rate, both-axes compensation, simulated millis().
++void setUp(void) {
++    sim::g_realtime = false;
++    sim::g_millis += 100000;
++    application.loop();
++    TEST_ASSERT_EQUAL_STRING("1", cmd(":SXRL,0#"));
++    mount.config.identity.mountType = MOUNT_TYPE_GEM;
++    mount.parkHome.parkStatus = PRK_UNPARKED;
++    mount.tracking.trackComp = TC_BOTH;
++    cmd(":TQ#");
++    assertRates(1.0, 0.0, SIDM_STAR);
++}
++void tearDown(void) {}
++
++// =====================================================================
++//  Tests
++// =====================================================================
++
++void test_unarmed_writes_persist(void) {
++    TEST_ASSERT_EQUAL(0, lease().armed);
++    writeOffset();
++    TEST_ASSERT_EQUAL_STRING("1", cmd(":SXRh,10010#"));
++    assertRates(1.001, 1.5, SIDM_TARGET);
++    for (int i = 0; i < 10; i++)
++        advance(10000);
++    assertRates(1.001, 1.5, SIDM_TARGET);
++    TEST_ASSERT_EQUAL(0, lease().armed);
++}
++
++void test_timeout_bounds(void) {
++    TEST_ASSERT_EQUAL_STRING("0", cmd(":SXRL,499#"));
++    TEST_ASSERT_EQUAL_STRING("0", cmd(":SXRL,60001#"));
++    TEST_ASSERT_EQUAL_STRING("0", cmd(":SXRL,#"));
++    TEST_ASSERT_EQUAL_STRING("0", cmd(":SXRL,2s#"));
++    TEST_ASSERT_EQUAL_STRING("0", cmd(":SXRL,-1000#"));
++    TEST_ASSERT_EQUAL(0, lease().armed);
++    TEST_ASSERT_EQUAL_STRING("1", cmd(":SXRL,500#"));
++    TEST_ASSERT_EQUAL(500, lease().remaining);
++    TEST_ASSERT_EQUAL_STRING("1", cmd(":SXRL,60000#"));
++    TEST_ASSERT_EQUAL(60000, lease().remaining);
++}
++
++void test_expiry_restores_sidereal_snapshot(void) {
++    bool tracking = mount.tracking.sideralTracking;
++    double a1Rate = mount.axes.staA1.RequestedTrackingRate;
++    TEST_ASSERT_EQUAL_STRING("1", cmd(":SXRL,2000#"));
++    TEST_ASSERT_EQUAL_STRING("1,02000,U,0#", cmd(":GXRL#"));
++    writeOffset();
++    advance(1999);
++    assertRates(0.999, 1.5, SIDM_TARGET);
++    TEST_ASSERT_EQUAL(1, lease().armed);
++    TEST_ASSERT_EQUAL(1, lease().remaining);
++    advance(1);
++    assertRates(1.0, 0.0, SIDM_STAR);
++    TEST_ASSERT_DOUBLE_WITHIN(TOL, a1Rate, mount.axes.staA1.RequestedTrackingRate);
++    TEST_ASSERT_EQUAL(tracking, mount.tracking.sideralTracking);
++    LeaseState s = lease();
++    TEST_ASSERT_EQUAL(0, s.armed);
++    TEST_ASSERT_EQUAL(0, s.remaining);
++    TEST_ASSERT_EQUAL('U', s.port);
++    TEST_ASSERT_EQUAL(1, s.expired);
++}
++
++void test_expiry_restores_lunar_snapshot_tracking_on(void) {
++    cmd(":TL#");
++    assertRates(TrackingLunar, 0.0, SIDM_MOON);
++    TEST_ASSERT_EQUAL_STRING("1", cmd(":Te#"));
++    TEST_ASSERT_TRUE(mount.tracking.sideralTracking);
++    TEST_ASSERT_EQUAL_STRING("1", cmd(":SXRL,1000#"));
++    TEST_ASSERT_EQUAL_STRING("1", cmd(":SXRh,10010#"));
++    TEST_ASSERT_EQUAL_STRING("1", cmd(":SXRd,-2.0#"));
++    assertRates(1.001, -2.0, SIDM_TARGET);
++    advance(1000);
++    assertRates(TrackingLunar, 0.0, SIDM_MOON);
++    TEST_ASSERT_TRUE(mount.tracking.sideralTracking);
++    TEST_ASSERT_EQUAL(1, lease().expired);
++    TEST_ASSERT_EQUAL_STRING("1", cmd(":Td#"));
++}
++
++void test_refresh_keeps_offset_from_either_port(void) {
++    TEST_ASSERT_EQUAL_STRING("1", cmd(":SXRL,2000#"));
++    writeOffset();
++    for (int i = 0; i < 5; i++) {
++        advance(1500);
++        TEST_ASSERT_EQUAL_STRING("1", cmdOn(i % 2 ? shc : usb, ":SXRr,0.002#"));
++        TEST_ASSERT_EQUAL(2000, lease().remaining);
++    }
++    advance(1500);
++    TEST_ASSERT_EQUAL_STRING("1", cmd(":SXRd,1.5#"));
++    advance(1500);
++    TEST_ASSERT_EQUAL_STRING("1", cmd(":SXRh,10010#"));
++    advance(1999);
++    assertRates(1.001, 1.5, SIDM_TARGET);
++    LeaseState s = lease();
++    TEST_ASSERT_EQUAL(1, s.armed);
++    TEST_ASSERT_EQUAL('U', s.port);   // the arming port, not the refreshing one
++    TEST_ASSERT_EQUAL(0, s.expired);
++    advance(1);
++    assertRates(1.0, 0.0, SIDM_STAR);
++}
++
++void test_rearm_keeps_first_snapshot_and_takes_port(void) {
++    TEST_ASSERT_EQUAL_STRING("1", cmd(":SXRL,2000#"));
++    writeOffset();
++    TEST_ASSERT_EQUAL_STRING("1", cmdOn(shc, ":SXRL,5000#"));
++    LeaseState s = lease();
++    TEST_ASSERT_EQUAL(5000, s.remaining);
++    TEST_ASSERT_EQUAL('S', s.port);
++    advance(4999);
++    assertRates(0.999, 1.5, SIDM_TARGET);
++    advance(1);
++    assertRates(1.0, 0.0, SIDM_STAR);
++}
++
++void test_rate_commands_cancel_without_restoring(void) {
++    TEST_ASSERT_EQUAL_STRING("1", cmd(":SXRL,2000#"));
++    writeOffset();
++    cmd(":TL#");
++    assertRates(TrackingLunar, 0.0, SIDM_MOON);
++    LeaseState s = lease();
++    TEST_ASSERT_EQUAL(0, s.armed);
++    TEST_ASSERT_EQUAL(0, s.expired);
++    advance(5000);
++    assertRates(TrackingLunar, 0.0, SIDM_MOON);
++    TEST_ASSERT_EQUAL(0, lease().expired);
++
++    // :ST with a rate value
++    cmd(":TQ#");
++    TEST_ASSERT_EQUAL_STRING("1", cmd(":SXRL,2000#"));
++    writeOffset();
++    TEST_ASSERT_EQUAL_STRING("1", cmd(":ST60.0#"));
++    double ha = mount.tracking.RequestedTrackingRateHA;
++    TEST_ASSERT_DOUBLE_WITHIN(1e-9, 1.0 / 1.00273790935, ha);
++    TEST_ASSERT_EQUAL(0, lease().armed);
++    advance(5000);
++    TEST_ASSERT_DOUBLE_WITHIN(TOL, ha, mount.tracking.RequestedTrackingRateHA);
++    TEST_ASSERT_DOUBLE_WITHIN(TOL, 1.5, mount.tracking.RequestedTrackingRateDEC);
++    TEST_ASSERT_EQUAL(0, lease().expired);
++}
++
++void test_periodic_recompute_does_not_cancel(void) {
++    TEST_ASSERT_EQUAL_STRING("1", cmd(":SXRL,2000#"));
++    writeOffset();
++    // Phase 1 of the sidereal cycle: no recomputation until phase 0 comes back.
++    application.loop();
++    while (rtk.m_lst % 100 != 1)
++        siderealTick();
++    // Sentinel: only computeTrackingRate() writes the axis tracking rate.
++    const double sentinel = 123.0;
++    mount.axes.staA1.RequestedTrackingRate = sentinel;
++    for (int i = 0; i < 98; i++)
++        siderealTick();
++    TEST_ASSERT_EQUAL(99, rtk.m_lst % 100);
++    TEST_ASSERT_EQUAL_DOUBLE(sentinel, mount.axes.staA1.RequestedTrackingRate);
++    siderealTick();   // phase 0: onSiderealTick -> computeTrackingRate(true)
++    TEST_ASSERT_TRUE_MESSAGE(mount.axes.staA1.RequestedTrackingRate != sentinel,
++        "the periodic recomputation did not run");
++    TEST_ASSERT_EQUAL(1, lease().armed);
++    assertRates(0.999, 1.5, SIDM_TARGET);
++    // still the deadline of the arming: no write since
++    advance(2000);
++    assertRates(1.0, 0.0, SIDM_STAR);
++    TEST_ASSERT_EQUAL(1, lease().expired);
++}
++
++void test_compensation_and_tracking_switches_do_not_cancel(void) {
++    TEST_ASSERT_EQUAL_STRING("1", cmd(":SXRL,2000#"));
++    writeOffset();
++    TEST_ASSERT_EQUAL_STRING("1", cmd(":T1#"));
++    TEST_ASSERT_EQUAL_STRING("1", cmd(":T2#"));
++    TEST_ASSERT_EQUAL_STRING("1", cmd(":Te#"));
++    TEST_ASSERT_EQUAL_STRING("1", cmd(":Td#"));
++    TEST_ASSERT_EQUAL_STRING("1", cmd(":ST0#"));
++    TEST_ASSERT_FALSE(mount.tracking.sideralTracking);
++    TEST_ASSERT_EQUAL(1, lease().armed);
++    assertRates(0.999, 1.5, SIDM_TARGET);
++    advance(2000);
++    assertRates(1.0, 0.0, SIDM_STAR);
++    TEST_ASSERT_FALSE(mount.tracking.sideralTracking);
++    TEST_ASSERT_EQUAL(1, lease().expired);
++}
++
++void test_disarm_with_zero(void) {
++    TEST_ASSERT_EQUAL_STRING("1", cmd(":SXRL,2000#"));
++    writeOffset();
++    TEST_ASSERT_EQUAL_STRING("1", cmd(":SXRL,0#"));
++    LeaseState s = lease();
++    TEST_ASSERT_EQUAL(0, s.armed);
++    TEST_ASSERT_EQUAL(0, s.remaining);
++    TEST_ASSERT_EQUAL(0, s.expired);
++    advance(5000);
++    assertRates(0.999, 1.5, SIDM_TARGET);
++    TEST_ASSERT_EQUAL(0, lease().expired);
++}
++
++void test_refused_dec_write_does_not_refresh(void) {
++    TEST_ASSERT_EQUAL_STRING("1", cmd(":SXRL,2000#"));
++    writeOffset();
++    TEST_ASSERT_EQUAL_STRING("1", cmd(":T1#"));   // RA only: :SXRd# refused
++    advance(1500);
++    TEST_ASSERT_EQUAL_STRING("0", cmd(":SXRd,2.5#"));
++    TEST_ASSERT_EQUAL(500, lease().remaining);
++    advance(500);
++    assertRates(1.0, 0.0, SIDM_STAR);
++    TEST_ASSERT_EQUAL(1, lease().expired);
++    TEST_ASSERT_EQUAL_STRING("1", cmd(":T2#"));
++}
++
++void test_lx200client_methods(void) {
++    sim::g_realtime = true;   // the client's reply timeouts run on millis()
++    FirmwareTransport transport;
++    LX200Client client(transport);
++    bool armed = false, expired = true;
++    unsigned long ms = 0;
++    char port = '?';
++    TEST_ASSERT_EQUAL(LX200_VALUESET, client.armTrackingLease(30000));
++    TEST_ASSERT_EQUAL(LX200_VALUEGET, client.getTrackingLease(armed, ms, port, expired));
++    TEST_ASSERT_TRUE(armed);
++    TEST_ASSERT_UINT32_WITHIN(1000, 30000, ms);
++    TEST_ASSERT_EQUAL('U', port);
++    TEST_ASSERT_FALSE(expired);
++    TEST_ASSERT_EQUAL(LX200_VALUESET, client.setTrackingOffsetRa(0.001));
++    TEST_ASSERT_EQUAL(LX200_VALUESET, client.setTrackingOffsetDec(1.5));
++    assertRates(0.999, 1.5, SIDM_TARGET);
++    TEST_ASSERT_EQUAL(LX200_SETVALUEFAILED, client.armTrackingLease(100));
++    TEST_ASSERT_EQUAL(LX200_VALUESET, client.disarmTrackingLease());
++    TEST_ASSERT_EQUAL(LX200_VALUEGET, client.getTrackingLease(armed, ms, port, expired));
++    TEST_ASSERT_FALSE(armed);
++    TEST_ASSERT_EQUAL(0, ms);
++    TEST_ASSERT_FALSE(expired);
++}
++
++// =====================================================================
++//  main
++// =====================================================================
++int main(int argc, char** argv) {
++    application.setup();
++    Serial.setForward(&usb);    // USB command port (attached in setupCommandSerial)
++    Serial1.setForward(&shc);   // hand controller port
++
++    UNITY_BEGIN();
++    RUN_TEST(test_unarmed_writes_persist);
++    RUN_TEST(test_timeout_bounds);
++    RUN_TEST(test_expiry_restores_sidereal_snapshot);
++    RUN_TEST(test_expiry_restores_lunar_snapshot_tracking_on);
++    RUN_TEST(test_refresh_keeps_offset_from_either_port);
++    RUN_TEST(test_rearm_keeps_first_snapshot_and_takes_port);
++    RUN_TEST(test_rate_commands_cancel_without_restoring);
++    RUN_TEST(test_periodic_recompute_does_not_cancel);
++    RUN_TEST(test_compensation_and_tracking_switches_do_not_cancel);
++    RUN_TEST(test_disarm_with_zero);
++    RUN_TEST(test_refused_dec_write_does_not_refresh);
++    RUN_TEST(test_lx200client_methods);
++    return UNITY_END();
++}
+-- 
+2.53.0
+

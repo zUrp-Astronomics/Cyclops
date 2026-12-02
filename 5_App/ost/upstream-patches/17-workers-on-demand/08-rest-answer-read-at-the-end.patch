@@ -1,0 +1,162 @@
+From beac8ff1ebc1c0d8ee64da7bc7e97d4e79f8b641 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Mon, 16 Nov 2026 09:07:56 +0100
+Subject: [PATCH] controller, worker: never read a rest accepted as a fall
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Problem: a worker on demand that accepts its rest writes its answer, waits
+at most 1 s for it to leave, and ends; the proxy recognised the rest in
+onProcessFinished() only if that answer had already been read. On a loaded
+machine the end of the process can reach ostserver before the data of its
+socket, and waitForBytesWritten() returns after one write, not the last: the
+rest became a fall, « crashed (isolated worker process, exit code 0) », with
+its dm, a restart, the count of falls in a row advanced (« restart 3 of 5 »
+after three rests) and the values posed and not saved lost. On a Pi Zero 2 W
+under load, a night could end with a focus at its cap of restarts without
+ever having fallen.
+
+Fix: the worker writes its whole answer before it ends, bounded at 10 s,
+below the proxy's 30 s wait for an answer. The proxy, when a process ends
+while its rest is asked and not yet answered, first reads what the socket
+still holds: an accepted answer there is a rest, whatever the order the end
+and the answer came in, and the log says the answer was read at the end. A
+worker that ends without having accepted, or after a refusal, is a fall, as
+before. The envelope does not change: the same messages, read in another
+order.
+
+Verification: OST's bench, part ondemand, slowed (the bench's session on one
+CPU, stopped 80 ms of every 100 ms): without this patch 1 to 11 rests per pass
+read as falls in ostserver's log, none with it, where the end of the process
+still came before its answer up to 7 times a pass. The part judges that count,
+0 expected: red without this patch, green with it (the lot's README).
+
+Rebased on 2579a243 without change.
+
+Lot: L17
+Depends on: L17.4 17-workers-on-demand/04-rest-and-wake.patch (the rest and its answer)
+Depends on: L5.3 05-core-module-boundary/03-one-versioned-envelope.patch (the envelope, the proxy's handleMessage())
+---
+ src/moduleprocessproxy.cpp | 28 ++++++++++++++++++++++++++++
+ src/moduleprocessproxy.h   |  1 +
+ src/moduleworker.cpp       | 25 +++++++++++++++++++++++--
+ src/moduleworker.h         |  1 +
+ 4 files changed, 53 insertions(+), 2 deletions(-)
+
+diff --git a/src/moduleprocessproxy.cpp b/src/moduleprocessproxy.cpp
+index fe175637..6723a451 100644
+--- a/src/moduleprocessproxy.cpp
++++ b/src/moduleprocessproxy.cpp
+@@ -285,6 +285,21 @@ void ModuleProcessProxy::onSocketReadyRead()
+     }
+ }
+ 
++// What the worker wrote and this proxy has not read yet, read now: its process
++// has ended, so what its socket holds is all that will come, and it is there to
++// read whatever the order in which the end and the data reached this process.
++void ModuleProcessProxy::readWhatRemains()
++{
++    const QPointer<ModuleProcessProxy> alive(this);
++    do
++    {
++        if (!alive || !_socket) return;
++        if (_socket->bytesAvailable() > 0) onSocketReadyRead();
++        if (!alive || !_socket || _restAccepted) return;
++    }
++    while (_socket->waitForReadyRead(0));
++}
++
+ void ModuleProcessProxy::handleMessage(const QJsonObject &obj)
+ {
+     // A worker refused for its version is ending: nothing it says is read.
+@@ -565,6 +580,19 @@ void ModuleProcessProxy::onProcessFinished(int exitCode, QProcess::ExitStatus ex
+     }
+     // Refused for its version: the end it was asked for, no fall.
+     if (_refused) return;
++    // Asked to rest, its answer not read yet: a worker that accepts writes its
++    // answer, then ends, and its end may come here before what its socket still
++    // holds (or the answer's last bytes with it). That is read first: a rest
++    // accepted is a rest, whatever the order the two came in.
++    if (_rest == RestState::Stopping && !_restAccepted)
++    {
++        const QPointer<ModuleProcessProxy> alive(this);
++        readWhatRemains();
++        if (!alive) return;
++        if (_restAccepted)
++            emit logMessage(OST::LogLevel::Info, "Module %1 ended before its answer to the rest was read: the answer read at its end",
++                            {_name}, _name);
++    }
+     // Asked to rest and accepted: not a fall, whatever its exit said.
+     if (_rest == RestState::Stopping && _restAccepted)
+     {
+diff --git a/src/moduleprocessproxy.h b/src/moduleprocessproxy.h
+index c5334cfb..08fc60cc 100644
+--- a/src/moduleprocessproxy.h
++++ b/src/moduleprocessproxy.h
+@@ -172,6 +172,7 @@ class ModuleProcessProxy : public QObject
+ 
+     private:
+         void handleMessage(const QJsonObject &message);
++        void readWhatRemains();
+         void refuse(int version);
+         enum class RestState { Awake, Stopping, Resting, Waking };
+         void startWorker(bool resume);
+diff --git a/src/moduleworker.cpp b/src/moduleworker.cpp
+index b91c26ff..1094a85b 100644
+--- a/src/moduleworker.cpp
++++ b/src/moduleworker.cpp
+@@ -189,6 +189,28 @@ void ModuleWorker::onReadyRead()
+     }
+ }
+ 
++// The answer to a rest accepted, whole in the socket before the process ends:
++// what Qt still holds when the process ends is lost, and the controller would
++// read the end of a worker that never said it accepted - a fall, its values
++// posed lost. One waitForBytesWritten() returns after one write, not after the
++// last, and on a loaded machine the answer (a dump and the values posed) may
++// take several. Bounded below the controller's own wait for the answer
++// (REST_ANSWER_BOUND_MS, 30 s): past it, the end is a fall, as it is.
++void ModuleWorker::writeAllBeforeTheEnd()
++{
++    static const int WRITE_BOUND_MS = 10000;
++    if (!_socket) return;
++    QElapsedTimer writing;
++    writing.start();
++    _socket->flush();
++    while (_socket->state() == QLocalSocket::ConnectedState && _socket->bytesToWrite() > 0
++            && writing.elapsed() < WRITE_BOUND_MS)
++        _socket->waitForBytesWritten(static_cast<int>(WRITE_BOUND_MS - writing.elapsed()));
++    if (_socket->bytesToWrite() > 0)
++        qWarning() << "ModuleWorker: the answer to the rest not written whole within" << WRITE_BOUND_MS << "ms;"
++                   << _socket->bytesToWrite() << "bytes lost";
++}
++
+ void ModuleWorker::handleMessage(const QJsonObject &obj)
+ {
+     switch (OST::Envelope::kindOf(obj))
+@@ -235,8 +257,7 @@ void ModuleWorker::handleMessage(const QJsonObject &obj)
+                 answer.values.extra[prop.key()] = values;
+             }
+             sendEnvelope(answer.toJson());
+-            _socket->flush();
+-            _socket->waitForBytesWritten(1000);
++            writeAllBeforeTheEnd();
+             QCoreApplication::quit();
+             return;
+         }
+diff --git a/src/moduleworker.h b/src/moduleworker.h
+index 37e08c9f..fc9d65e7 100644
+--- a/src/moduleworker.h
++++ b/src/moduleworker.h
+@@ -141,6 +141,7 @@ class ModuleWorker : public QObject
+ 
+     private:
+         void sendEnvelope(const QJsonObject &obj);
++        void writeAllBeforeTheEnd();
+         void sendRegistration();
+         void sendFullDump();
+         // The answer to a DU's request: the module's dump, now.
+-- 
+2.53.0
+

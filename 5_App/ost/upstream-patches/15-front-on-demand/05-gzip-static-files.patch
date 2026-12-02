@@ -1,0 +1,52 @@
+From f00f103a6d151e18e1fc7918935b8a283d3d02a0 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Fri, 6 Nov 2026 10:51:14 +0100
+Subject: [PATCH] packaging: compress the front's text files in the site nginx
+ serves
+
+Problem: the Pi sends the front's JavaScript, CSS and JSON as they are: some
+500 KB for a page, 5 MB of JSON for a sky.
+
+Root cause: the site postinst installs has no gzip directive for them.
+
+Fix: gzip in its location / for CSS, JavaScript and JSON, at nginx's default
+level. /ostmedia/ and /hips-proxy/ do not change, nor the font, already
+compressed.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository),
+tests/front_proof.py on a real nginx with the site extracted from postinst:
+JavaScript, CSS, JSON and index.html come compressed when asked and decompress to
+the file, as they are when not asked, the font as it is, and a JSON under
+/ostmedia/ or /hips-proxy/ uncompressed (trial run 4555). Without this patch the
+criterion 11 fails (trial run 4555). Proved on the base, stacked with the series,
+and at every position.
+
+Rebased on 2579a243 without change.
+
+Lot: L15
+Depends on: none
+---
+ cmake/cpack/complete/postinst | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/cmake/cpack/complete/postinst b/cmake/cpack/complete/postinst
+index aa16fb4c..1c0bcb07 100644
+--- a/cmake/cpack/complete/postinst
++++ b/cmake/cpack/complete/postinst
+@@ -140,6 +140,13 @@ server {
+     index index.html;
+ 
+     location / {
++        # The front's own text files, compressed on the way out: a page is
++        # some 500 KB of JS and CSS over the Pi's Wi-Fi, and a planetarium's
++        # catalogue 5 MB of JSON. Only here: /ostmedia/ serves images and
++        # videos, /hips-proxy/ tiles. The font is already woff2.
++        gzip on;
++        gzip_vary on;
++        gzip_types text/css application/javascript text/javascript application/json;
+         try_files $uri $uri/ =404;
+     }
+ 
+-- 
+2.53.0
+

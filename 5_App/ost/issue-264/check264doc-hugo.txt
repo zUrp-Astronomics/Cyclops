@@ -1,0 +1,53 @@
+# patch 0002-Document-how-to-build-a-module-with-dummy-as-the-reference.patch: sha256=d725b3a611a3260ad9f7839687de117eb58dab99767077797933053d67eccbe9
+# run: 4656
+# hugo: hugo v0.122.0-b9a03bd59d5f71a529acb3e33f995e0ef332b3aa+extended linux/amd64 BuildDate=2024-01-26T15:54:24Z VendorInfo=gohugoio
+# dev-module pages fr: 9
+fr/dev/dev-module/data/index.html
+fr/dev/dev-module/events/index.html
+fr/dev/dev-module/index.html
+fr/dev/dev-module/indi/index.html
+fr/dev/dev-module/messages/index.html
+fr/dev/dev-module/new-module/index.html
+fr/dev/dev-module/pitfalls/index.html
+fr/dev/dev-module/properties/index.html
+fr/dev/dev-module/skeleton/index.html
+# dev-module pages en: 9
+dev/dev-module/data/index.html
+dev/dev-module/events/index.html
+dev/dev-module/index.html
+dev/dev-module/indi/index.html
+dev/dev-module/messages/index.html
+dev/dev-module/new-module/index.html
+dev/dev-module/pitfalls/index.html
+dev/dev-module/properties/index.html
+dev/dev-module/skeleton/index.html
+# dev-module pages de: 9
+de/dev/dev-module/data/index.html
+de/dev/dev-module/events/index.html
+de/dev/dev-module/index.html
+de/dev/dev-module/indi/index.html
+de/dev/dev-module/messages/index.html
+de/dev/dev-module/new-module/index.html
+de/dev/dev-module/pitfalls/index.html
+de/dev/dev-module/properties/index.html
+de/dev/dev-module/skeleton/index.html
+# dev-module pages es: 9
+es/dev/dev-module/data/index.html
+es/dev/dev-module/events/index.html
+es/dev/dev-module/index.html
+es/dev/dev-module/indi/index.html
+es/dev/dev-module/messages/index.html
+es/dev/dev-module/new-module/index.html
+es/dev/dev-module/pitfalls/index.html
+es/dev/dev-module/properties/index.html
+es/dev/dev-module/skeleton/index.html
+# dev-module pages it: 9
+it/dev/dev-module/data/index.html
+it/dev/dev-module/events/index.html
+it/dev/dev-module/index.html
+it/dev/dev-module/indi/index.html
+it/dev/dev-module/messages/index.html
+it/dev/dev-module/new-module/index.html
+it/dev/dev-module/pitfalls/index.html
+it/dev/dev-module/properties/index.html
+it/dev/dev-module/skeleton/index.html

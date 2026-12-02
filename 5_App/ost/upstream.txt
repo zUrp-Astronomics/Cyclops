@@ -1,0 +1,15 @@
+# Where the OST bench takes OST from, read by source.sh: one `key value` per line.
+# Not OST's forge: the git copy of OST the project's workshop keeps, the file `bundle_path` of the
+# branch `bundle_branch` of this repository (a complete `git bundle` of OST's main, 3 159 commits, drawn
+# from OST's forge on 2026-11-22; the workshop's ref/ost/README.md, « La copie git d'OST »).
+# `bundle_sha256` is the SHA-256 of that file, checked before any use. The commit is taken from the
+# copy at its id; a commit the copy does not hold fails the job, and nothing is fetched from OST's
+# forge in its place. `archive_sha256` is the SHA-256 of `git archive --format=tar <commit>` (no
+# prefix), computed on that commit on 2026-11-22; a commit that does not give this archive fails the
+# job. To move OST: draw a new copy into the workshop, then change its path, its SHA-256, the commit
+# and its archive's SHA-256 here, on purpose, in one commit.
+bundle_branch workshop
+bundle_path ref/ost/amont/ostserver-2579a243.bundle
+bundle_sha256 2b14e2a44744d2abc35ad99da460ac885976c0e0c63d287ab827e1fb1a27a9cb
+commit 2579a243f75a1b4e11b73bcf240d74723510c8a2
+archive_sha256 18abbe97e66b63e3b67b8c5e2d8458e00e3ac5e21655b7c5f5270a3397fbff0e

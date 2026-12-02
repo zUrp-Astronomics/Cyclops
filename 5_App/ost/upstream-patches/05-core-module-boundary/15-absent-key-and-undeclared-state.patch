@@ -1,0 +1,344 @@
+From 260744c5b6218118abd0a467c5a2222142585d85 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Fri, 27 Nov 2026 10:00:00 +0100
+Subject: [PATCH] core: a key missed stays out of the store, a state not
+ declared is said
+
+Problem: Datastore::getProperty() on a key the module's store does not
+hold logs a warning, then leaves an entry with no property under that key:
+the next walk of the whole store - a page's DU, a profile's save (PS), a
+rest, the worker's announce - dereferences it, and the module's worker
+falls (SIGSEGV). A mistyped key, or a getElt*() on a property not created,
+kills the worker at each dump. Basemodule::setStateEvent() on a module
+without its "signals" property (no giveMeAState(), no defineMeAs*())
+writes through what getProperty("signals") gave, a null pointer: the
+worker falls at the call, and its probe too when the constructor calls
+it, the library then not read. The contract's page writes both under
+"What breaks the framework".
+
+Root cause: getProperty() reads the store with QMap::operator[], which
+inserts a default value, a null pointer, under a key it does not hold; its
+"return nullptr" is commented out. setStateEvent() does not test that the
+module has a state.
+
+Fix: getProperty() reads the store with value(): the miss is logged as
+before and gives nullptr, and the store does not hold the key after it.
+setStateEvent() on a module without "signals" logs a warning and does
+nothing else; it does not create the property, so that a module that
+declared no state is not given one behind its back. No member of
+Datastore or Basemodule is added, removed or changed in its signature.
+The contract's page, in its five languages: the two rows of "What breaks
+the framework" say the behaviour corrected, and the rows of getProperty()
+and setStateEvent() in the tables of the API; the version policy says
+that a correction is not a break - a change to what an API member does
+that corrects a defect the page writes, or one recorded against OST, is
+announced on the page without a delay of deprecation - and announces
+these two.
+
+Verification: on OST's bench (its part "missing"), modules built for the
+bench: one asks its store for a key it does not hold, then a DU, a PS, a
+rest and the order that wakes it: the same worker takes an order after
+each, no fall, the miss logged as a warning, nullptr given and the key
+not in the store; one without "signals" calls setStateEvent() twice on
+an order: the same worker takes both, each logged as a warning; one calls
+it in its constructor: its probe reads the library, its worker loads
+(trial run 6639, job green; the expectations missing.probed, .dump, .ps,
+.rest and .state, new). Without the fix each of them fails: the library
+not read, the DU without the module, the profile not saved, the key kept,
+no order taken, the worker fallen in each case (the same run, job red).
+No other expectation of the bench moves.
+
+Lot: L5
+Depends on: L5.12 05-core-module-boundary/12-module-contract-documented.patch (the contract's page)
+---
+ .../content/dev/dev-module/contract.de.md         | 15 +++++++++++----
+ .../content/dev/dev-module/contract.en.md         | 15 +++++++++++----
+ .../content/dev/dev-module/contract.es.md         | 15 +++++++++++----
+ .../content/dev/dev-module/contract.fr.md         | 15 +++++++++++----
+ .../content/dev/dev-module/contract.it.md         | 15 +++++++++++----
+ libs/basemodule.cpp                               | 10 ++++++++++
+ libs/datastore.cpp                                |  7 +++++--
+ 7 files changed, 70 insertions(+), 22 deletions(-)
+
+diff --git a/documentation/content/dev/dev-module/contract.de.md b/documentation/content/dev/dev-module/contract.de.md
+index cd8dbb47..05a9633b 100644
+--- a/documentation/content/dev/dev-module/contract.de.md
++++ b/documentation/content/dev/dev-module/contract.de.md
+@@ -94,8 +94,8 @@ Was der Leitfaden sagt, gilt ([Die Profile]({{% relref "basics/profiles.de.md" %
+ 
+ | Was das Modul tut | Was folgt | Was abstürzt |
+ |---|---|---|
+-| `getProperty()` auf einen Schlüssel, den sein Speicher nicht enthält | Der Fehlgriff wird als Warnung protokolliert, und der Speicher behält unter diesem Schlüssel einen Eintrag ohne Property. Der nächste Durchlauf des ganzen Speichers — der `DU` einer Seite, das Speichern eines Profils (`PS`), eine Ruhe — dereferenziert ihn | **Der Worker** (SIGSEGV); ostserver läuft weiter, und das Modul wird neu gestartet. Einen Schlüssel zuerst mit `getStore().contains()` prüfen |
+-| `setStateEvent()` auf einem Modul ohne seine Property `signals` (weder `giveMeAState()` noch `defineMeAs*()`) | `getProperty("signals")` greift fehl (oben), und der Aufruf schreibt durch das, was es zurückgegeben hat | **Der Worker** (SIGSEGV), sofort. Im Konstruktor aufgerufen, stürzt auch seine Sonde ab: die Bibliothek wird nicht gelesen |
++| `getProperty()` auf einen Schlüssel, den sein Speicher nicht enthält, sein Ergebnis ohne Prüfung verwendet | Der Fehlgriff wird als Warnung protokolliert und gibt `nullptr` zurück; der Speicher bleibt, wie er war, ohne den Schlüssel | **Der Worker**, wenn das Modul durch diesen `nullptr` schreibt (SIGSEGV); ostserver läuft weiter, und das Modul wird neu gestartet. **Nichts** sonst. Einen Schlüssel zuerst mit `getStore().contains()` prüfen, oder das Ergebnis gegen `nullptr` |
++| `setStateEvent()` auf einem Modul ohne seine Property `signals` (weder `giveMeAState()` noch `defineMeAs*()`) | Der Aufruf wird als Warnung protokolliert und tut sonst nichts: die Property wird nicht angelegt, und das Modul hat keinen Zustand | **Nichts**, im Konstruktor wie anderswo (seine Sonde liest die Bibliothek): keine Seite sieht den Zustand. Ihn im Konstruktor deklarieren, mit `giveMeAState()` oder einem `defineMeAs*()` |
+ | Zwei Seiten, oder eine Seite und ein anderer Client, von derselben Adresse geöffnet, von denen eine geschlossen wird | ostserver hält die Rechte eines Clients über die Adresse seines Gegenübers und entfernt sie, wenn irgendein Client dieser Adresse geht. Die Befehle des anderen außer `DU` werden dann abgelehnt (« Client not granted for updates », nur an diesen Client gesendet, in keinem Protokoll) | **Nichts**: eine Ablehnung. Das Modul erhält die abgelehnten Befehle nie |
+ | Eine Belichtung, die ohne `sendModNewNumber()` (oder `requestCapture()`, das es aufruft) gestartet wird, zum Beispiel direkt durch `sendNewNumber()` | Der Empfang der Bilder einer Kamera öffnet sich nur durch `sendModNewNumber()` auf `CCD_EXPOSURE`, für diese Aufnahme, und schließt sich, wenn ihr Bild ankommt oder ihre Belichtung fehlschlägt | **Nichts**: das Bild erreicht das Modul nie |
+ | `onOtherModuleEvent()` überschrieben ohne `listenToOtherModules()` | ostserver leitet kein Ereignis eines anderen Moduls an seinen Worker weiter | **Nichts**: die Überschreibung wird nie aufgerufen (außer für `nt`) |
+@@ -120,7 +120,7 @@ Ein interner Member ist kein Versprechen: er kann sich ohne Vorankündigung änd
+ | `getMetadata()`, `getAllMetadata()` | `Datastore` | intern | von der Beschreibung und dem Dump gelesen, von keinem Modul |
+ | `getStore()` | `Datastore` | API | Module rufen ihn auf; der Leitfaden prüft eine Property mit ihm; die sichere Prüfung eines Schlüssels (Was das Framework bricht) |
+ | `getGlobLovs()`, `getGlovString()`, `createGlobLov()` | `Datastore` | intern | die eigenen Listen des Frameworks (Profile, Geräte); ein Modul deklariert seine Listen in JSON (`globallov`) |
+-| `getProperty()` | `Datastore` | API | Module rufen ihn auf, der Leitfaden lehrt ihn; ein fehlender Schlüssel bricht das Modul (Was das Framework bricht) |
++| `getProperty()` | `Datastore` | API | Module rufen ihn auf, der Leitfaden lehrt ihn; ein fehlender Schlüssel gibt `nullptr` und eine Warnung (Was das Framework bricht) |
+ | `getEltBase()` | `Datastore` | intern | kein Modul ruft ihn auf, der Leitfaden lehrt ihn nicht: die typisierten Zugriffsmethoden sind die API |
+ | `getEltString()`, `getEltInt()`, `getEltFloat()`, `getEltBool()`, `getEltLight()`, `getEltImg()`, `getEltVideo()`, `getEltPrg()`, `getEltDate()`, `getEltTime()`, `getEltDateTime()` | `Datastore` | API | Module rufen sie auf; der Katalog der Zugriffsmethoden des Leitfadens |
+ | `getString()`, `getInt()`, `getFloat()`, `getBool()`, `getDate()`, `getTime()` | `Datastore` | API | Module rufen sie auf; der Katalog der Zugriffsmethoden des Leitfadens |
+@@ -171,7 +171,7 @@ Ein interner Member ist kein Versprechen: er kann sich ohne Vorankündigung änd
+ | `onModuleQuery()`, `otherModuleQuery()` | `Basemodule` | API | der Sequencer antwortet, der Planer fragt |
+ | `otherModuleSetValue()`, `otherModuleCreateLine()`, `otherModuleRequestPropertyDump()`, `otherModuleRequestProfileLoad()` | `Basemodule` | API | die Master rufen sie auf; der Leitfaden lehrt `otherModuleSetValue()` |
+ | `giveMeAState()`, `giveMeAParms()` | `Basemodule` | API | Module rufen sie auf; der Leitfaden |
+-| `setStateEvent()` | `Basemodule` | API | Module rufen ihn auf; der Leitfaden; ohne `signals` stürzt der Worker ab (Was das Framework bricht) |
++| `setStateEvent()` | `Basemodule` | API | Module rufen ihn auf; der Leitfaden; ohne `signals` eine Warnung und sonst nichts (Was das Framework bricht) |
+ | `findGridRow()`, `getGridSize()` | `Basemodule` | intern | kein Modul ruft sie auf; auf `mGlobalDatastore` in einem Worker lesen sie eine leere Kopie |
+ | `getGridString()`, `getGridFloat()`, `getGridInt()` | `Basemodule` | API | der Sequencer liest damit seine eigenen Gitter; auf `mGlobalDatastore` erreicht nur ihre Form über einen Schlüssel ostserver |
+ | `mGlobalDatastore` | `Basemodule` | intern | die Optik, der Standort und die Ausrüstung von `IndiModule` lesen ihn; kein Modul |
+@@ -215,6 +215,13 @@ Ein interner Member ist kein Versprechen: er kann sich ohne Vorankündigung änd
+ 
+ **Die Regel**: eine Änderung, die der API etwas hinzufügt (einen Member, einen Parameter mit Standardwert), ist kompatibel. Eine Änderung, die einen Member der API entfernt oder verändert (seinen Namen, seine Parameter, was er tut), bricht die Module, die ihn verwenden. Ein Member der API wird zuerst als veraltet markiert, mit angekündigter Frist bis zu seiner Entfernung, dann entfernt. Ein interner Member kann sich jederzeit ändern.
+ 
++**Eine Korrektur ist kein Bruch.** Eine Änderung dessen, was ein Member der API tut, die einen Fehler korrigiert, einen, den diese Seite beschreibt (Was das Framework bricht, Was der Kern nicht garantiert), oder einen, der gegen OST erfasst ist, bricht die Module nicht: sie wird auf dieser Seite angekündigt, unten, ohne Frist der Veraltung. Jede andere Änderung dessen, was ein Member der API tut, folgt der Veraltung.
++
++**Die angekündigten Korrekturen**:
++
++- `getProperty()` auf einen Schlüssel, den der Speicher nicht enthält, hinterlässt keinen Eintrag ohne Property mehr im Speicher: es protokolliert seine Warnung wie zuvor und gibt `nullptr` zurück, und der Speicher enthält den Schlüssel danach nicht (`getStore().contains()` ist falsch). Zuvor ließ der nächste Durchlauf des ganzen Speichers (der `DU` einer Seite, das Speichern eines Profils, eine Ruhe) den Worker abstürzen.
++- `setStateEvent()` auf einem Modul ohne seine Property `signals` protokolliert eine Warnung und tut sonst nichts. Zuvor schrieb es durch einen `nullptr`: der Worker stürzte ab, und seine Sonde auch, wenn der Konstruktor es aufrief, die Bibliothek dann nicht gelesen.
++
+ **Was der Code dafür hat: noch nichts.**
+ 
+ - Es gibt keine Version der API der Module: eine Modulbibliothek wird geladen und ihr `initialize` aufgerufen, ohne jede Prüfung, wogegen sie gebaut wurde.
+diff --git a/documentation/content/dev/dev-module/contract.en.md b/documentation/content/dev/dev-module/contract.en.md
+index b78640b7..84102f4c 100644
+--- a/documentation/content/dev/dev-module/contract.en.md
++++ b/documentation/content/dev/dev-module/contract.en.md
+@@ -94,8 +94,8 @@ What the guide says holds ([Profiles]({{% relref "basics/profiles.en.md" %}}), a
+ 
+ | What the module does | What follows | What falls |
+ |---|---|---|
+-| `getProperty()` on a key its store does not hold | The miss is logged as a warning, and the store keeps an entry with no property under that key. The next walk of the whole store — a page's `DU`, a profile's save (`PS`), a rest — dereferences it | **The worker** (SIGSEGV); ostserver goes on, and the module restarts. Test a key with `getStore().contains()` first |
+-| `setStateEvent()` on a module without its `signals` property (no `giveMeAState()`, no `defineMeAs*()`) | `getProperty("signals")` misses (above), and the call writes through what it returned | **The worker** (SIGSEGV), at once. Called in the constructor, its probe falls as well: the library is not read |
++| `getProperty()` on a key its store does not hold, its result used without a test | The miss is logged as a warning and gives `nullptr`; the store stays as it was, without the key | **The worker**, if the module writes through that `nullptr` (SIGSEGV); ostserver goes on, and the module restarts. **Nothing** otherwise. Test a key with `getStore().contains()` first, or the result against `nullptr` |
++| `setStateEvent()` on a module without its `signals` property (no `giveMeAState()`, no `defineMeAs*()`) | The call is logged as a warning and does nothing else: the property is not created, and the module has no state | **Nothing**, in the constructor as elsewhere (its probe reads the library): no page sees the state. Declare it in the constructor, with `giveMeAState()` or a `defineMeAs*()` |
+ | Two pages, or a page and another client, opened from the same address, one of which closes | ostserver keeps a client's rights by the address of its peer, and removes them when any client of that address leaves. The other's orders but `DU` are then refused (« Client not granted for updates », sent to that client only, in no log) | **Nothing**: a refusal. The module never receives the orders refused |
+ | An exposure started without `sendModNewNumber()` (or `requestCapture()`, which calls it), for instance by `sendNewNumber()` directly | The reception of a camera's images opens only through `sendModNewNumber()` on `CCD_EXPOSURE`, for that capture, and closes when its image arrives or its exposure fails | **Nothing**: the image never reaches the module |
+ | `onOtherModuleEvent()` overridden without `listenToOtherModules()` | ostserver relays no other module's event to its worker | **Nothing**: the override is never called (but for `nt`) |
+@@ -120,7 +120,7 @@ An internal member is not a promise: it may change or go without notice. Calling
+ | `getMetadata()`, `getAllMetadata()` | `Datastore` | internal | read by the description and the dump, by no module |
+ | `getStore()` | `Datastore` | API | modules call it; the guide tests a property with it; the safe test of a key (What breaks) |
+ | `getGlobLovs()`, `getGlovString()`, `createGlobLov()` | `Datastore` | internal | the framework's own lists (profiles, devices); a module declares its lists in JSON (`globallov`) |
+-| `getProperty()` | `Datastore` | API | modules call it, the guide teaches it; a missing key breaks the module (What breaks) |
++| `getProperty()` | `Datastore` | API | modules call it, the guide teaches it; a missing key gives `nullptr` and a warning (What breaks) |
+ | `getEltBase()` | `Datastore` | internal | no module calls it, the guide does not teach it: the typed accessors are the API |
+ | `getEltString()`, `getEltInt()`, `getEltFloat()`, `getEltBool()`, `getEltLight()`, `getEltImg()`, `getEltVideo()`, `getEltPrg()`, `getEltDate()`, `getEltTime()`, `getEltDateTime()` | `Datastore` | API | modules call them; the guide's catalog of accessors |
+ | `getString()`, `getInt()`, `getFloat()`, `getBool()`, `getDate()`, `getTime()` | `Datastore` | API | modules call them; the guide's catalog of accessors |
+@@ -171,7 +171,7 @@ An internal member is not a promise: it may change or go without notice. Calling
+ | `onModuleQuery()`, `otherModuleQuery()` | `Basemodule` | API | the sequencer answers, the planner asks |
+ | `otherModuleSetValue()`, `otherModuleCreateLine()`, `otherModuleRequestPropertyDump()`, `otherModuleRequestProfileLoad()` | `Basemodule` | API | the masters call them; the guide teaches `otherModuleSetValue()` |
+ | `giveMeAState()`, `giveMeAParms()` | `Basemodule` | API | modules call them; the guide |
+-| `setStateEvent()` | `Basemodule` | API | modules call it; the guide; without `signals`, the worker falls (What breaks) |
++| `setStateEvent()` | `Basemodule` | API | modules call it; the guide; without `signals`, a warning and nothing else (What breaks) |
+ | `findGridRow()`, `getGridSize()` | `Basemodule` | internal | no module calls them; on `mGlobalDatastore` in a worker they read an empty copy |
+ | `getGridString()`, `getGridFloat()`, `getGridInt()` | `Basemodule` | API | the sequencer reads its own grids with them; on `mGlobalDatastore`, only their key-based form reaches ostserver |
+ | `mGlobalDatastore` | `Basemodule` | internal | `IndiModule`'s optics, location and equipment read it; no module does |
+@@ -215,6 +215,13 @@ An internal member is not a promise: it may change or go without notice. Calling
+ 
+ **The rule**: a change that adds to the API (a member, a parameter with a default value) is compatible. A change that removes or modifies an API member (its name, its parameters, what it does) breaks the modules that use it. An API member is first deprecated, with the delay before its removal announced, then removed. An internal member may change at any time.
+ 
++**A correction is not a break.** A change to what an API member does that corrects a defect, one this page writes (What breaks the framework, What the core does not guarantee) or one recorded against OST, does not break the modules: it is announced on this page, below, without a delay of deprecation. Any other change to what an API member does follows the deprecation.
++
++**The corrections announced**:
++
++- `getProperty()` on a key the store does not hold no longer leaves an entry without a property in the store: it logs its warning as before and gives `nullptr`, and the store does not hold the key after it (`getStore().contains()` is false). Before, the next walk of the whole store (a page's `DU`, a profile's save, a rest) made the worker fall.
++- `setStateEvent()` on a module without its `signals` property logs a warning and does nothing else. Before, it wrote through a `nullptr`: the worker fell, and its probe too when the constructor called it, the library then not read.
++
+ **What the code has for it: nothing yet.**
+ 
+ - There is no version of the modules' API: a module library is loaded and its `initialize` called without any check of what it was built against.
+diff --git a/documentation/content/dev/dev-module/contract.es.md b/documentation/content/dev/dev-module/contract.es.md
+index 6d037196..cdb97e6a 100644
+--- a/documentation/content/dev/dev-module/contract.es.md
++++ b/documentation/content/dev/dev-module/contract.es.md
+@@ -94,8 +94,8 @@ Lo que dice la guía se mantiene ([Los perfiles]({{% relref "basics/profiles.es.
+ 
+ | Lo que hace el módulo | Lo que sigue | Lo que cae |
+ |---|---|---|
+-| `getProperty()` sobre una clave que su almacén no contiene | El fallo se registra como aviso, y el almacén guarda bajo esa clave una entrada sin propiedad. El siguiente recorrido del almacén entero — el `DU` de una página, el guardado de un perfil (`PS`), un reposo — la desreferencia | **El worker** (SIGSEGV); ostserver sigue, y el módulo se reinicia. Comprobar antes una clave con `getStore().contains()` |
+-| `setStateEvent()` sobre un módulo sin su propiedad `signals` (ni `giveMeAState()`, ni `defineMeAs*()`) | `getProperty("signals")` falla (arriba), y la llamada escribe a través de lo que devolvió | **El worker** (SIGSEGV), en el acto. Llamado en el constructor, su sonda cae también: la biblioteca no se lee |
++| `getProperty()` sobre una clave que su almacén no contiene, su resultado usado sin comprobarlo | El fallo se registra como aviso y da `nullptr`; el almacén queda como estaba, sin la clave | **El worker**, si el módulo escribe a través de ese `nullptr` (SIGSEGV); ostserver sigue, y el módulo se reinicia. **Nada** en otro caso. Comprobar antes una clave con `getStore().contains()`, o el resultado contra `nullptr` |
++| `setStateEvent()` sobre un módulo sin su propiedad `signals` (ni `giveMeAState()`, ni `defineMeAs*()`) | La llamada se registra como aviso y no hace nada más: la propiedad no se crea, y el módulo no tiene estado | **Nada**, en el constructor como en otra parte (su sonda lee la biblioteca): ninguna página ve el estado. Declararlo en el constructor, con `giveMeAState()` o un `defineMeAs*()` |
+ | Dos páginas, o una página y otro cliente, abiertas desde la misma dirección, una de las cuales se cierra | ostserver guarda los derechos de un cliente por la dirección de su par, y los retira cuando un cliente cualquiera de esa dirección se va. Las órdenes del otro, salvo `DU`, se rechazan entonces (« Client not granted for updates », enviado solo a ese cliente, en ningún registro) | **Nada**: un rechazo. El módulo nunca recibe las órdenes rechazadas |
+ | Una exposición lanzada sin `sendModNewNumber()` (ni `requestCapture()`, que lo llama), por ejemplo por `sendNewNumber()` directamente | La recepción de las imágenes de una cámara solo se abre por `sendModNewNumber()` sobre `CCD_EXPOSURE`, para esa captura, y se cierra cuando llega su imagen o falla su exposición | **Nada**: la imagen nunca llega al módulo |
+ | `onOtherModuleEvent()` sobrecargado sin `listenToOtherModules()` | ostserver no transmite a su worker ningún evento de otro módulo | **Nada**: la sobrecarga nunca se llama (salvo para `nt`) |
+@@ -120,7 +120,7 @@ Un miembro interno no es una promesa: puede cambiar o desaparecer sin aviso. Lla
+ | `getMetadata()`, `getAllMetadata()` | `Datastore` | interno | leídos por la descripción y el dump, por ningún módulo |
+ | `getStore()` | `Datastore` | API | los módulos lo llaman; la guía comprueba una propiedad con él; la comprobación segura de una clave (Lo que rompe) |
+ | `getGlobLovs()`, `getGlovString()`, `createGlobLov()` | `Datastore` | interno | las listas propias del framework (perfiles, dispositivos); un módulo declara sus listas en JSON (`globallov`) |
+-| `getProperty()` | `Datastore` | API | los módulos lo llaman, la guía lo enseña; una clave ausente rompe el módulo (Lo que rompe) |
++| `getProperty()` | `Datastore` | API | los módulos lo llaman, la guía lo enseña; una clave ausente da `nullptr` y un aviso (Lo que rompe) |
+ | `getEltBase()` | `Datastore` | interno | ningún módulo lo llama, la guía no lo enseña: los accesores tipados son la API |
+ | `getEltString()`, `getEltInt()`, `getEltFloat()`, `getEltBool()`, `getEltLight()`, `getEltImg()`, `getEltVideo()`, `getEltPrg()`, `getEltDate()`, `getEltTime()`, `getEltDateTime()` | `Datastore` | API | los módulos los llaman; el catálogo de accesores de la guía |
+ | `getString()`, `getInt()`, `getFloat()`, `getBool()`, `getDate()`, `getTime()` | `Datastore` | API | los módulos los llaman; el catálogo de accesores de la guía |
+@@ -171,7 +171,7 @@ Un miembro interno no es una promesa: puede cambiar o desaparecer sin aviso. Lla
+ | `onModuleQuery()`, `otherModuleQuery()` | `Basemodule` | API | el secuenciador responde, el planificador pregunta |
+ | `otherModuleSetValue()`, `otherModuleCreateLine()`, `otherModuleRequestPropertyDump()`, `otherModuleRequestProfileLoad()` | `Basemodule` | API | los maestros los llaman; la guía enseña `otherModuleSetValue()` |
+ | `giveMeAState()`, `giveMeAParms()` | `Basemodule` | API | los módulos los llaman; la guía |
+-| `setStateEvent()` | `Basemodule` | API | los módulos lo llaman; la guía; sin `signals`, el worker cae (Lo que rompe) |
++| `setStateEvent()` | `Basemodule` | API | los módulos lo llaman; la guía; sin `signals`, un aviso y nada más (Lo que rompe) |
+ | `findGridRow()`, `getGridSize()` | `Basemodule` | interno | ningún módulo los llama; sobre `mGlobalDatastore` en un worker, leen una copia vacía |
+ | `getGridString()`, `getGridFloat()`, `getGridInt()` | `Basemodule` | API | el secuenciador lee sus propias cuadrículas con ellos; sobre `mGlobalDatastore`, solo su forma por clave llega a ostserver |
+ | `mGlobalDatastore` | `Basemodule` | interno | la óptica, el lugar y el equipo de `IndiModule` lo leen; ningún módulo |
+@@ -215,6 +215,13 @@ Un miembro interno no es una promesa: puede cambiar o desaparecer sin aviso. Lla
+ 
+ **La regla**: un cambio que añade a la API (un miembro, un parámetro con valor por defecto) es compatible. Un cambio que retira o modifica un miembro de la API (su nombre, sus parámetros, lo que hace) rompe los módulos que lo usan. Un miembro de la API se marca primero como obsoleto, con el plazo hasta su retirada anunciado, y luego se retira. Un miembro interno puede cambiar en cualquier momento.
+ 
++**Una corrección no es una ruptura.** Un cambio de lo que hace un miembro de la API que corrige un defecto, uno que esta página describe (Lo que rompe el framework, Lo que el núcleo no garantiza) o uno registrado contra OST, no rompe los módulos: se anuncia en esta página, abajo, sin plazo de obsolescencia. Cualquier otro cambio de lo que hace un miembro de la API sigue la obsolescencia.
++
++**Las correcciones anunciadas**:
++
++- `getProperty()` sobre una clave que el almacén no contiene ya no deja en el almacén una entrada sin propiedad: registra su aviso como antes y da `nullptr`, y el almacén no contiene la clave después (`getStore().contains()` es falso). Antes, el siguiente recorrido del almacén entero (el `DU` de una página, el guardado de un perfil, un reposo) hacía caer el worker.
++- `setStateEvent()` sobre un módulo sin su propiedad `signals` registra un aviso y no hace nada más. Antes, escribía a través de un `nullptr`: el worker caía, y su sonda también cuando el constructor lo llamaba, la biblioteca entonces no leída.
++
+ **Lo que el código tiene para ella: nada todavía.**
+ 
+ - No hay versión de la API de los módulos: una biblioteca de módulo se carga y se llama a su `initialize` sin ninguna comprobación de contra qué se construyó.
+diff --git a/documentation/content/dev/dev-module/contract.fr.md b/documentation/content/dev/dev-module/contract.fr.md
+index d5b24fb0..28e982db 100644
+--- a/documentation/content/dev/dev-module/contract.fr.md
++++ b/documentation/content/dev/dev-module/contract.fr.md
+@@ -94,8 +94,8 @@ Ce que dit le guide tient ([Les profils]({{% relref "basics/profiles.fr.md" %}})
+ 
+ | Ce que fait le module | Ce qui suit | Ce qui tombe |
+ |---|---|---|
+-| `getProperty()` sur une clé que son magasin ne contient pas | Le raté est journalisé comme avertissement, et le magasin garde sous cette clé une entrée sans propriété. Le parcours suivant du magasin entier — le `DU` d'une page, l'enregistrement d'un profil (`PS`), un repos — la déréférence | **Le worker** (SIGSEGV) ; ostserver continue, et le module est relancé. Tester une clé d'abord avec `getStore().contains()` |
+-| `setStateEvent()` sur un module sans sa propriété `signals` (ni `giveMeAState()`, ni `defineMeAs*()`) | `getProperty("signals")` rate (plus haut), et l'appel écrit à travers ce qu'il a rendu | **Le worker** (SIGSEGV), aussitôt. Appelé dans le constructeur, sa sonde tombe aussi : la bibliothèque n'est pas lue |
++| `getProperty()` sur une clé que son magasin ne contient pas, son résultat utilisé sans test | Le raté est journalisé comme avertissement et rend `nullptr` ; le magasin reste tel qu'il était, sans la clé | **Le worker**, si le module écrit à travers ce `nullptr` (SIGSEGV) ; ostserver continue, et le module est relancé. **Rien** sinon. Tester une clé d'abord avec `getStore().contains()`, ou le résultat contre `nullptr` |
++| `setStateEvent()` sur un module sans sa propriété `signals` (ni `giveMeAState()`, ni `defineMeAs*()`) | L'appel est journalisé comme avertissement et ne fait rien d'autre : la propriété n'est pas créée, et le module n'a pas d'état | **Rien**, dans le constructeur comme ailleurs (sa sonde lit la bibliothèque) : aucune page ne voit l'état. Le déclarer dans le constructeur, par `giveMeAState()` ou un `defineMeAs*()` |
+ | Deux pages, ou une page et un autre client, ouvertes depuis la même adresse, dont l'une se ferme | ostserver tient les droits d'un client par l'adresse de son pair, et les retire quand un client quelconque de cette adresse part. Les ordres de l'autre, sauf `DU`, sont alors refusés (« Client not granted for updates », envoyé à ce seul client, dans aucun journal) | **Rien** : un refus. Le module ne reçoit jamais les ordres refusés |
+ | Une pose lancée sans `sendModNewNumber()` (ni `requestCapture()`, qui l'appelle), par exemple par `sendNewNumber()` directement | La réception des images d'une caméra ne s'ouvre que par `sendModNewNumber()` sur `CCD_EXPOSURE`, pour cette capture, et se ferme quand son image arrive ou que sa pose échoue | **Rien** : l'image n'atteint jamais le module |
+ | `onOtherModuleEvent()` surchargé sans `listenToOtherModules()` | ostserver ne relaie à son worker aucun événement d'un autre module | **Rien** : la surcharge n'est jamais appelée (sauf pour `nt`) |
+@@ -120,7 +120,7 @@ Un membre interne n'est pas une promesse : il peut changer ou disparaître sans
+ | `getMetadata()`, `getAllMetadata()` | `Datastore` | interne | lus par la description et le dump, par aucun module |
+ | `getStore()` | `Datastore` | API | des modules l'appellent ; le guide teste une propriété avec lui ; le test sûr d'une clé (Ce qui casse) |
+ | `getGlobLovs()`, `getGlovString()`, `createGlobLov()` | `Datastore` | interne | les listes propres du framework (profils, appareils) ; un module déclare ses listes en JSON (`globallov`) |
+-| `getProperty()` | `Datastore` | API | des modules l'appellent, le guide l'enseigne ; une clé absente casse le module (Ce qui casse) |
++| `getProperty()` | `Datastore` | API | des modules l'appellent, le guide l'enseigne ; une clé absente rend `nullptr` et un avertissement (Ce qui casse) |
+ | `getEltBase()` | `Datastore` | interne | aucun module ne l'appelle, le guide ne l'enseigne pas : les accesseurs typés sont l'API |
+ | `getEltString()`, `getEltInt()`, `getEltFloat()`, `getEltBool()`, `getEltLight()`, `getEltImg()`, `getEltVideo()`, `getEltPrg()`, `getEltDate()`, `getEltTime()`, `getEltDateTime()` | `Datastore` | API | des modules les appellent ; le catalogue des accesseurs du guide |
+ | `getString()`, `getInt()`, `getFloat()`, `getBool()`, `getDate()`, `getTime()` | `Datastore` | API | des modules les appellent ; le catalogue des accesseurs du guide |
+@@ -171,7 +171,7 @@ Un membre interne n'est pas une promesse : il peut changer ou disparaître sans
+ | `onModuleQuery()`, `otherModuleQuery()` | `Basemodule` | API | le séquenceur répond, le planificateur demande |
+ | `otherModuleSetValue()`, `otherModuleCreateLine()`, `otherModuleRequestPropertyDump()`, `otherModuleRequestProfileLoad()` | `Basemodule` | API | les maîtres les appellent ; le guide enseigne `otherModuleSetValue()` |
+ | `giveMeAState()`, `giveMeAParms()` | `Basemodule` | API | des modules les appellent ; le guide |
+-| `setStateEvent()` | `Basemodule` | API | des modules l'appellent ; le guide ; sans `signals`, le worker tombe (Ce qui casse) |
++| `setStateEvent()` | `Basemodule` | API | des modules l'appellent ; le guide ; sans `signals`, un avertissement et rien d'autre (Ce qui casse) |
+ | `findGridRow()`, `getGridSize()` | `Basemodule` | interne | aucun module ne les appelle ; sur `mGlobalDatastore` dans un worker, ils lisent une copie vide |
+ | `getGridString()`, `getGridFloat()`, `getGridInt()` | `Basemodule` | API | le séquenceur lit ses propres grilles avec eux ; sur `mGlobalDatastore`, seule leur forme par clé atteint ostserver |
+ | `mGlobalDatastore` | `Basemodule` | interne | l'optique, le lieu et l'équipement d'`IndiModule` le lisent ; aucun module |
+@@ -215,6 +215,13 @@ Un membre interne n'est pas une promesse : il peut changer ou disparaître sans
+ 
+ **La règle** : un changement qui ajoute à l'API (un membre, un paramètre avec une valeur par défaut) est compatible. Un changement qui retire ou modifie un membre de l'API (son nom, ses paramètres, ce qu'il fait) casse les modules qui s'en servent. Un membre de l'API est d'abord déprécié, avec le délai avant son retrait annoncé, puis retiré. Un membre interne peut changer à tout moment.
+ 
++**Un correctif n'est pas une rupture.** Un changement de ce que fait un membre de l'API qui corrige un défaut, un défaut que cette page écrit (Ce qui casse le framework, Ce que le cœur ne garantit pas) ou un défaut relevé contre OST, ne casse pas les modules : il est annoncé sur cette page, plus bas, sans délai de dépréciation. Tout autre changement de ce que fait un membre de l'API suit la dépréciation.
++
++**Les correctifs annoncés** :
++
++- `getProperty()` sur une clé que le magasin ne contient pas ne laisse plus d'entrée sans propriété dans le magasin : il journalise son avertissement comme avant et rend `nullptr`, et le magasin ne contient pas la clé après lui (`getStore().contains()` est faux). Avant, le parcours suivant du magasin entier (le `DU` d'une page, l'enregistrement d'un profil, un repos) faisait tomber le worker.
++- `setStateEvent()` sur un module sans sa propriété `signals` journalise un avertissement et ne fait rien d'autre. Avant, il écrivait à travers un `nullptr` : le worker tombait, et sa sonde aussi quand le constructeur l'appelait, la bibliothèque alors non lue.
++
+ **Ce que le code a pour elle : rien encore.**
+ 
+ - Il n'y a pas de version de l'API des modules : une bibliothèque de module est chargée et son `initialize` appelé sans aucune vérification de ce contre quoi elle a été construite.
+diff --git a/documentation/content/dev/dev-module/contract.it.md b/documentation/content/dev/dev-module/contract.it.md
+index 52e44b9e..f378ad8f 100644
+--- a/documentation/content/dev/dev-module/contract.it.md
++++ b/documentation/content/dev/dev-module/contract.it.md
+@@ -94,8 +94,8 @@ Ciò che dice la guida vale ([I profili]({{% relref "basics/profiles.it.md" %}})
+ 
+ | Ciò che fa il modulo | Ciò che segue | Ciò che cade |
+ |---|---|---|
+-| `getProperty()` su una chiave che il suo archivio non contiene | Il mancato riscontro è registrato come avviso, e l'archivio tiene sotto quella chiave una voce senza proprietà. Il successivo percorso dell'archivio intero — il `DU` di una pagina, il salvataggio di un profilo (`PS`), un riposo — la dereferenzia | **Il worker** (SIGSEGV); ostserver continua, e il modulo viene riavviato. Verificare prima una chiave con `getStore().contains()` |
+-| `setStateEvent()` su un modulo senza la sua proprietà `signals` (né `giveMeAState()`, né `defineMeAs*()`) | `getProperty("signals")` manca il riscontro (sopra), e la chiamata scrive attraverso ciò che ha restituito | **Il worker** (SIGSEGV), subito. Chiamata nel costruttore, cade anche la sua sonda: la libreria non viene letta |
++| `getProperty()` su una chiave che il suo archivio non contiene, il suo risultato usato senza verifica | Il mancato riscontro è registrato come avviso e dà `nullptr`; l'archivio resta com'era, senza la chiave | **Il worker**, se il modulo scrive attraverso quel `nullptr` (SIGSEGV); ostserver continua, e il modulo viene riavviato. **Nulla** altrimenti. Verificare prima una chiave con `getStore().contains()`, o il risultato contro `nullptr` |
++| `setStateEvent()` su un modulo senza la sua proprietà `signals` (né `giveMeAState()`, né `defineMeAs*()`) | La chiamata è registrata come avviso e non fa nient'altro: la proprietà non viene creata, e il modulo non ha stato | **Nulla**, nel costruttore come altrove (la sua sonda legge la libreria): nessuna pagina vede lo stato. Dichiararlo nel costruttore, con `giveMeAState()` o un `defineMeAs*()` |
+ | Due pagine, o una pagina e un altro client, aperte dallo stesso indirizzo, una delle quali si chiude | ostserver tiene i diritti di un client per l'indirizzo del suo peer, e li toglie quando un client qualsiasi di quell'indirizzo se ne va. Gli ordini dell'altro, salvo `DU`, vengono allora rifiutati (« Client not granted for updates », inviato solo a quel client, in nessun log) | **Nulla**: un rifiuto. Il modulo non riceve mai gli ordini rifiutati |
+ | Una posa avviata senza `sendModNewNumber()` (né `requestCapture()`, che lo chiama), per esempio direttamente con `sendNewNumber()` | La ricezione delle immagini di una camera si apre solo con `sendModNewNumber()` su `CCD_EXPOSURE`, per quella cattura, e si chiude quando la sua immagine arriva o la sua posa fallisce | **Nulla**: l'immagine non raggiunge mai il modulo |
+ | `onOtherModuleEvent()` sovrascritto senza `listenToOtherModules()` | ostserver non inoltra al suo worker alcun evento di un altro modulo | **Nulla**: la sovrascrittura non viene mai chiamata (salvo per `nt`) |
+@@ -120,7 +120,7 @@ Un membro interno non è una promessa: può cambiare o sparire senza preavviso.
+ | `getMetadata()`, `getAllMetadata()` | `Datastore` | interno | letti dalla descrizione e dal dump, da nessun modulo |
+ | `getStore()` | `Datastore` | API | i moduli lo chiamano; la guida verifica una proprietà con esso; la verifica sicura di una chiave (Ciò che rompe) |
+ | `getGlobLovs()`, `getGlovString()`, `createGlobLov()` | `Datastore` | interno | le liste proprie del framework (profili, dispositivi); un modulo dichiara le sue liste in JSON (`globallov`) |
+-| `getProperty()` | `Datastore` | API | i moduli lo chiamano, la guida lo insegna; una chiave assente rompe il modulo (Ciò che rompe) |
++| `getProperty()` | `Datastore` | API | i moduli lo chiamano, la guida lo insegna; una chiave assente dà `nullptr` e un avviso (Ciò che rompe) |
+ | `getEltBase()` | `Datastore` | interno | nessun modulo lo chiama, la guida non lo insegna: gli accessori tipizzati sono l'API |
+ | `getEltString()`, `getEltInt()`, `getEltFloat()`, `getEltBool()`, `getEltLight()`, `getEltImg()`, `getEltVideo()`, `getEltPrg()`, `getEltDate()`, `getEltTime()`, `getEltDateTime()` | `Datastore` | API | i moduli li chiamano; il catalogo degli accessori della guida |
+ | `getString()`, `getInt()`, `getFloat()`, `getBool()`, `getDate()`, `getTime()` | `Datastore` | API | i moduli li chiamano; il catalogo degli accessori della guida |
+@@ -171,7 +171,7 @@ Un membro interno non è una promessa: può cambiare o sparire senza preavviso.
+ | `onModuleQuery()`, `otherModuleQuery()` | `Basemodule` | API | il sequencer risponde, il pianificatore domanda |
+ | `otherModuleSetValue()`, `otherModuleCreateLine()`, `otherModuleRequestPropertyDump()`, `otherModuleRequestProfileLoad()` | `Basemodule` | API | i master li chiamano; la guida insegna `otherModuleSetValue()` |
+ | `giveMeAState()`, `giveMeAParms()` | `Basemodule` | API | i moduli li chiamano; la guida |
+-| `setStateEvent()` | `Basemodule` | API | i moduli lo chiamano; la guida; senza `signals`, il worker cade (Ciò che rompe) |
++| `setStateEvent()` | `Basemodule` | API | i moduli lo chiamano; la guida; senza `signals`, un avviso e nient'altro (Ciò che rompe) |
+ | `findGridRow()`, `getGridSize()` | `Basemodule` | interno | nessun modulo li chiama; su `mGlobalDatastore` in un worker, leggono una copia vuota |
+ | `getGridString()`, `getGridFloat()`, `getGridInt()` | `Basemodule` | API | il sequencer legge con essi le proprie griglie; su `mGlobalDatastore`, solo la loro forma per chiave raggiunge ostserver |
+ | `mGlobalDatastore` | `Basemodule` | interno | l'ottica, il luogo e l'equipaggiamento di `IndiModule` lo leggono; nessun modulo |
+@@ -215,6 +215,13 @@ Un membro interno non è una promessa: può cambiare o sparire senza preavviso.
+ 
+ **La regola**: un cambiamento che aggiunge all'API (un membro, un parametro con un valore predefinito) è compatibile. Un cambiamento che rimuove o modifica un membro dell'API (il suo nome, i suoi parametri, ciò che fa) rompe i moduli che lo usano. Un membro dell'API viene prima deprecato, con il termine prima della sua rimozione annunciato, poi rimosso. Un membro interno può cambiare in qualsiasi momento.
+ 
++**Una correzione non è una rottura.** Un cambiamento di ciò che fa un membro dell'API che corregge un difetto, uno che questa pagina descrive (Ciò che rompe il framework, Ciò che il nucleo non garantisce) o uno registrato contro OST, non rompe i moduli: è annunciato su questa pagina, più sotto, senza termine di deprecazione. Ogni altro cambiamento di ciò che fa un membro dell'API segue la deprecazione.
++
++**Le correzioni annunciate**:
++
++- `getProperty()` su una chiave che l'archivio non contiene non lascia più nell'archivio una voce senza proprietà: registra il suo avviso come prima e dà `nullptr`, e l'archivio non contiene la chiave dopo di esso (`getStore().contains()` è falso). Prima, il successivo percorso dell'archivio intero (il `DU` di una pagina, il salvataggio di un profilo, un riposo) faceva cadere il worker.
++- `setStateEvent()` su un modulo senza la sua proprietà `signals` registra un avviso e non fa nient'altro. Prima, scriveva attraverso un `nullptr`: il worker cadeva, e anche la sua sonda quando il costruttore lo chiamava, la libreria allora non letta.
++
+ **Ciò che il codice ha per essa: ancora nulla.**
+ 
+ - Non esiste una versione dell'API dei moduli: una libreria di modulo viene caricata e il suo `initialize` chiamato senza alcuna verifica di ciò contro cui è stata compilata.
+diff --git a/libs/basemodule.cpp b/libs/basemodule.cpp
+index ed97f738..1f228832 100644
+--- a/libs/basemodule.cpp
++++ b/libs/basemodule.cpp
+@@ -885,6 +885,16 @@ void Basemodule::otherModuleQuery(QString mod, QString queryName, QVariantMap pa
+ void Basemodule::setStateEvent(OST::State state, QString statedescription, QString event, QString eventdescription,
+                                double valNum, int valInt, QString valStr)
+ {
++    // A module that declared no state (neither giveMeAState() nor a
++    // defineMeAs*()) has no "signals" to write: said, and nothing else done.
++    // The property is not created here: a module that declared no state is
++    // not given one behind its back.
++    if (!getStore().contains("signals"))
++    {
++        logWarning("setStateEvent - no property signals (giveMeAState() or a defineMeAs*() declares it): state %1 (%2) "
++                   "not set", {OST::StateToInt(state), statedescription});
++        return;
++    }
+     QVariantMap m;
+     m["state"] = OST::StateToInt(state);
+     m["statedescription"] = statedescription;
+diff --git a/libs/datastore.cpp b/libs/datastore.cpp
+index e96f899d..7aa01d9b 100644
+--- a/libs/datastore.cpp
++++ b/libs/datastore.cpp
+@@ -29,13 +29,16 @@ OST::PropertyMulti* Datastore::getProperty(QString pProperty)
+     {
+         QMutexLocker locker(&mStoreMutex);
+         found = mStore.contains(pProperty);
+-        result = mStore[pProperty];
++        // value(), not operator[]: a key the store does not hold stays out of
++        // it. operator[] would insert an entry with no property under it, and
++        // the next walk of the whole store (a DU, a profile's save, a rest)
++        // would dereference it.
++        result = mStore.value(pProperty, nullptr);
+     }
+     if (!found)
+     {
+         qDebug() << "getProperty - property not found :" << pProperty;
+         logWarning("getProperty - property %1 not found", {pProperty});
+-        //return nullptr;
+     }
+ 
+     return result;
+-- 
+2.53.0
+

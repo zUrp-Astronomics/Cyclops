@@ -1,0 +1,8 @@
+# The base of the patches of OST #257, read by prove.sh: one `key value` per line. The commit is
+# the head of OST's branch for #257 (`main` at 0.0.25), fetched by git at its id; `archive_sha256`
+# is the SHA-256 of `git archive --format=tar <commit>` (no prefix), computed on 2026-11-03. A commit
+# that does not give this archive fails the proof.
+url https://gitlab.ostserver.fr/ost/ostserver.git
+branch 257-cache-discovered-module-library-descriptions-on-disk-instead-of-reloading-every-module-at
+commit d01f60e23706d1b9e8fde2670e5c1855f062a095
+archive_sha256 04e44d46cf22808441ad9d89a054f25ccf8d4878e34fe66f6043a95e1657e81d

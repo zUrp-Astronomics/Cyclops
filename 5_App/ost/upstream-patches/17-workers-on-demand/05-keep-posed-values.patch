@@ -1,0 +1,310 @@
+From 3263cc95f80491234439fd077691d28a51f8078e Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Sun, 8 Nov 2026 21:49:33 +0100
+Subject: [PATCH] worker: restore the values posed when a module comes back
+ from rest
+
+Problem: a value set by a page or a master and not saved (a master's
+SMFocusing does exactly that with the focus profile of a line) would be lost
+when the module rests and comes back on its profile.
+
+Fix: the worker that accepts to rest also hands over what it holds: the
+values of a saved profile (ModuleJsonDumper's `pr`) and those of the writable
+properties no profile keeps, and whether the profile differs from what is
+saved. The proxy gives them back to the worker that comes back, through a
+temporary file (--module-worker-restore), read between the profile's load and
+the connection to the controller: the module's first dump already shows
+them. Results (a curve, an image) are not values: they do not survive,
+as in a restart of L6.7.
+
+Verification: OST's bench, part ondemand: a value posed without saving
+survives rest and wake (ondemand.values); fails without this patch.
+
+Rebased on 2579a243 without change.
+
+Lot: L17
+Depends on: L17.4 17-workers-on-demand/04-rest-and-wake.patch (the rest and the wake)
+---
+ libs/basemodule.cpp        | 30 ++++++++++++++++++++++++++----
+ libs/basemodule.h          |  4 ++++
+ src/moduleprocessproxy.cpp | 30 +++++++++++++++++++++++++++++-
+ src/moduleprocessproxy.h   |  5 +++++
+ src/moduleworker.cpp       | 36 +++++++++++++++++++++++++++++++++++-
+ src/moduleworker.h         |  3 +++
+ src/ostworker.cpp          |  2 ++
+ 7 files changed, 104 insertions(+), 6 deletions(-)
+
+diff --git a/libs/basemodule.cpp b/libs/basemodule.cpp
+index ecb0b347..76a74f9a 100644
+--- a/libs/basemodule.cpp
++++ b/libs/basemodule.cpp
+@@ -516,6 +516,32 @@ bool Basemodule::loadProfile(const QString &pProfileName)
+ {
+     QJsonObject obj;
+     if (!this->getDbProfile(this->getClassName(), pProfileName, obj)) return false;
++    applyProfileValues(obj);
++    mCurrentProfile = pProfileName;
++    mCurrentProfileChanged = false;
++    emit moduleEvent(OST::EvType::fl, QVariant(), nullptr, nullptr, nullptr, this);
++    return true;
++}
++void Basemodule::restoreValues(const QJsonObject &snapshot)
++{
++    applyProfileValues(snapshot["profile"].toObject());
++    // Values outside the profile: a property the pages write, that no profile
++    // keeps. Set without an event: nothing is connected yet.
++    const QJsonObject extra = snapshot["extra"].toObject();
++    for (auto prop = extra.constBegin(); prop != extra.constEnd(); ++prop)
++    {
++        if (!getStore().contains(prop.key())) continue;
++        const QJsonObject elements = prop.value().toObject();
++        for (auto elt = elements.constBegin(); elt != elements.constEnd(); ++elt)
++        {
++            if (getProperty(prop.key())->getElts()->contains(elt.key()))
++                getProperty(prop.key())->setElt(elt.key(), elt.value().toVariant(), false);
++        }
++    }
++    mCurrentProfileChanged = snapshot["changed"].toBool();
++}
++void Basemodule::applyProfileValues(const QJsonObject &obj)
++{
+     QVariantMap props = obj["p"].toVariant().toMap();
+     for(const QString &key : props.keys())
+     {
+@@ -690,10 +716,6 @@ bool Basemodule::loadProfile(const QString &pProfileName)
+         }
+     }
+ 
+-    mCurrentProfile = pProfileName;
+-    mCurrentProfileChanged = false;
+-    emit moduleEvent(OST::EvType::fl, QVariant(), nullptr, nullptr, nullptr, this);
+-    return true;
+ }
+ void Basemodule::updateProfilesLov()
+ {
+diff --git a/libs/basemodule.h b/libs/basemodule.h
+index 62c1238f..0236d9a4 100644
+--- a/libs/basemodule.h
++++ b/libs/basemodule.h
+@@ -21,6 +21,9 @@ class Basemodule : public DBManager
+ 
+         bool saveProfile(const QString &pProfileName);
+         bool loadProfile(const QString &pProfileName);
++        // Back from a rest: the values of the snapshot the worker left
++        // (ModuleWorker's restAnswer), over the profile just loaded.
++        void restoreValues(const QJsonObject &snapshot);
+         void updateProfilesLov();
+ 
+         void sendDump(void);
+@@ -96,6 +99,7 @@ class Basemodule : public DBManager
+         OST::ModuleStatus mStatus;
+         QString mCurrentProfile = "default";
+         bool mCurrentProfileChanged = false;
++        void applyProfileValues(const QJsonObject &obj);
+ 
+     signals:
+         void moduleStatusRequest(void);
+diff --git a/src/moduleprocessproxy.cpp b/src/moduleprocessproxy.cpp
+index 9dc8833a..7b79ee6d 100644
+--- a/src/moduleprocessproxy.cpp
++++ b/src/moduleprocessproxy.cpp
+@@ -7,6 +7,9 @@
+ #include <QEventLoop>
+ #include <QDebug>
+ #include <QFileInfo>
++#include <QTemporaryFile>
++#include <QDir>
++#include <QFile>
+ 
+ // A worker asked to rest answers at once; longer means its event loop is held.
+ static const int REST_ANSWER_BOUND_MS = 30000;
+@@ -113,7 +116,22 @@ void ModuleProcessProxy::startWorker(bool resume)
+          << ("--webroot=" + _webroot)
+          << ("--dbpath=" + _dbPath)
+          << ("--minfree=" + QString::number(_minFreePercent));
+-    if (resume) args << "--module-worker-resume";
++    if (resume)
++    {
++        args << "--module-worker-resume";
++        if (!_restoreData.isEmpty())
++        {
++            QTemporaryFile file(QDir::tempPath() + "/ost-rest-XXXXXX");
++            file.setAutoRemove(false);
++            if (file.open())
++            {
++                file.write(QJsonDocument(_restoreData).toJson(QJsonDocument::Compact));
++                file.close();
++                _restoreFile = file.fileName();
++                args << ("--module-worker-restore=" + _restoreFile);
++            }
++        }
++    }
+     _process->start(_executablePath, args);
+ }
+ 
+@@ -213,6 +231,13 @@ QList<ModuleProcessProxy::PendingOrder> ModuleProcessProxy::takePendingOrders()
+     return orders;
+ }
+ 
++void ModuleProcessProxy::removeRestoreFile()
++{
++    if (_restoreFile.isEmpty()) return;
++    QFile::remove(_restoreFile);
++    _restoreFile.clear();
++}
++
+ void ModuleProcessProxy::flushPendingOrders()
+ {
+     const QList<PendingOrder> orders = takePendingOrders();
+@@ -271,6 +296,7 @@ void ModuleProcessProxy::handleIncomingLine(const QByteArray &line)
+         if (obj["accepted"].toBool())
+         {
+             _lastDump = obj["dump"];
++            _restoreData = obj["restore"].toObject();
+             _restAccepted = true;
+             if (_pendingDumpLoop) _pendingDumpLoop->quit();
+             // The worker ends by itself; a stuck one is ended, the same two
+@@ -299,6 +325,7 @@ void ModuleProcessProxy::handleIncomingLine(const QByteArray &line)
+         {
+             _wakeGuard->stop();
+             _rest = RestState::Awake;
++            removeRestoreFile();
+             emit logMessage(OST::LogLevel::Info, "Module %1 is back: %2 ms to its registration, %3 ms to take its orders",
+                             {_name, _wakeRegisteredMs, _sinceWake.elapsed()}, _name);
+             flushPendingOrders();
+@@ -506,6 +533,7 @@ void ModuleProcessProxy::onProcessFinished(int exitCode, QProcess::ExitStatus ex
+     // already removed this proxy from its own bookkeeping by now. Self-
+     // delete here rather than make every caller of requestTerminate()
+     // juggle the lifetime of a QProcess that might still be finishing up.
++    removeRestoreFile();
+     if (_terminateRequested)
+     {
+         deleteLater();
+diff --git a/src/moduleprocessproxy.h b/src/moduleprocessproxy.h
+index a5a184ab..9dd06e67 100644
+--- a/src/moduleprocessproxy.h
++++ b/src/moduleprocessproxy.h
+@@ -174,6 +174,7 @@ class ModuleProcessProxy : public QObject
+         void enterResting();
+         void wake();
+         void flushPendingOrders();
++        void removeRestoreFile();
+         static bool isDroppedAtRest(const OST::ExtEvent &event);
+ 
+         QString _executablePath, _lib, _name, _label, _profile, _webroot, _dbPath;
+@@ -200,6 +201,10 @@ class ModuleProcessProxy : public QObject
+         QList<PendingOrder> _pending;
+         QElapsedTimer _sinceWake;
+         qint64 _wakeRegisteredMs = -1;
++        // The values the module left at its last rest; the file that hands them
++        // to the worker that comes back.
++        QJsonObject _restoreData;
++        QString _restoreFile;
+         // The last dump, what a DU reads while no worker can answer.
+         QJsonValue _lastDump;
+         QElapsedTimer _sinceRegistration;
+diff --git a/src/moduleworker.cpp b/src/moduleworker.cpp
+index d9311f9f..42cfa823 100644
+--- a/src/moduleworker.cpp
++++ b/src/moduleworker.cpp
+@@ -6,6 +6,7 @@
+ #include <QEventLoop>
+ #include <QTimer>
+ #include <QDebug>
++#include <QFile>
+ #include "modulejsondumper.h"
+ 
+ RemoteGlobalDatastore::RemoteGlobalDatastore(ModuleWorker *worker)
+@@ -83,6 +84,18 @@ bool ModuleWorker::start()
+     _mod->setObjectName(_name);
+     _mod->dbInit(_dbPath, _name);
+     _mod->loadProfile(_profile);
++    if (!_restorePath.isEmpty())
++    {
++        // Set by Controller as it wakes the module: the values posed and not
++        // saved survive a rest, over the profile just loaded.
++        QFile restore(_restorePath);
++        if (restore.open(QIODevice::ReadOnly))
++        {
++            _mod->restoreValues(QJsonDocument::fromJson(restore.readAll()).object());
++            restore.close();
++        }
++        QFile::remove(_restorePath);
++    }
+     _mod->updateProfilesLov();
+ 
+     connect(_mod, &Basemodule::moduleEvent, this, &ModuleWorker::onModuleEvent);
+@@ -190,7 +203,28 @@ void ModuleWorker::handleIncomingLine(const QByteArray &line)
+             return;
+         }
+         answer["accepted"] = true;
+-        answer["dump"] = OST::ModuleJsonDumper(OST::EvType::aa, QVariant(), nullptr, nullptr, nullptr, _mod);
++        const QJsonValue dump = OST::ModuleJsonDumper(OST::EvType::aa, QVariant(), nullptr, nullptr, nullptr, _mod);
++        answer["dump"] = dump;
++        // Its current values: a profile's, in saveProfile()'s shape, and those of
++        // the properties the pages write and no profile keeps (no grid among
++        // them: searches and lists of results, not values worth keeping).
++        QJsonObject restore;
++        restore["profile"] = OST::ModuleJsonDumper(OST::EvType::pr, QVariant(), nullptr, nullptr, nullptr, _mod);
++        restore["changed"] = _mod->getCurrentProfileChanged();
++        QJsonObject extra;
++        const QJsonObject properties = dump.toObject()["p"].toObject();
++        for (auto prop = properties.constBegin(); prop != properties.constEnd(); ++prop)
++        {
++            auto *base = _mod->getStore().value(prop.key(), nullptr);
++            if (!base || base->hasProfile() || base->permission() == OST::Permission::ReadOnly || base->hasGrid()) continue;
++            QJsonObject values;
++            const QJsonObject elements = prop.value().toObject()["e"].toObject();
++            for (auto elt = elements.constBegin(); elt != elements.constEnd(); ++elt)
++                values[elt.key()] = elt.value().toObject()["value"];
++            extra[prop.key()] = values;
++        }
++        restore["extra"] = extra;
++        answer["restore"] = restore;
+         sendEnvelope(answer);
+         _socket->flush();
+         _socket->waitForBytesWritten(1000);
+diff --git a/src/moduleworker.h b/src/moduleworker.h
+index 977086b6..95daa972 100644
+--- a/src/moduleworker.h
++++ b/src/moduleworker.h
+@@ -106,6 +106,8 @@ class ModuleWorker : public QObject
+         // Set before start() when the worker comes back from a rest: it says when
+         // it can take orders (ModuleWorker::start(), {"cmd":"ready"}).
+         void setResuming(bool resuming) { _resuming = resuming; }
++        // The file of the values it had when it went to rest, read then removed.
++        void setRestorePath(const QString &path) { _restorePath = path; }
+ 
+         // Issue #234 - called only by RemoteGlobalDatastore's own
+         // overrides. Sends the question to Controller over this
+@@ -150,6 +152,7 @@ class ModuleWorker : public QObject
+         Basemodule *_mod = nullptr;
+         QByteArray _recvBuffer;
+         bool _resuming = false;
++        QString _restorePath;
+         // Since the last order received or the last change of its state: how
+         // long the module has done nothing ({"cmd":"rest"}).
+         QElapsedTimer _sinceActivity;
+diff --git a/src/ostworker.cpp b/src/ostworker.cpp
+index 8c400bbb..f118d18a 100644
+--- a/src/ostworker.cpp
++++ b/src/ostworker.cpp
+@@ -37,6 +37,7 @@ static int hostModule(int &argc, char *argv[], const QCommandLineParser &args)
+         args.value("module-worker-socket")
+     );
+     worker.setResuming(args.isSet("module-worker-resume"));
++    worker.setRestorePath(args.value("module-worker-restore"));
+     if (!worker.start()) return 1;
+     return Application::exec();
+ }
+@@ -77,6 +78,7 @@ int main(int argc, char *argv[])
+         {"dbpath", "DB path", "dbpath"},
+         {"minfree", "Minimum free disk space before skipping image write (%, 0-99)", "minfree"},
+         {"module-worker-resume", "The worker comes back from a rest"},
++        {"module-worker-restore", "File of the values to restore", "module-worker-restore"},
+     });
+     if (!argParser.parse(cliArgs))
+     {
+-- 
+2.53.0
+

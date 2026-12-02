@@ -1,0 +1,25 @@
+# SOURCE: cyclops — 4_Firmware/actuator/Cargo.toml
+# AUTHOR: engineer
+# DATE: 2026-10-19
+# STATUS: active
+#
+# A brick of the kernel (ring 0, the workshop's `plans/anneaux-noyau.md`): the identification of
+# the mount's response to a step of the rate command — the matrix M, the pure delay, the spring
+# (κ, τ) by column and by direction, the drift — from the commands and the dated sky positions.
+# It computes and nothing else: no I/O, no clock, no thread, no global state. std only (rule 6 of
+# the note): what it needs (a Cholesky factorisation of at most 18 unknowns, the upper tail of a
+# χ² of even degree, erfc) is a few dozen lines of its own.
+
+[package]
+name = "cyclops-actuator"
+version = "0.1.0"
+description = "Identification of the mount's response to a rate step: gain matrix, delay, spring by column and direction, drift"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+
+[lints]
+workspace = true

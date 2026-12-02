@@ -1,0 +1,180 @@
+From 7e0b13a0f929558ec6c5e8d8dc477b036b4a707f Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Wed, 18 Nov 2026 10:54:50 +0100
+Subject: [PATCH] documentation: say what the core is, and where OST's tools
+ are
+
+Problem: the contract of a module does not say which libraries are the
+core, nor where the tools a module may call are, nor what a module must
+link to call one; and the guide says that the base and INDI libraries are
+all a module needs, which no longer holds for a module that calls a tool
+itself.
+
+Root cause: the tools were in the core's libraries until they moved to
+libosttools, which the page and the guide do not name.
+
+Fix: a section of the contract's page, the core and its tools, in the five
+languages: the core is Datastore, DBManager, Basemodule, the model and its
+utilities (libostbasemodule.so) and IndiModule (libostindimodule.so);
+OST's tools are in libosttools.so; the image members keep their
+declarations and load the tools at their first use, a module calling
+fileio's methods on _image linking nothing more; a module that calls a
+tool itself links libosttools.so; without it, a module's first image ends
+its worker. A row of "Where the guide says otherwise" for the building
+page. The guide itself is not changed, and no row of the tables of API
+moves.
+
+Verification: the bench's check of the contract (module_contract_doc.py)
+finds the three libraries named on each language's page, and every member
+classified as before. Without this patch, it fails on the three names, on
+every page.
+
+Rebased on 2579a243: the page says that findStars() and solveField()
+(6ed1fb94, a8e73100) read the frame's pixels through libosttools.so
+(L11.8), in the five languages.
+
+Lot: L11
+Depends on: L5.12 05-core-module-boundary/12-module-contract-documented.patch (the contract's page)
+Depends on: L11.8 11-build-and-links/08-image-code-out-of-the-core.patch (the image code out of the core)
+Depends on: L11.9 11-build-and-links/09-guide-logs-out-of-the-base.patch (the guide logs out of the base)
+---
+ documentation/content/dev/dev-module/contract.de.md | 9 +++++++++
+ documentation/content/dev/dev-module/contract.en.md | 9 +++++++++
+ documentation/content/dev/dev-module/contract.es.md | 9 +++++++++
+ documentation/content/dev/dev-module/contract.fr.md | 9 +++++++++
+ documentation/content/dev/dev-module/contract.it.md | 9 +++++++++
+ 5 files changed, 45 insertions(+)
+
+diff --git a/documentation/content/dev/dev-module/contract.de.md b/documentation/content/dev/dev-module/contract.de.md
+index d87ff51b..db425cdd 100644
+--- a/documentation/content/dev/dev-module/contract.de.md
++++ b/documentation/content/dev/dev-module/contract.de.md
+@@ -16,6 +16,14 @@ Die Einordnung der Member (API oder intern, unten) ist eine erste, aufgeschriebe
+ - **Ein Prozess pro Modul**, `ost-worker`, neben ostserver installiert: ostserver startet ihn für jedes Modul, das er lädt, und lädt selbst keine Modulbibliothek. Ohne `ost-worker` lädt kein Modul, und das Protokoll nennt den gesuchten Pfad. Nur der GlobalDatastore bleibt im Prozess von ostserver.
+ - **Die Anwendung dieses Prozesses** ist eine `QCoreApplication` für zehn der Module von OST, die nichts zeichnen, und eine `QGuiApplication` für jede andere Bibliothek, ein Modul außerhalb des Baums von OST eingeschlossen.
+ 
++## Der Kern und seine Werkzeuge
++
++- **Der Kern** ist das, wovon ein Modul abgeleitet ist und was es aufruft: `Datastore`, `DBManager`, `Basemodule`, das Modell der Eigenschaften und seine Hilfsmittel, in `libostbasemodule.so`, und `IndiModule`, in `libostindimodule.so`. Ein `Basemodule` linkt die erste, ein `IndiModule` beide ([Das eigene Modul bauen und integrieren]({{% relref "basics/building.de.md" %}})), und nichts weiter, solange es nur aufruft, was unten API ist.
++- **Die Werkzeuge von OST sind nicht im Kern**: `fileio` (die Dekodierung eines Bildes und seine Vorschau), `Stretch`, das Debayering (`bayer.h`), `dms` und die Protokolle des Guiders (`PHD2GuideLog`, `OSTGuideLog`, `OSTGuideLogAdvisor`) sind in **`libosttools.so`**, neben den beiden Bibliotheken des Kerns installiert, ihre Header dort, wo sie waren (`ost/fileio.h`, `ost/stretch.h`...). Ein Prozess, der kein Werkzeug benutzt, lädt sie nicht: ostserver und der Worker eines Moduls, das kein Bild aufnimmt.
++- **Die Bild-Member laden die Werkzeuge bei ihrer ersten Benutzung**: `_image`, `loadImageFromBlob()`, `loadImageFromFits()` und `onStretchModeChanged()` behalten ihre Deklarationen und was sie tun, aber ihr Code ist in `libosttools.so`, die der Kern lädt, wenn ein Modul zum ersten Mal einen von ihnen aufruft. Auch `findStars()` und `solveField()` lesen die Pixel des Bildes über sie. `refreshPreview()`, `giveMeAnImage()`, `giveMeAPreviewSwitch()` und `atomicSaveJpeg()` sind Code des Kerns. Die Methoden von `fileio` auf `_image` aufzurufen (`_image->ImgStats()`, `_image->getRawQImage()`...) ist ebenfalls eine Benutzung der API: das Modul linkt nichts weiter. Seine Bibliothek nennt dann den Code von `fileio`; mit `-z now` gelinkt, wie OST die eigenen linkt, wird sie erst geladen, wenn dieser Code geladen ist: ihr Worker lädt `libosttools.so` vor ihr.
++- **Ein Modul, das selbst ein Werkzeug aufruft, linkt `libosttools.so`**: ein eigenes `fileio` (`new fileio()`, ein `fileio` auf dem Stack), `Stretch`, das Debayering, `dms`, ein Guiding-Protokoll. Im Baum von OST tun es das INDI-Panel, dummy, der Stacker und der Guider.
++- **Ohne `libosttools.so` neben dem Kern** beendet das erste Bild eines Moduls seinen Worker, und das Protokoll nennt die Bibliothek, die nicht geladen werden konnte: ein Absturz.
++
+ ## Was ein Modul sieht
+ 
+ ### Sein Start, der Reihe nach
+@@ -225,5 +233,6 @@ Der Leitfaden wurde geschrieben, als die Module im Prozess von ostserver liefen.
+ | [Anatomie eines Moduls]({{% relref "basics/overview.de.md" %}}), « Die Ereigniskette » | wenn ein Client einen Wert schreibt, « ruft der Server » die drei Methoden der Reihe nach auf | ostserver leitet den Befehl an den Worker des Moduls weiter, der `onExternalEventRoot()` aufruft; die Kette selbst ist unverändert. Für ein ruhendes Modul wird der Befehl bis zu seiner Rückkehr behalten |
+ | [Der Typenkatalog]({{% relref "basics/types.de.md" %}}), der Kasten zu `getWebroot()` | « Der Controller ruft `setWebroot()` » erst nach dem Konstruktor auf | der Worker ruft es auf, nach dem Konstruktor: der Rat gilt. Eine Sonde ruft es nie auf |
+ | [Master/Slave-Beziehung]({{% relref "basics/master-slave.de.md" %}}), ihr letzter Kasten | « Der Controller verteilt das Ereignis jedes beliebigen Moduls an alle geladenen Module — es gibt kein explizites Abonnement zu setzen » | die Ereignisse erreichen nur die Module, die `listenToOtherModules()` aufgerufen haben, und nie eine Listenänderung (`lc`); das Beispiel `HelloMaster` würde keines erhalten |
++| [Das eigene Modul bauen und integrieren]({{% relref "basics/building.de.md" %}}), « Für sich allein arbeiten » | `libostbasemodule.so` und `libostindimodule.so` sind alles, was ein Modul finden muss | sie sind es, für ein Modul, das nur die API aufruft, `_image` eingeschlossen; ein Modul, das selbst ein Werkzeug aufruft, linkt auch `libosttools.so` (oben, der Kern und seine Werkzeuge) |
+ | [Ein Bild aufnehmen]({{% relref "indi-modules/capture.de.md" %}}), « Die Aufnahme anfordern » | `requestCapture()` aktiviert den Empfang der BLOBs des Devices (`setBLOBMode(B_ALSO, ...)`) | ja, nur für diese Aufnahme: der Empfang schließt sich, wenn ihr Bild ankommt oder ihre Belichtung fehlschlägt, und die Bilder der Aufnahmen anderer Module erreichen das Modul nicht |
+ | [Ein Bild aufnehmen]({{% relref "indi-modules/capture.de.md" %}}), der Kasten zu `ImgStats()` | das `Focus`-Modul des Core analysiert seine Bilder « über seine eigene Instanz der Klasse `Solver` (`libs/solver.cpp`) » | es extrahiert seine Sterne mit `StarExtractor` (`libs/starextractor.cpp`, auf SEP); `Solver` ist nicht mehr in der Basisbibliothek, sondern in einer statischen Bibliothek des Builds von OST, die OST nicht installiert |
+diff --git a/documentation/content/dev/dev-module/contract.en.md b/documentation/content/dev/dev-module/contract.en.md
+index 64ee7e31..b4b6da12 100644
+--- a/documentation/content/dev/dev-module/contract.en.md
++++ b/documentation/content/dev/dev-module/contract.en.md
+@@ -16,6 +16,14 @@ The classification of the members (API or internal, below) is a first one, writt
+ - **One process per module**, `ost-worker`, installed beside ostserver: ostserver starts it for each module it loads, and loads no module library itself. Without `ost-worker`, no module loads, and the log names the path looked for. Only the GlobalDatastore stays in ostserver's process.
+ - **The application of that process** is a `QCoreApplication` for ten of OST's own modules, which draw nothing, and a `QGuiApplication` for any other library, a module outside OST's tree included.
+ 
++## The core and its tools
++
++- **The core** is what a module derives from and calls: `Datastore`, `DBManager`, `Basemodule`, the model of the properties and its utilities, in `libostbasemodule.so`, and `IndiModule`, in `libostindimodule.so`. A `Basemodule` links the first, an `IndiModule` both ([Building and integrating your module]({{% relref "basics/building.en.md" %}})), and nothing more as long as it calls only what is API below.
++- **OST's tools are not in the core**: `fileio` (the decoding of a frame and its preview), `Stretch`, the debayer (`bayer.h`), `dms`, and the guider's logs (`PHD2GuideLog`, `OSTGuideLog`, `OSTGuideLogAdvisor`) are in **`libosttools.so`**, installed beside the core's two libraries, their headers where they were (`ost/fileio.h`, `ost/stretch.h`...). A process that uses no tool does not load it: ostserver, and the worker of a module that takes no image.
++- **The image members load the tools at their first use**: `_image`, `loadImageFromBlob()`, `loadImageFromFits()` and `onStretchModeChanged()` keep their declarations and what they do, but their code is in `libosttools.so`, which the core loads the first time a module calls one of them. `findStars()` and `solveField()` read the frame's pixels through it too. `refreshPreview()`, `giveMeAnImage()`, `giveMeAPreviewSwitch()` and `atomicSaveJpeg()` are the core's own code. Calling `fileio`'s methods on `_image` (`_image->ImgStats()`, `_image->getRawQImage()`...) is using the API too: the module links nothing more. Its library then names `fileio`'s code; linked with `-z now`, as OST links its own, it is loaded only once that code is: its worker loads `libosttools.so` before it.
++- **A module that calls a tool itself links `libosttools.so`**: a `fileio` of its own (`new fileio()`, a `fileio` on the stack), `Stretch`, the debayer, `dms`, a guide log. In OST's tree, the INDI panel, dummy, the stacker and the guider do.
++- **Without `libosttools.so` beside the core**, a module's first image ends its worker, the log naming the library that could not be loaded: a fall.
++
+ ## What a module sees
+ 
+ ### Its start, in order
+@@ -225,5 +233,6 @@ The guide was written when the modules ran in ostserver's process. These lines n
+ | [Anatomy of a module]({{% relref "basics/overview.en.md" %}}), « The event chain » | when a client writes a value, « the server calls » the three methods in order | ostserver relays the order to the module's worker, which calls `onExternalEventRoot()`; the chain itself is unchanged. To a module at rest, the order is kept until it is back |
+ | [The type catalog]({{% relref "basics/types.en.md" %}}), the box on `getWebroot()` | « The controller only calls `setWebroot()` » after the constructor | the worker calls it, after the constructor: the advice holds. A probe never calls it |
+ | [Master/slave relationship]({{% relref "basics/master-slave.en.md" %}}), its last box | « The controller broadcasts the event of any module to all loaded modules — there is no explicit subscription to set up » | the events reach only the modules that called `listenToOtherModules()`, and never a list change (`lc`); the example `HelloMaster` would receive none |
++| [Building and integrating your module]({{% relref "basics/building.en.md" %}}), « Working on your own » | `libostbasemodule.so` and `libostindimodule.so` are all a module needs to find | they are, for a module that calls only the API, `_image` included; one that calls a tool itself links `libosttools.so` too (above, the core and its tools) |
+ | [Capturing an image]({{% relref "indi-modules/capture.en.md" %}}), « Requesting the capture » | `requestCapture()` enables the reception of the device's BLOBs (`setBLOBMode(B_ALSO, ...)`) | it does, for that capture only: the reception closes when its image arrives or its exposure fails, and the images of other modules' captures do not reach the module |
+ | [Capturing an image]({{% relref "indi-modules/capture.en.md" %}}), the box on `ImgStats()` | the core `Focus` module analyses its images « through its own instance of the `Solver` class (`libs/solver.cpp`) » | it extracts its stars with `StarExtractor` (`libs/starextractor.cpp`, on SEP); `Solver` is no longer in the base library, but in a static library of OST's build, which OST does not install |
+diff --git a/documentation/content/dev/dev-module/contract.es.md b/documentation/content/dev/dev-module/contract.es.md
+index 3031aa1f..45a67e85 100644
+--- a/documentation/content/dev/dev-module/contract.es.md
++++ b/documentation/content/dev/dev-module/contract.es.md
+@@ -16,6 +16,14 @@ La clasificación de los miembros (API o interno, más abajo) es una primera cla
+ - **Un proceso por módulo**, `ost-worker`, instalado junto a ostserver: ostserver lo inicia para cada módulo que carga, y no carga él mismo ninguna biblioteca de módulo. Sin `ost-worker`, ningún módulo se carga, y el registro nombra la ruta buscada. Solo el GlobalDatastore queda en el proceso de ostserver.
+ - **La aplicación de ese proceso** es una `QCoreApplication` para diez de los módulos de OST, que no dibujan nada, y una `QGuiApplication` para cualquier otra biblioteca, incluido un módulo fuera del árbol de OST.
+ 
++## El núcleo y sus herramientas
++
++- **El núcleo** es aquello de lo que un módulo deriva y lo que llama: `Datastore`, `DBManager`, `Basemodule`, el modelo de las propiedades y sus utilidades, en `libostbasemodule.so`, e `IndiModule`, en `libostindimodule.so`. Un `Basemodule` enlaza la primera, un `IndiModule` ambas ([Compilar e integrar su módulo]({{% relref "basics/building.es.md" %}})), y nada más mientras solo llame a lo que es API más abajo.
++- **Las herramientas de OST no están en el núcleo**: `fileio` (la decodificación de un fotograma y su vista previa), `Stretch`, el debayer (`bayer.h`), `dms` y los registros del guiador (`PHD2GuideLog`, `OSTGuideLog`, `OSTGuideLogAdvisor`) están en **`libosttools.so`**, instalada junto a las dos bibliotecas del núcleo, sus cabeceras donde estaban (`ost/fileio.h`, `ost/stretch.h`...). Un proceso que no usa ninguna herramienta no la carga: ostserver, y el worker de un módulo que no toma ninguna imagen.
++- **Los miembros de imagen cargan las herramientas en su primer uso**: `_image`, `loadImageFromBlob()`, `loadImageFromFits()` y `onStretchModeChanged()` conservan sus declaraciones y lo que hacen, pero su código está en `libosttools.so`, que el núcleo carga la primera vez que un módulo llama a uno de ellos. `findStars()` y `solveField()` también leen por ella los píxeles de la imagen. `refreshPreview()`, `giveMeAnImage()`, `giveMeAPreviewSwitch()` y `atomicSaveJpeg()` son código del núcleo. Llamar a los métodos de `fileio` sobre `_image` (`_image->ImgStats()`, `_image->getRawQImage()`...) también es un uso de la API: el módulo no enlaza nada más. Su biblioteca nombra entonces el código de `fileio`; enlazada con `-z now`, como OST enlaza las suyas, solo se carga una vez cargado ese código: su worker carga `libosttools.so` antes que ella.
++- **Un módulo que llama él mismo a una herramienta enlaza `libosttools.so`**: un `fileio` propio (`new fileio()`, un `fileio` en la pila), `Stretch`, el debayer, `dms`, un registro de guiado. En el árbol de OST, lo hacen el panel INDI, dummy, el stacker y el guiador.
++- **Sin `libosttools.so` junto al núcleo**, la primera imagen de un módulo termina su worker, y el registro nombra la biblioteca que no pudo cargarse: una caída.
++
+ ## Lo que un módulo ve
+ 
+ ### Su arranque, en orden
+@@ -225,5 +233,6 @@ La guía se escribió cuando los módulos se ejecutaban en el proceso de ostserv
+ | [Anatomía de un módulo]({{% relref "basics/overview.es.md" %}}), « La cadena de eventos » | cuando un cliente escribe un valor, « el servidor llama » a los tres métodos en orden | ostserver transmite la orden al worker del módulo, que llama a `onExternalEventRoot()`; la cadena misma no cambia. Para un módulo en reposo, la orden se guarda hasta su vuelta |
+ | [El catálogo de tipos]({{% relref "basics/types.es.md" %}}), el recuadro sobre `getWebroot()` | « El controlador solo llama a `setWebroot()` » después del constructor | lo llama el worker, después del constructor: el consejo se mantiene. Una sonda nunca lo llama |
+ | [Relación maestro/esclavo]({{% relref "basics/master-slave.es.md" %}}), su último recuadro | « El controlador difunde el evento de cualquier módulo a todos los módulos cargados — no existe ninguna suscripción explícita que hacer » | los eventos solo llegan a los módulos que llamaron a `listenToOtherModules()`, y nunca un cambio de lista (`lc`); el ejemplo `HelloMaster` no recibiría ninguno |
++| [Compilar e integrar su módulo]({{% relref "basics/building.es.md" %}}), « Trabajar por su cuenta » | `libostbasemodule.so` y `libostindimodule.so` son todo lo que un módulo necesita encontrar | lo son, para un módulo que solo llama a la API, `_image` incluido; un módulo que llama él mismo a una herramienta enlaza también `libosttools.so` (más arriba, el núcleo y sus herramientas) |
+ | [Capturar una imagen]({{% relref "indi-modules/capture.es.md" %}}), « Solicitar la captura » | `requestCapture()` activa la recepción de los BLOBs del device (`setBLOBMode(B_ALSO, ...)`) | sí, solo para esa captura: la recepción se cierra cuando llega su imagen o falla su exposición, y las imágenes de las capturas de otros módulos no llegan al módulo |
+ | [Capturar una imagen]({{% relref "indi-modules/capture.es.md" %}}), el recuadro sobre `ImgStats()` | el módulo `Focus` del core analiza sus imágenes « mediante su propia instancia de la clase `Solver` (`libs/solver.cpp`) » | extrae sus estrellas con `StarExtractor` (`libs/starextractor.cpp`, sobre SEP); `Solver` ya no está en la biblioteca base, sino en una biblioteca estática de la compilación de OST, que OST no instala |
+diff --git a/documentation/content/dev/dev-module/contract.fr.md b/documentation/content/dev/dev-module/contract.fr.md
+index fb94f606..bfc7bfbe 100644
+--- a/documentation/content/dev/dev-module/contract.fr.md
++++ b/documentation/content/dev/dev-module/contract.fr.md
+@@ -16,6 +16,14 @@ La classification des membres (API ou interne, plus bas) est une première class
+ - **Un processus par module**, `ost-worker`, installé à côté d'ostserver : ostserver le démarre pour chaque module qu'il charge, et ne charge lui-même aucune bibliothèque de module. Sans `ost-worker`, aucun module ne se charge, et le journal nomme le chemin cherché. Seul le GlobalDatastore reste dans le processus d'ostserver.
+ - **L'application de ce processus** est une `QCoreApplication` pour dix des modules d'OST, qui ne dessinent rien, et une `QGuiApplication` pour toute autre bibliothèque, un module hors de l'arbre d'OST compris.
+ 
++## Le cœur et ses outils
++
++- **Le cœur** est ce dont un module dérive et ce qu'il appelle : `Datastore`, `DBManager`, `Basemodule`, le modèle des propriétés et ses utilitaires, dans `libostbasemodule.so`, et `IndiModule`, dans `libostindimodule.so`. Un `Basemodule` lie la première, un `IndiModule` les deux ([Builder et intégrer son module]({{% relref "basics/building.fr.md" %}})), et rien de plus tant qu'il n'appelle que ce qui est API ci-dessous.
++- **Les outils d'OST ne sont pas dans le cœur** : `fileio` (le décodage d'une trame et son aperçu), `Stretch`, le débayer (`bayer.h`), `dms`, et les journaux du guideur (`PHD2GuideLog`, `OSTGuideLog`, `OSTGuideLogAdvisor`) sont dans **`libosttools.so`**, installée à côté des deux bibliothèques du cœur, leurs en-têtes là où ils étaient (`ost/fileio.h`, `ost/stretch.h`...). Un processus qui n'utilise aucun outil ne la charge pas : ostserver, et le worker d'un module qui ne prend aucune image.
++- **Les membres d'image chargent les outils à leur premier usage** : `_image`, `loadImageFromBlob()`, `loadImageFromFits()` et `onStretchModeChanged()` gardent leurs déclarations et ce qu'ils font, mais leur code est dans `libosttools.so`, que le cœur charge la première fois qu'un module appelle l'un d'eux. `findStars()` et `solveField()` y lisent aussi les pixels de l'image. `refreshPreview()`, `giveMeAnImage()`, `giveMeAPreviewSwitch()` et `atomicSaveJpeg()` sont du code du cœur. Appeler les méthodes de `fileio` sur `_image` (`_image->ImgStats()`, `_image->getRawQImage()`...) est aussi un usage de l'API : le module ne lie rien de plus. Sa bibliothèque nomme alors le code de `fileio` ; liée en `-z now`, comme OST lie les siennes, elle ne se charge qu'une fois ce code chargé : son worker charge `libosttools.so` avant elle.
++- **Un module qui appelle lui-même un outil lie `libosttools.so`** : un `fileio` à lui (`new fileio()`, un `fileio` sur la pile), `Stretch`, le débayer, `dms`, un journal de guidage. Dans l'arbre d'OST, le panneau INDI, dummy, le stacker et le guideur le font.
++- **Sans `libosttools.so` à côté du cœur**, la première image d'un module termine son worker, le journal nommant la bibliothèque qui n'a pu être chargée : une chute.
++
+ ## Ce qu'un module voit
+ 
+ ### Son démarrage, dans l'ordre
+@@ -225,5 +233,6 @@ Le guide a été écrit quand les modules tournaient dans le processus d'ostserv
+ | [Anatomie d'un module]({{% relref "basics/overview.fr.md" %}}), « La chaîne d'événements » | quand un client écrit une valeur, « le serveur appelle » les trois méthodes dans l'ordre | ostserver relaie l'ordre au worker du module, qui appelle `onExternalEventRoot()` ; la chaîne elle-même est inchangée. Pour un module au repos, l'ordre est gardé jusqu'à son retour |
+ | [Le catalogue des types]({{% relref "basics/types.fr.md" %}}), l'encadré sur `getWebroot()` | « Le contrôleur n'appelle `setWebroot()` » qu'après le constructeur | le worker l'appelle, après le constructeur : le conseil tient. Une sonde ne l'appelle jamais |
+ | [Relation maître/esclave]({{% relref "basics/master-slave.fr.md" %}}), son dernier encadré | « Le contrôleur diffuse l'événement de n'importe quel module à tous les modules chargés — il n'existe aucun abonnement explicite à faire » | les événements n'atteignent que les modules qui ont appelé `listenToOtherModules()`, et jamais un changement de liste (`lc`) ; l'exemple `HelloMaster` n'en recevrait aucun |
++| [Builder et intégrer son module]({{% relref "basics/building.fr.md" %}}), « Travailler dans son coin » | `libostbasemodule.so` et `libostindimodule.so` sont tout ce qu'un module a besoin de trouver | elles le sont, pour un module qui n'appelle que l'API, `_image` compris ; un module qui appelle lui-même un outil lie aussi `libosttools.so` (ci-dessus, le cœur et ses outils) |
+ | [Capturer une image]({{% relref "indi-modules/capture.fr.md" %}}), « Demander la capture » | `requestCapture()` active la réception des BLOBs du device (`setBLOBMode(B_ALSO, ...)`) | oui, pour cette capture seulement : la réception se ferme quand son image arrive ou que sa pose échoue, et les images des captures des autres modules n'atteignent pas le module |
+ | [Capturer une image]({{% relref "indi-modules/capture.fr.md" %}}), l'encadré sur `ImgStats()` | le module `Focus` du core analyse ses images « via sa propre instance de la classe `Solver` (`libs/solver.cpp`) » | il extrait ses étoiles avec `StarExtractor` (`libs/starextractor.cpp`, sur SEP) ; `Solver` n'est plus dans la bibliothèque de base, mais dans une bibliothèque statique de la construction d'OST, qu'OST n'installe pas |
+diff --git a/documentation/content/dev/dev-module/contract.it.md b/documentation/content/dev/dev-module/contract.it.md
+index 91d8f132..605ed384 100644
+--- a/documentation/content/dev/dev-module/contract.it.md
++++ b/documentation/content/dev/dev-module/contract.it.md
+@@ -16,6 +16,14 @@ La classificazione dei membri (API o interno, più sotto) è una prima classific
+ - **Un processo per modulo**, `ost-worker`, installato accanto a ostserver: ostserver lo avvia per ogni modulo che carica, e non carica esso stesso alcuna libreria di modulo. Senza `ost-worker`, nessun modulo si carica, e il log nomina il percorso cercato. Solo il GlobalDatastore resta nel processo di ostserver.
+ - **L'applicazione di quel processo** è una `QCoreApplication` per dieci dei moduli di OST, che non disegnano nulla, e una `QGuiApplication` per qualsiasi altra libreria, compreso un modulo fuori dall'albero di OST.
+ 
++## Il nucleo e i suoi strumenti
++
++- **Il nucleo** è ciò da cui un modulo deriva e ciò che chiama: `Datastore`, `DBManager`, `Basemodule`, il modello delle proprietà e le sue utilità, in `libostbasemodule.so`, e `IndiModule`, in `libostindimodule.so`. Un `Basemodule` linka la prima, un `IndiModule` entrambe ([Build e integrare il proprio modulo]({{% relref "basics/building.it.md" %}})), e nient'altro finché chiama solo ciò che è API qui sotto.
++- **Gli strumenti di OST non sono nel nucleo**: `fileio` (la decodifica di un fotogramma e la sua anteprima), `Stretch`, il debayer (`bayer.h`), `dms` e i log del guider (`PHD2GuideLog`, `OSTGuideLog`, `OSTGuideLogAdvisor`) sono in **`libosttools.so`**, installata accanto alle due librerie del nucleo, i loro header dove erano (`ost/fileio.h`, `ost/stretch.h`...). Un processo che non usa alcuno strumento non la carica: ostserver, e il worker di un modulo che non prende alcuna immagine.
++- **I membri immagine caricano gli strumenti al loro primo uso**: `_image`, `loadImageFromBlob()`, `loadImageFromFits()` e `onStretchModeChanged()` mantengono le loro dichiarazioni e ciò che fanno, ma il loro codice è in `libosttools.so`, che il nucleo carica la prima volta che un modulo chiama uno di essi. Anche `findStars()` e `solveField()` leggono attraverso di essa i pixel dell'immagine. `refreshPreview()`, `giveMeAnImage()`, `giveMeAPreviewSwitch()` e `atomicSaveJpeg()` sono codice del nucleo. Chiamare i metodi di `fileio` su `_image` (`_image->ImgStats()`, `_image->getRawQImage()`...) è anch'esso un uso dell'API: il modulo non linka nient'altro. La sua libreria nomina allora il codice di `fileio`; linkata con `-z now`, come OST linka le proprie, si carica solo una volta caricato quel codice: il suo worker carica `libosttools.so` prima di essa.
++- **Un modulo che chiama esso stesso uno strumento linka `libosttools.so`**: un `fileio` proprio (`new fileio()`, un `fileio` sullo stack), `Stretch`, il debayer, `dms`, un log di guida. Nell'albero di OST, lo fanno il pannello INDI, dummy, lo stacker e il guider.
++- **Senza `libosttools.so` accanto al nucleo**, la prima immagine di un modulo termina il suo worker, e il log nomina la libreria che non è stato possibile caricare: una caduta.
++
+ ## Ciò che un modulo vede
+ 
+ ### Il suo avvio, in ordine
+@@ -225,5 +233,6 @@ La guida è stata scritta quando i moduli giravano nel processo di ostserver. Qu
+ | [Anatomia di un modulo]({{% relref "basics/overview.it.md" %}}), « La catena di eventi » | quando un client scrive un valore, « il server chiama » i tre metodi in ordine | ostserver inoltra l'ordine al worker del modulo, che chiama `onExternalEventRoot()`; la catena stessa è invariata. Per un modulo a riposo, l'ordine è tenuto fino al suo ritorno |
+ | [Il catalogo dei tipi]({{% relref "basics/types.it.md" %}}), il riquadro su `getWebroot()` | « Il controller chiama `setWebroot()` » solo dopo il costruttore | lo chiama il worker, dopo il costruttore: il consiglio vale. Una sonda non lo chiama mai |
+ | [Relazione master/slave]({{% relref "basics/master-slave.it.md" %}}), il suo ultimo riquadro | « Il controller diffonde l'evento di qualsiasi modulo a tutti i moduli caricati — non esiste alcuna sottoscrizione esplicita da fare » | gli eventi raggiungono solo i moduli che hanno chiamato `listenToOtherModules()`, e mai un cambio di lista (`lc`); l'esempio `HelloMaster` non ne riceverebbe nessuno |
++| [Build e integrare il proprio modulo]({{% relref "basics/building.it.md" %}}), « Lavorare per proprio conto » | `libostbasemodule.so` e `libostindimodule.so` sono tutto ciò che un modulo deve trovare | lo sono, per un modulo che chiama solo l'API, `_image` compreso; un modulo che chiama esso stesso uno strumento linka anche `libosttools.so` (sopra, il nucleo e i suoi strumenti) |
+ | [Catturare un'immagine]({{% relref "indi-modules/capture.it.md" %}}), « Richiedere la capture » | `requestCapture()` attiva la ricezione dei BLOB del device (`setBLOBMode(B_ALSO, ...)`) | sì, solo per quella cattura: la ricezione si chiude quando la sua immagine arriva o la sua posa fallisce, e le immagini delle catture degli altri moduli non raggiungono il modulo |
+ | [Catturare un'immagine]({{% relref "indi-modules/capture.it.md" %}}), il riquadro su `ImgStats()` | il modulo `Focus` del core analizza le sue immagini « tramite la propria istanza della classe `Solver` (`libs/solver.cpp`) » | estrae le sue stelle con `StarExtractor` (`libs/starextractor.cpp`, su SEP); `Solver` non è più nella libreria di base, ma in una libreria statica della compilazione di OST, che OST non installa |
+-- 
+2.53.0
+

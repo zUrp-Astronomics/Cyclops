@@ -1,0 +1,72 @@
+# files read (21 distinct, 23 Read calls)
+CMakeLists.txt
+documentation/content/dev/dev-client/client-messages.fr.md
+documentation/content/dev/dev-client/structure.fr.md
+documentation/content/dev/dev-module/_index.fr.md
+documentation/content/dev/dev-module/data.fr.md
+documentation/content/dev/dev-module/events.fr.md
+documentation/content/dev/dev-module/messages.fr.md
+documentation/content/dev/dev-module/new-module.fr.md
+documentation/content/dev/dev-module/pitfalls.fr.md
+documentation/content/dev/dev-module/properties.fr.md
+documentation/content/dev/dev-module/skeleton.fr.md
+libs/basemodule.cpp
+libs/indimodule.cpp
+libs/model/element/elementtemplate.h
+libs/model/property/propertymulti.cpp
+libs/utils/elementfactory.cpp
+src/modules/dummy/dummy.cpp
+src/modules/dummy/dummy.h
+src/modules/meteo/meteo.cpp
+src/modules/meteo/meteo.h
+src/modules/meteo/meteo.json
+# files named in Bash commands (31)
+.gitlab-ci.yml
+CHANGELOG.md
+CMakeLists.txt
+README.md
+buildme.sh
+documentation/content/dev/dev-client/server-messages.fr.md
+documentation/content/ostmodules/_index.fr.md
+front/js/render.js
+libs/basemodule.cpp
+libs/basemodule.h
+libs/basemodule.json
+libs/datastore.cpp
+libs/datastore.h
+libs/indimodule.cpp
+libs/indimodule.h
+libs/indimodule.json
+libs/model/element/common.h
+libs/model/element/elementbase.cpp
+libs/model/element/elementbase.h
+libs/model/element/elementfloat.h
+libs/model/element/elementtemplate.h
+libs/model/property/propertybase.cpp
+libs/model/property/propertybase.h
+libs/model/property/propertymulti.cpp
+libs/model/property/propertymulti.h
+libs/utils/elementjsondumper.cpp
+libs/utils/propertyfactory.cpp
+src/controller.cpp
+src/modules/dummy/dummy.json
+src/modules/meteo/meteo.qrc
+src/modules/monitor/monitor.cpp
+# greps (0)
+# globs (0)
+# bash commands (14)
+ls -la && find . -name '*.fr.md' | head -100 && find . -maxdepth 3 -type d -not -path './.git*' | head -100 && cat CLAUDE.md 2>/dev/null | head -50
+find src/modules/dummy src/modules/meteo src/modules/blindpec src/modules/stacker -type f | xargs wc -l; grep -n -i 'dummy\|meteo\|blindpec' CMakeLists.txt; grep -rn -il 'dummy' src --include=* -l | grep -v modules/dummy | head; grep -rn -il 'dummy' CI debian arch cmake .github .gitlab-ci.yml buildme.sh | head
+find libs src -maxdepth 3 -name 'basemodule*' -o -maxdepth 3 -name 'indimodule*' -o -maxdepth 3 -name 'datastore*'; grep -rn 'giveMeAnActions\|giveMeAState' libs src --include=*.cpp --include=*.h | head -30; grep -rn 'version' CMakeLists.txt | head -20; grep -n -i 'stackermodule\|ostdummy\|ostmeteo' -r debian arch cmake .gitlab-ci.yml CI buildme.sh install-latest-complete*.sh .github | head
+cd /home/dev/ost/libs && sed -n 830,905p basemodule.cpp; grep -n 'setStateEvent\|onExternalEventRoot\|OnExternalEvent\|onExternalEvent' basemodule.cpp basemodule.h indimodule.cpp indimodule.h; sed -n 1610,1650p indimodule.cpp; grep -n '"signals"' -A40 basemodule.json | head -5; cat basemodule.json | head -80; grep -n '^    "[a-z]*"\|^"[a-z]*"\|^        "[a-zA-Z]*": *{' indimodule.json | head -60
+cd /home/dev/ost/libs/model && ls element property; cat element/elementfloat.h 2>/dev/null; grep -n 'Float\|float' elementfactory.cpp element/*factory* propertyfactory.cpp 2>/dev/null | head -30; grep -rln 'ElementFloat' . | head; grep -rn 'autoupdate\|directedit\|"min"\|"max"' . | head -30
+cd /home/dev/ost/libs && grep -n 'setValue' -B2 -A22 model/element/elementtemplate.h | grep -n 'Numeric\|mMin\|mMax\|emit\|return' | head -30; grep -rn 'setElt\|setAll\|setState' model/property/propertymulti.cpp model/property/propertybase.cpp model/property/propertybase.h | head -20; grep -n 'bool PropertyMulti::setElt' -A45 model/property/propertymulti.cpp; grep -n 'void PropertyMulti::setAll\|bool PropertyMulti::setAll' -A40 model/property/propertymulti.cpp; grep -rn '"float"' -A28 *.cpp model/*.cpp | grep -n 'min\|max\|autoupdate\|directedit' | head; grep -n 'loadOstPropertiesFromFile' -A30 basemodule.cpp | head -70; grep -n 'getFloat' basemodule.h datastore.h
+cd /home/dev/ost/libs/model && ls; grep -rln 'directedit' /home/dev/ost/libs /home/dev/ost/src --include=*.cpp --include=*.h; grep -n '"min"\|"max"\|"format"\|directedit\|autoupdate\|hasprofile\|"rule"\|"permission"\|"order"\|"devcat"\|"group"' *.cpp | head -40; cd /home/dev/ost; grep -n 'include_directories\|AUTORCC\|AUTOMOC' CMakeLists.txt | sed -n 1,30p; sed -n 120,175p documentation/content/dev/dev-client/server-messages.fr.md; grep -n 'ModuleName\|libost\|toLower' src/controller.cpp | head -30; grep -rn 'Co-Authored' .git 2>/dev/null | head -1; grep -n '"statedescription"\|statedescription' -r src/modules/planner src/modules/sequencer | head
+cd /home/dev/ost; grep -rn -i 'isNull\|setNull\|nullable' libs/model/element/elementbase.h libs/model/element/elementbase.cpp libs/utils/*.cpp libs/model/property/*.cpp libs/basemodule.cpp src/modules --include=* | grep -v 'QString\|\.isNull()' | head -40; grep -n 'loadOstPropertiesFromFile' -A32 libs/datastore.cpp | head -90; grep -n 'autoupdate\|autoUpdate\|"rule"\|"permission"\|"hasprofile"\|"devcat"\|"group"\|"order"\|"label"' libs/utils/propertyfactory.cpp; grep -ln '"actions"' src/modules/*/*.json; grep -n '"actions"' -A12 src/modules/*/*.json | head -40; grep -n 'virtual\|Q_INIT' libs/indimodule.h | head -30; grep -n 'ee\b\|EvType::ee' libs/basemodule.cpp libs/datastore.cpp src/controller.cpp | head
+cd /home/dev/ost; grep -rn 'isNull()\|setNull(' libs/utils libs/model libs/basemodule.cpp libs/datastore.cpp src/modules | grep -v 'QString\|^libs/model/element/elementbase.h' | head -30; sed -n 40,135p libs/utils/elementjsondumper.cpp; grep -n 'onExternalEventIndi' -n libs/indimodule.cpp | head; awk 'NR>224 && NR<420 && /return (true|false);/ {print NR": "$0}' libs/indimodule.cpp | tail -8; grep -rn 'ElementUpdate::visit(ElementFloat' -A14 libs/; sed -n 80,130p libs/model/property/propertybase.cpp; sed -n 200,225p libs/utils/propertyfactory.cpp; sed -n 565,600p src/controller.cpp; grep -n 'OnEltEvent' -A30 libs/model/property/propertymulti.cpp | head -60; grep -n 'mAutoUpdate\|mDirectEdit' libs/model/property/propertybase.h libs/model/element/elementbase.h
+cd /home/dev/ost; sed -n 225,420p libs/indimodule.cpp | grep -n 'return\|^}' | tail -12; grep -n 'Q_CLEANUP\|Q_INIT' -r libs/*.cpp src/modules/*/*.cpp | head; sed -n 1,70p src/modules/dummy/dummy.json; grep -n 'onExternalEvent' src/modules/*/*.h | head -12; grep -n 'getModuleName\|getEltFloat\|getEltBool' libs/datastore.h libs/basemodule.h | head; cat src/modules/meteo/meteo.qrc; sed -n 1,30p documentation/content/ostmodules/_index.fr.md; grep -n -i 'meteo\|stacker' README.md debian/* | head; grep -n 'cmath' libs/*.h | head -3; grep -n '^## \|^### ' CHANGELOG.md | head -5
+cd /home/dev/ost; sed -n 318,335p libs/indimodule.cpp; grep -n 'bool getBool\|logError\|logInfo\|setMetadata\|declareFamily' libs/datastore.h libs/basemodule.h | head; grep -n 'void setElt\|bool *setElt\|enable\|setRule' libs/model/property/propertymulti.h libs/model/property/propertybase.h | head; sed -n 48,62p libs/model/property/propertybase.cpp; grep -rln --exclude-dir=node_modules --exclude-dir=themes --exclude=CHANGELOG.md -i 'ostmeteo\|libostmeteo' . 2>/dev/null; grep -rn '"type": *"float"' src/modules/*/*.json libs/*.json | grep -v '"min"' | head -5; grep -rn '\.min\b\|\.max\b\|\["min"\]\|\["max"\]' front/js front/UI2/js 2>/dev/null | grep -v 'Math\.\|\.min\.js' | head -10; grep -n 'onAfterInit' -A22 libs/indimodule.cpp | head -50; grep -n 'mGuard\|setStateEvent' src/modules/monitor/monitor.cpp | head
+cd /home/dev/ost; sed -n 296,307p libs/indimodule.cpp; sed -n 352,375p front/js/render.js
+cd /home/dev/ost; python3 -I -c "import json;d=json.load(open('src/modules/maxexposure/maxexposure.json'));print(list(d['p']))"; grep -n 'maxexposure' CMakeLists.txt; grep -n 'enum class SwitchsRule\|enum SwitchsRule\|SwitchsRule' libs/model/element/common.h | head -3; grep -n '"result"\|"telescope"' libs/*.json libs/*.cpp | head; grep -n 'class.*ExtEvent\|struct ExtEvent' -r libs | head -3; grep -n 'logMessage\|sendMessage' libs/datastore.h | head -3
+cd /home/dev/ost; grep -n 'singleShot\|2000\|OnTimer\|mTimer' libs/indimodule.cpp | head; grep -n '"indiatstart"' -A3 libs/indimodule.json; grep -rn 'libost' debian cmake/cpack arch | head; grep -n 'SwitchsRule\|Any\|AtMost' libs/model/property/propertymulti.h | sed -n 1,6p
+# outside the tree (0):

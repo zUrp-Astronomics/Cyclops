@@ -1,0 +1,192 @@
+From 0d8a63b54106e09db90e0b2b4865d2eb38a1561a Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Mon, 2 Nov 2026 12:29:54 +0100
+Subject: [PATCH] stacker: keep only the latest result for post-processing,
+ save and preview
+
+Problem: under frames that come faster than the stacker post-processes
+them, the session falls ever further behind. The save queue holds a
+full-size copy of the stack for each frame the save stage did not keep
+up with, and its memory grows with it; the module's thread re-reads the
+saved stack for the preview once per save, so that Stop, which waits
+behind those re-reads on the same thread, takes longer and longer to
+come.
+
+Root cause: StackWorker pushes a copy of the stack's result for every
+frame it stacks, and every queue between the stages is a FIFO that keeps
+them all; SaveWorker emits saveComplete for every save, a queued call of
+Stacker::onStackSaved() on the module's thread - the thread of the
+user's actions and of the watched folder - that re-reads the whole FITS,
+computes its statistics, stretches it and writes the JPEG.
+
+Fix: the post-process and save queues keep their latest item only:
+push() replaces an item not yet taken. Every frame is in the accumulator
+already; only intermediate results are skipped, as ALS purges its
+post-processing queue. SaveWorker announces a save on the module's
+thread one at a time: a save while an announce is pending skips its own,
+and the re-read it leads to reads the stack as it is when it runs, the
+latest saved. The pre-process and align+stack queues, which hold frames,
+are unchanged: no accepted frame is dropped.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository), the
+pass stacker:burst: the stacker on a watched folder, not aligned; 32
+frames of 3072 x 2048, one every 0.2 s, while the thread of its
+SaveWorker is held (ptrace: a save slower than the frames, as to a Pi's
+card); every frame stacked, the module's thread held while the save
+stage catches up for 3 s; then Stop as soon as the module's thread is
+let go. With this patch the post-process and save queues are at 1 at
+most, one re-read of the stack follows the hold, and Stop reaches "idle"
+0.05 s after it is sent (trial run 3909). Without it, the expectations
+stacker.burst.queues_within_bound and
+stacker.burst.stop_to_idle_within_bound fail, and only they (trial run
+3909): the save queue at 32 and the worker's resident memory at 954 MiB
+(246 MiB with the patch), 32 re-reads queued before Stop, Stop to "idle"
+in 1.99 s. The guard stacker.burst.stack_size_before_stop holds both
+ways: 32 frames accepted, the stack at 32 before the stop - no frame is
+skipped, only results. Proved on the base, stacked with the
+series, and with the other patches of L20 and L21.
+
+Rebased on 2579a243 without change.
+
+Lot: L21
+Depends on: none
+---
+ src/modules/stacker/saveworker.cpp | 16 +++++++++++++++-
+ src/modules/stacker/saveworker.h   |  7 ++++++-
+ src/modules/stacker/stacker.cpp    |  7 +++++++
+ src/modules/stacker/stackqueue.cpp | 10 ++++++++++
+ src/modules/stacker/stackqueue.h   | 10 ++++++++++
+ 5 files changed, 48 insertions(+), 2 deletions(-)
+
+diff --git a/src/modules/stacker/saveworker.cpp b/src/modules/stacker/saveworker.cpp
+index 1adc04dc..b1b3f134 100644
+--- a/src/modules/stacker/saveworker.cpp
++++ b/src/modules/stacker/saveworker.cpp
+@@ -76,6 +76,20 @@ QVariant SaveWorker::process(const QVariant &item)
+     }
+     ::rename(tempPath.toLocal8Bit().constData(), mDestinationPath.toLocal8Bit().constData());
+ 
+-    emit saveComplete(mDestinationPath);
++    // Announced on the module's thread, which re-reads the stack for
++    // its preview there - the thread the user's actions (Stop) and the
++    // watched folder's changes share. One announce at most is pending:
++    // a save while it is skips its own, and the re-read it leads to
++    // reads the stack as it is then, the latest saved. One re-read per
++    // save, under saves faster than re-reads, would leave that thread
++    // re-reading stacks long replaced while Stop waits behind them.
++    if (!mAnnouncePending.exchange(true))
++    {
++        QMetaObject::invokeMethod(this, [this]()
++        {
++            mAnnouncePending = false;
++            emit saveComplete(mDestinationPath);
++        }, Qt::QueuedConnection);
++    }
+     return item;
+ }
+diff --git a/src/modules/stacker/saveworker.h b/src/modules/stacker/saveworker.h
+index 38b09e8c..f6921b95 100644
+--- a/src/modules/stacker/saveworker.h
++++ b/src/modules/stacker/saveworker.h
+@@ -2,6 +2,7 @@
+ #define STACKER_SAVEWORKER_h_
+ 
+ #include "queueworker.h"
++#include <atomic>
+ 
+ // Save stage: writes the stack's linear result to FITS, overwriting
+ // the same file each time so it always reflects the current stack.
+@@ -24,13 +25,17 @@ class SaveWorker : public QueueWorker
+         // Emitted once the FITS is written - Stacker re-reads it on its
+         // own thread (loadFits() there gives stats/histogram/stretch
+         // via fileio::ImgStats()/getRawQImage(), the same pipeline
+-        // every other module already relies on).
++        // every other module already relies on). Emitted on that
++        // thread, one at a time (process()).
+         void saveComplete(QString path);
+ 
+     protected:
+         QVariant process(const QVariant &item) override;
+ 
+     private:
++        // A saveComplete is posted to the module's thread and has not
++        // been emitted yet (see process()).
++        std::atomic<bool> mAnnouncePending { false };
+         QString mDestinationPath;
+ };
+ 
+diff --git a/src/modules/stacker/stacker.cpp b/src/modules/stacker/stacker.cpp
+index e53acf1e..2eec23ed 100644
+--- a/src/modules/stacker/stacker.cpp
++++ b/src/modules/stacker/stacker.cpp
+@@ -65,6 +65,13 @@ Stacker::Stacker(QString name, QString label, QString profile, QVariantMap avail
+     mAlignStackQueue = new StackQueue(this);
+     mPostProcessQueue = new StackQueue(this);
+     mSaveQueue = new StackQueue(this);
++    // Post-process and save take results of the stack, not frames: a
++    // burst faster than they are skips intermediate results, never a
++    // frame (ALS purges its post-processing queue the same way). Without
++    // this, the save queue holds a full-size copy of the stack for each
++    // frame it could not keep up with.
++    mPostProcessQueue->setKeepLatestOnly(true);
++    mSaveQueue->setKeepLatestOnly(true);
+ 
+     // Pre-process, align+stack and save are real now (ingestion +
+     // decode, stacking without alignment yet, and writing the linear
+diff --git a/src/modules/stacker/stackqueue.cpp b/src/modules/stacker/stackqueue.cpp
+index 3b326d66..0312ef29 100644
+--- a/src/modules/stacker/stackqueue.cpp
++++ b/src/modules/stacker/stackqueue.cpp
+@@ -5,11 +5,21 @@ StackQueue::StackQueue(QObject *parent) : QObject(parent)
+ {
+ }
+ 
++void StackQueue::setKeepLatestOnly(bool latestOnly)
++{
++    QMutexLocker locker(&mMutex);
++    mLatestOnly = latestOnly;
++}
++
+ void StackQueue::push(const QVariant &item)
+ {
+     int newSize;
+     {
+         QMutexLocker locker(&mMutex);
++        if (mLatestOnly)
++        {
++            mItems.clear();
++        }
+         mItems.enqueue(item);
+         newSize = mItems.size();
+         mNotEmpty.wakeOne();
+diff --git a/src/modules/stacker/stackqueue.h b/src/modules/stacker/stackqueue.h
+index 10a9011b..26d66a19 100644
+--- a/src/modules/stacker/stackqueue.h
++++ b/src/modules/stacker/stackqueue.h
+@@ -17,6 +17,15 @@ class StackQueue : public QObject
+     public:
+         explicit StackQueue(QObject *parent = nullptr);
+ 
++        // A queue that keeps its latest item only: push() replaces an
++        // item not yet taken instead of queuing behind it. For the
++        // stages after align+stack, whose items are successive results
++        // of the same stack: every frame is already in the accumulator,
++        // and only the latest result is worth post-processing and
++        // saving - processing each in turn under a burst faster than
++        // those stages would only fall further behind.
++        void setKeepLatestOnly(bool latestOnly);
++
+         void push(const QVariant &item);
+ 
+         // Blocks until an item is available or stop() is called.
+@@ -43,6 +52,7 @@ class StackQueue : public QObject
+         void sizeChanged(int size);
+ 
+     private:
++        bool mLatestOnly = false;
+         QQueue<QVariant> mItems;
+         mutable QMutex mMutex;
+         QWaitCondition mNotEmpty;
+-- 
+2.53.0
+

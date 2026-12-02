@@ -1,0 +1,37 @@
+SOURCE: cyclops — 4_Firmware/shc_cyclops_teenastro/patches/0001-SH1106-on-the-HAT-SPI.patch
+AUTHOR: engineer
+DATE: 2026-10-16
+STATUS: active
+
+The first of the two changes made to the hand controller copied in ../upstream/ (commit efe66bd),
+decided by the human (ticket #100). It applies with `git apply -p1` from ../upstream/;
+../../ci/shc-upstream.sh checks that the copy is the upstream file plus the patches, and every
+other file the upstream file itself.
+
+Why. The hand controller builds its SH1106 on hardware I2C only (SmartController.cpp:47-49), the
+wiring of TeenAstro's own board. On Cyclops the screen is the Waveshare 1.3" OLED HAT's SH1106,
+wired from the factory on the Pi's SPI (SCLK GPIO 11, MOSI 10, CS 8 = CE0, DC 24, RST 25); the HAT
+is not rewired to I2C (the human ruled the hardware change out). No shim can do this instead: the
+constructor is chosen in this function, by name.
+
+What. One line of porting configuration: for OLED_SH1106, the SH1106 128x64 on 4-wire hardware SPI,
+with a full frame buffer (_F_) instead of one page (_1_). The class is Cyclops's
+(../shim/u8g2_ext_hat.h, included in this file by the Makefile, -include): U8g2ext has I2C classes
+only (u8g2_ext.h), which stays as it is. Its default pins are the HAT's. The full buffer is the one
+upstream says the catalogue needs (u8g2_ext.h:59: one draw pass instead of eight; the other two
+models already use it), and costs 1 KiB on a Pi. The hand controller's behaviour does not change:
+same menus, same frames to the mount; only the bus the screen hangs on.
+
+diff --git a/TeenAstroSHC/SmartController.cpp b/TeenAstroSHC/SmartController.cpp
+index 057d234..86a4554 100644
+--- a/TeenAstroSHC/SmartController.cpp
++++ b/TeenAstroSHC/SmartController.cpp
+@@ -45,7 +45,7 @@ void SmartHandController::setup(
+   switch (model)
+   {
+   case OLED_SH1106:
+-    display = new U8G2_EXT_SH1106_128X64_NONAME_1_HW_I2C(U8G2_R0);
++    display = new U8G2_EXT_SH1106_128X64_NONAME_F_4W_HW_SPI(U8G2_R0);
+     break;
+   case OLED_SSD1306:
+     display = new U8G2_EXT_SSD1306_128X64_NONAME_F_HW_I2C(U8G2_R0);

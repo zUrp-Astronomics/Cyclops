@@ -1,0 +1,102 @@
+From 49603978f32fed13c78008ccb0e6c5f925807ed0 Mon Sep 17 00:00:00 2001
+From: zUrp-Astronomics <>
+Date: Sun, 8 Nov 2026 13:37:13 +0100
+Subject: [PATCH 1/3] Stop linking OpenCV into the base module library (#258)
+
+ostbasemodule linked ${OpenCV_LIBS}, which a bare find_package(OpenCV)
+sets to every OpenCV module, for one function:
+laplacianVarianceSharpness() (libs/imagequality.cpp), the only code of
+the base that calls OpenCV, used by focus and the inspector. ostserver
+and every module link the base, so all of them carried OpenCV, and,
+linked with --no-as-needed as debian/rules does, every OpenCV module and
+what it pulls in.
+
+imagequality.cpp moves to a static library, ostimagequality, linked with
+OpenCV's core and imgproc, and linked by focus and the inspector. It is
+static because ostserver loads every libost*.so it finds as a module.
+ostbasemodule no longer links OpenCV and no longer installs
+imagequality.h, whose function has left libostbasemodule.
+
+find_package(OpenCV) and the stacker's link are left as they are.
+
+Changelog: changed
+---
+ CMakeLists.txt | 20 +++++++++++++++-----
+ 1 file changed, 15 insertions(+), 5 deletions(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index bf692367..079badfc 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -241,8 +241,6 @@ add_library(ostbasemodule SHARED
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/utils/elementupdate.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/solver.cpp
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/solver.h
+-    ${CMAKE_CURRENT_SOURCE_DIR}/libs/imagequality.cpp
+-    ${CMAKE_CURRENT_SOURCE_DIR}/libs/imagequality.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/fileio.cpp
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/fileio.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/phd2guidelog.cpp
+@@ -267,7 +265,6 @@ set(BASE_PUBLIC_HEADERS
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/dbmanager.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/basemodule.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/solver.h
+-    ${CMAKE_CURRENT_SOURCE_DIR}/libs/imagequality.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/fileio.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/phd2guidelog.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/phd2loganalyzer.h
+@@ -315,7 +312,6 @@ set(BASE_PUBLIC_HEADERS
+ )
+ set_target_properties(ostbasemodule PROPERTIES PUBLIC_HEADER "${BASE_PUBLIC_HEADERS}")
+ 
+-target_include_directories(ostbasemodule PRIVATE ${OpenCV_INCLUDE_DIRS})
+ target_link_libraries(ostbasemodule
+     Qt${QT_VERSION_MAJOR}::Core
+     Qt${QT_VERSION_MAJOR}::Concurrent
+@@ -324,7 +320,6 @@ target_link_libraries(ostbasemodule
+     ${STELLARSOLVER_LIBRARIES}
+     ${INDI_LIBRARIES} ${CFITSIO_LIBRARIES} ${NOVA_LIBRARIES}
+     ${GSL_LIBRARIES} ${ZLIB_LIBRARY}
+-    ${OpenCV_LIBS}
+     Threads::Threads
+     z
+ )
+@@ -360,6 +355,19 @@ add_dependencies(ostindimodule generate_version)
+ 
+ 
+ 
++# The sharpness of a frame by its Laplacian (libs/imagequality.cpp), the only
++# code of the base that calls OpenCV. A static library of its own, linked by
++# the two modules that use it, so that ostserver and the other modules do not
++# load OpenCV. Static, because ostserver loads every libost*.so it finds as a
++# module.
++add_library(ostimagequality STATIC
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/imagequality.cpp
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/imagequality.h
++)
++set_target_properties(ostimagequality PROPERTIES POSITION_INDEPENDENT_CODE ON)
++target_include_directories(ostimagequality PRIVATE ${OpenCV_INCLUDE_DIRS})
++target_link_libraries(ostimagequality PRIVATE opencv_core opencv_imgproc)
++
+ # Dummy module
+ #list (APPEND RESOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/modules/dummy/dummy.qrc)
+ #qt5_add_resources (RCC_SOURCES ${RESOURCES})
+@@ -406,6 +414,7 @@ add_library(ostfocus SHARED
+ )
+ target_link_libraries(ostfocus PRIVATE
+     ostindimodule
++    ostimagequality
+     Qt${QT_VERSION_MAJOR}::Core
+     Qt${QT_VERSION_MAJOR}::Concurrent
+     Qt${QT_VERSION_MAJOR}::Widgets
+@@ -482,6 +491,7 @@ add_library(ostinspector SHARED
+ target_include_directories(ostinspector PRIVATE ${OpenCV_INCLUDE_DIRS})
+ target_link_libraries(ostinspector PRIVATE
+     ostindimodule
++    ostimagequality
+     Qt${QT_VERSION_MAJOR}::Core
+     Qt${QT_VERSION_MAJOR}::Concurrent
+     Qt${QT_VERSION_MAJOR}::Widgets
+-- 
+2.53.0
+

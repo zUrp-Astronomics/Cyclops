@@ -1,0 +1,34 @@
+# SOURCE: cyclops — 4_Firmware/image/br2-external/package/rpi-libcamera/Config.in
+# AUTHOR: engineer
+# DATE: 2026-10-16 (the product image: 2026-10-16, #101; the hand controller's image too, #124: 2026-10-17)
+# STATUS: active
+
+config BR2_PACKAGE_RPI_LIBCAMERA
+	bool "rpi-libcamera"
+	depends on !BR2_PACKAGE_LIBCAMERA # the same library, the same files
+	depends on BR2_aarch64 || BR2_arm
+	depends on BR2_INSTALL_LIBSTDCPP
+	depends on BR2_TOOLCHAIN_HAS_THREADS
+	depends on BR2_TOOLCHAIN_GCC_AT_LEAST_10 # C++20
+	depends on !BR2_STATIC_LIBS # gnutls, the IPA modules
+	depends on BR2_USE_WCHAR # gnutls
+	depends on BR2_TOOLCHAIN_HEADERS_AT_LEAST_5_3 # clone3()
+	select BR2_PACKAGE_GNUTLS
+	select BR2_PACKAGE_LIBYAML
+	select BR2_PACKAGE_LIBEVENT # cam
+	help
+	  libcamera, Raspberry Pi's fork, at the tag pinned in
+	  rpi-libcamera.mk (the libcamera of Raspberry Pi OS trixie the
+	  Cyclops binaries are built for), in place of Buildroot's
+	  upstream libcamera: the rpi/vc4 pipeline and its IPA, with
+	  their sensor tuning files, and the cam tool. The Cyclops
+	  product image and the hand controller's image,
+	  4_Firmware/image/README.md.
+
+	  https://github.com/raspberrypi/libcamera
+
+comment "rpi-libcamera needs a toolchain w/ C++, threads, wchar, dynamic library, gcc >= 10, headers >= 5.3, and Buildroot's libcamera off"
+	depends on BR2_aarch64 || BR2_arm
+	depends on !BR2_INSTALL_LIBSTDCPP || !BR2_TOOLCHAIN_HAS_THREADS || \
+		!BR2_TOOLCHAIN_GCC_AT_LEAST_10 || BR2_STATIC_LIBS || !BR2_USE_WCHAR || \
+		!BR2_TOOLCHAIN_HEADERS_AT_LEAST_5_3 || BR2_PACKAGE_LIBCAMERA

@@ -1,0 +1,192 @@
+From 30bfbc7b0d5302d16ef5df6e04b6fb503ec6848e Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Mon, 2 Nov 2026 23:24:46 +0100
+Subject: [PATCH] cmake: link Qt Widgets to none of OST's targets
+
+Problem: as the Debian package links OST (--no-as-needed, debian/rules),
+ostserver and every module's worker load Qt Widgets, though no code of
+OST's calls it: ostserver runs a QGuiApplication.
+
+Root cause: every OST target names Qt::Widgets in its link list.
+
+Fix: Qt::Widgets leaves every link list; ostbasemodule links Qt::Gui
+instead, which its images (QImage, QPainter) call and which it had
+through Widgets.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository). Every
+library of OST still links what it calls (-Wl,-z,defs, ldd -r, trial run
+4014). As the bench builds (--as-needed), no process maps Qt Widgets
+once StellarSolver has left it (L13.1, L13.2); the link line of every
+OST target names it without this patch, which the expectation
+links.linked holds (build.ninja, trial run 4023); as the package
+links, every process mapped it before the lot, and after it only the
+workers of the modules that resolve and ostserver, which loads them at
+its start (trial run 4032). Proved on the base, stacked with the series,
+and alone on its dependencies.
+
+Rebased on 2579a243: ostindimodule's list keeps StellarSolver
+(L13.1); the module the base added, dofassistant (71099784), named
+Qt::Widgets and calls none of it: its line leaves too. As long as
+ostindimodule links StellarSolver, which links Qt Widgets publicly, every
+process that loads it maps Qt Widgets, until L13.8 (#615); the measures
+above are those of e2f899ba.
+
+Lot: L13
+Depends on: L13.5 13-extract-without-solving/05-stacker-sep-star-extractor.patch (the stacker's link line)
+Depends on: L13.6 13-extract-without-solving/06-phd2-log-analysis-out-of-the-base.patch (the base's link line)
+---
+ CMakeLists.txt | 19 +------------------
+ 1 file changed, 1 insertion(+), 18 deletions(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 506c3516..02f7808b 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -176,7 +176,6 @@ target_link_libraries(ostserver
+     ostindimodule
+     Qt${QT_VERSION_MAJOR}::Gui
+     Qt${QT_VERSION_MAJOR}::Core
+-    Qt${QT_VERSION_MAJOR}::Widgets
+     Qt${QT_VERSION_MAJOR}::Concurrent
+     Qt${QT_VERSION_MAJOR}::WebSockets
+     Qt${QT_VERSION_MAJOR}::Sql
+@@ -331,7 +330,7 @@ set_target_properties(ostbasemodule PROPERTIES PUBLIC_HEADER "${BASE_PUBLIC_HEAD
+ target_link_libraries(ostbasemodule
+     Qt${QT_VERSION_MAJOR}::Core
+     Qt${QT_VERSION_MAJOR}::Concurrent
+-    Qt${QT_VERSION_MAJOR}::Widgets
++    Qt${QT_VERSION_MAJOR}::Gui
+     Qt${QT_VERSION_MAJOR}::Sql
+     ${CFITSIO_LIBRARIES} ${NOVA_LIBRARIES}
+     ${ZLIB_LIBRARY}
+@@ -383,7 +382,6 @@ target_link_libraries(ostindimodule
+     indiclient
+     Qt${QT_VERSION_MAJOR}::Core
+     Qt${QT_VERSION_MAJOR}::Concurrent
+-    Qt${QT_VERSION_MAJOR}::Widgets
+     ${STELLARSOLVER_LIBRARIES}
+     ${INDI_LIBRARIES} ${CFITSIO_LIBRARIES} ${NOVA_LIBRARIES}
+     ${ZLIB_LIBRARY}
+@@ -458,7 +456,6 @@ target_link_libraries(ostdummy PRIVATE
+     ostsolver
+     Qt${QT_VERSION_MAJOR}::Core
+     Qt${QT_VERSION_MAJOR}::Concurrent
+-    Qt${QT_VERSION_MAJOR}::Widgets
+     Threads::Threads
+     z
+ )
+@@ -473,7 +470,6 @@ target_link_libraries(ostindipanel PRIVATE
+     ostindimodule
+     Qt${QT_VERSION_MAJOR}::Core
+     Qt${QT_VERSION_MAJOR}::Concurrent
+-    Qt${QT_VERSION_MAJOR}::Widgets
+     Threads::Threads
+     z
+ )
+@@ -494,7 +490,6 @@ target_link_libraries(ostfocus PRIVATE
+     ostimagequality
+     Qt${QT_VERSION_MAJOR}::Core
+     Qt${QT_VERSION_MAJOR}::Concurrent
+-    Qt${QT_VERSION_MAJOR}::Widgets
+     Qt${QT_VERSION_MAJOR}::Scxml
+     Qt${QT_VERSION_MAJOR}::StateMachine
+     Threads::Threads
+@@ -512,7 +507,6 @@ target_link_libraries(ostsequencer PRIVATE
+     ostindimodule
+     Qt${QT_VERSION_MAJOR}::Core
+     Qt${QT_VERSION_MAJOR}::Concurrent
+-    Qt${QT_VERSION_MAJOR}::Widgets
+     Qt${QT_VERSION_MAJOR}::Scxml
+     Threads::Threads
+     z
+@@ -529,7 +523,6 @@ target_link_libraries(ostdofassistant PRIVATE
+     ostindimodule
+     Qt${QT_VERSION_MAJOR}::Core
+     Qt${QT_VERSION_MAJOR}::Concurrent
+-    Qt${QT_VERSION_MAJOR}::Widgets
+     Threads::Threads
+     z
+ )
+@@ -548,7 +541,6 @@ target_link_libraries(ostguider PRIVATE
+     ostphd2loganalyzer
+     Qt${QT_VERSION_MAJOR}::Core
+     Qt${QT_VERSION_MAJOR}::Concurrent
+-    Qt${QT_VERSION_MAJOR}::Widgets
+     Qt${QT_VERSION_MAJOR}::StateMachine
+     Threads::Threads
+     z
+@@ -570,7 +562,6 @@ target_link_libraries(ostinspector PRIVATE
+     ostimagequality
+     Qt${QT_VERSION_MAJOR}::Core
+     Qt${QT_VERSION_MAJOR}::Concurrent
+-    Qt${QT_VERSION_MAJOR}::Widgets
+     Threads::Threads
+     ${OpenCV_LIBS}
+     z
+@@ -587,7 +578,6 @@ target_link_libraries(ostnavigator PRIVATE
+     ostindimodule
+     Qt${QT_VERSION_MAJOR}::Core
+     Qt${QT_VERSION_MAJOR}::Concurrent
+-    Qt${QT_VERSION_MAJOR}::Widgets
+     Threads::Threads
+     z
+ )
+@@ -603,7 +593,6 @@ target_link_libraries(ostallsky PRIVATE
+     ostindimodule
+     Qt${QT_VERSION_MAJOR}::Core
+     Qt${QT_VERSION_MAJOR}::Concurrent
+-    Qt${QT_VERSION_MAJOR}::Widgets
+     Threads::Threads
+     z
+ )
+@@ -619,7 +608,6 @@ target_link_libraries(ostplanner PRIVATE
+     ostindimodule
+     Qt${QT_VERSION_MAJOR}::Core
+     Qt${QT_VERSION_MAJOR}::Concurrent
+-    Qt${QT_VERSION_MAJOR}::Widgets
+     Threads::Threads
+     z
+ )
+@@ -638,7 +626,6 @@ target_link_libraries(ostpolar PRIVATE
+     ostindimodule
+     Qt${QT_VERSION_MAJOR}::Core
+     Qt${QT_VERSION_MAJOR}::Concurrent
+-    Qt${QT_VERSION_MAJOR}::Widgets
+     Qt${QT_VERSION_MAJOR}::StateMachine
+     Threads::Threads
+     z
+@@ -655,7 +642,6 @@ target_link_libraries(ostparkmanager PRIVATE
+     ostindimodule
+     Qt${QT_VERSION_MAJOR}::Core
+     Qt${QT_VERSION_MAJOR}::Concurrent
+-    Qt${QT_VERSION_MAJOR}::Widgets
+     Threads::Threads
+     z
+ )
+@@ -671,7 +657,6 @@ target_link_libraries(ostmonitor PRIVATE
+     ostindimodule
+     Qt${QT_VERSION_MAJOR}::Core
+     Qt${QT_VERSION_MAJOR}::Concurrent
+-    Qt${QT_VERSION_MAJOR}::Widgets
+     Threads::Threads
+     z
+ )
+@@ -687,7 +672,6 @@ target_link_libraries(ostmeteo PRIVATE
+     ostindimodule
+     Qt${QT_VERSION_MAJOR}::Core
+     Qt${QT_VERSION_MAJOR}::Concurrent
+-    Qt${QT_VERSION_MAJOR}::Widgets
+     Threads::Threads
+     z
+ )
+@@ -726,7 +710,6 @@ target_link_libraries(oststacker PRIVATE
+     ostextractor
+     Qt${QT_VERSION_MAJOR}::Core
+     Qt${QT_VERSION_MAJOR}::Concurrent
+-    Qt${QT_VERSION_MAJOR}::Widgets
+     Threads::Threads
+     ${OpenCV_LIBS}
+     z
+-- 
+2.53.0
+

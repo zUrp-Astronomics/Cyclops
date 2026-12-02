@@ -1,0 +1,157 @@
+From 87641cf613c32dfc42cd8a5b28a319ef4bb26115 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Thu, 12 Nov 2026 06:09:16 +0100
+Subject: [PATCH 3/9] stacker: debayer like ALS (bilinear), with a superpixel
+ option
+
+Problem: the stacker debayers through fileio::debayer(),
+DC1394_BAYER_METHOD_NEAREST at full resolution.
+
+Fix: the stacker debayers the corrected mosaic itself, as ALS does
+(processing.py, Debayer): cv::cvtColor bilinear with ALS's pattern rule
+(cv_debay = pattern[3] + pattern[2], COLOR_Bayer<cv_debay>2RGB), BAYERPAT
+read by cfitsio; OST_H1_DEBAYER=superpixel gives ALS's
+debayer_by_superpixel (R, the exact mean of the two G in float32, B per
+2 x 2 block). fileio and the other modules are untouched; XBAYROFF and
+YBAYROFF are ignored, as in ALS.
+
+Verification (m42, 2 frames/s, no alignment): bilinear 2.30 cores, 25.5 W
+(NEAREST 2.45 cores, 26.0 W); superpixel 0.62 cores, 13.9 W, RSS 0.41 GB
+(0.86 GB): everything downstream works on a quarter of the pixels.
+---
+ src/modules/stacker/ingestworker.cpp | 104 +++++++++++++++++++++++++--
+ 1 file changed, 100 insertions(+), 4 deletions(-)
+
+diff --git a/src/modules/stacker/ingestworker.cpp b/src/modules/stacker/ingestworker.cpp
+index 7946a80..11b1b3d 100644
+--- a/src/modules/stacker/ingestworker.cpp
++++ b/src/modules/stacker/ingestworker.cpp
+@@ -4,6 +4,8 @@
+ #include <opencv2/imgproc.hpp>
+ #include <QFileInfo>
+ #include <QThread>
++#include <fitsio.h>
++#include <cstdlib>
+ 
+ namespace
+ {
+@@ -83,6 +85,88 @@ bool rawMonoView(fileio &image, cv::Mat &outView, QString &error)
+ // warpAffine all expect/produce interleaved multi-channel Mats).
+ // SaveWorker converts back to planar at the one place it actually
+ // matters - writing the FITS back out.
++// linbench H1: the stacker's own debayering, ALS's (src/als/processing.py, Debayer):
++// cv::cvtColor's bilinear demosaic (ALS turbo, debayer=full), or the superpixel of
++// debayer_by_superpixel (ALS LUCKY), with OST_H1_DEBAYER=superpixel. It replaces
++// fileio::debayer()'s DC1394_BAYER_METHOD_NEAREST for this module only: fileio and the
++// other modules are untouched. The pattern is the frame's BAYERPAT, read here.
++QString readBayerPattern(const QString &path)
++{
++    fitsfile *fptr = nullptr;
++    int status = 0;
++    char value[FLEN_VALUE] = {0};
++    if (fits_open_file(&fptr, path.toLocal8Bit().constData(), READONLY, &status))
++    {
++        return QString();
++    }
++    fits_read_keyword(fptr, "BAYERPAT", value, nullptr, &status);
++    int closeStatus = 0;
++    fits_close_file(fptr, &closeStatus);
++    if (status)
++    {
++        return QString();
++    }
++    return QString(value).remove('\'').trimmed().toUpper();
++}
++
++bool debayerLikeAls(const cv::Mat &mosaic16, const QString &pattern, cv::Mat &out, QString &error)
++{
++    if (pattern.size() != 4)
++    {
++        error = QString("unsupported bayer pattern %1").arg(pattern);
++        return false;
++    }
++    if (qgetenv("OST_H1_DEBAYER") == "superpixel")
++    {
++        const int h = mosaic16.rows / 2, w = mosaic16.cols / 2;
++        cv::Mat r(h, w, CV_32F), g(h, w, CV_32F, cv::Scalar(0)), b(h, w, CV_32F);
++        for (int index = 0; index < 4; ++index)
++        {
++            const int dy = index / 2, dx = index % 2;
++            cv::Mat site(h, w, CV_32F);
++            for (int y = 0; y < h; ++y)
++            {
++                const uint16_t *row = mosaic16.ptr<uint16_t>(2 * y + dy);
++                float *dst = site.ptr<float>(y);
++                for (int x = 0; x < w; ++x)
++                {
++                    dst[x] = row[2 * x + dx];
++                }
++            }
++            const QChar color = pattern[index];
++            if (color == 'R')
++                site.copyTo(r);
++            else if (color == 'B')
++                site.copyTo(b);
++            else
++                g += site;
++        }
++        g *= 0.5f;  // the exact mean of the two greens, in float32 as ALS
++        cv::merge(std::vector<cv::Mat> {r, g, b}, out);
++        return true;
++    }
++    // ALS: cv_debay = bayer_pattern[3] + bayer_pattern[2], then cv2.COLOR_BAYER_<cv_debay>2RGB
++    const QString cvPattern = QString(pattern[3]) + pattern[2];
++    int code;
++    if (cvPattern == "BG")
++        code = cv::COLOR_BayerBG2RGB;
++    else if (cvPattern == "GB")
++        code = cv::COLOR_BayerGB2RGB;
++    else if (cvPattern == "RG")
++        code = cv::COLOR_BayerRG2RGB;
++    else if (cvPattern == "GR")
++        code = cv::COLOR_BayerGR2RGB;
++    else
++    {
++        error = QString("unsupported bayer pattern %1").arg(pattern);
++        return false;
++    }
++    cv::Mat rgb16;
++    cv::cvtColor(mosaic16, rgb16, code);
++    rgb16.convertTo(out, CV_32F);
++    return true;
++}
++
+ bool debayeredToLinearFloatMat(fileio &image, cv::Mat &outMat, QString &error)
+ {
+     FITSImage::Statistic stats = image.getStats();
+@@ -290,11 +374,23 @@ QVariant IngestWorker::process(const QVariant &item)
+         // fileio's own buffer (raw is a view over it) before it reads
+         // them.
+         work.convertTo(raw, raw.type());
+-        image.debayer();
+-        if (!debayeredToLinearFloatMat(image, frame.data, error))
++        const QString pattern = readBayerPattern(path);
++        if (raw.type() == CV_16U && !pattern.isEmpty())
+         {
+-            emit conversionFailed(path, error);
+-            return QVariant();
++            if (!debayerLikeAls(raw, pattern, frame.data, error))
++            {
++                emit conversionFailed(path, error);
++                return QVariant();
++            }
++        }
++        else
++        {
++            image.debayer();
++            if (!debayeredToLinearFloatMat(image, frame.data, error))
++            {
++                emit conversionFailed(path, error);
++                return QVariant();
++            }
+         }
+     }
+     else
+-- 
+2.53.0
+

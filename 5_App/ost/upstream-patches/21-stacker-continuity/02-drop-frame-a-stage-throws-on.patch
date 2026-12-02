@@ -1,0 +1,239 @@
+From 93e8748dfd37fcec3f8a443fcc145ae1ff77ffe7 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Mon, 2 Nov 2026 12:30:59 +0100
+Subject: [PATCH] stacker: drop a frame a stage throws on, and go on with the
+ next
+
+Problem: a frame on which a stage of the stacker throws ends the
+stacker's process, and with it the session and its stack: a session
+whose first frame is one pixel wide (a truncated or corrupt capture)
+makes OpenCV throw, and the module's worker aborts.
+
+Root cause: QueueWorker::run(), the loop of every stage, has no guard:
+an exception out of process() leaves QThread::run(), which is
+std::terminate(). The frame is a session's first: StackWorker caches it
+as the alignment reference of both backends, whatever the alignment's
+setting, and OpenCvFrameAligner's ORB builds its image pyramid down to a
+level 0 pixels wide, where cv::resize() asserts.
+
+Fix: QueueWorker::run() guards its loop: the item a stage threw on is
+dropped, the stage told (recoverFromFailure()), a line names the frame,
+its stage and what was thrown ("Dropped frame ... : its align+stack
+stage threw (...)"), and the stage goes on with the next item; an item
+is never processed twice. StackWorker clears the reference it took from
+a frame that threw before anything was stacked, so that the next frame
+becomes the session's reference.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository), the
+pass stacker:raise: the stacker on a watched folder; a session's first
+frame one pixel wide (1 x 600), then two frames of a star field. With
+this patch: "Dropped frame .../thin.fits : its align+stack stage threw
+(OpenCV(4.10.0) ./modules/imgproc/src/resize.cpp:4155: error:
+(-215:Assertion failed) inv_scale_x > 0 in function 'resize')", the
+module's worker keeps its pid, and stack size goes 0, 1, 2 (trial runs
+3902, 3906 and 3909). Without it, the expectations of stacker.raise
+fail, and only they (trial run 3906): "Module Stacker crashed (isolated
+worker process, exit code 6)", the module gone from the dump, nothing
+stacked after. Proved on the base, stacked with the series, and
+with the other patches of L20 and L21.
+
+Rebased on 2579a243 without change.
+
+Lot: L21
+Depends on: none
+---
+ src/modules/stacker/queueworker.cpp | 47 +++++++++++++++++++++++++++++
+ src/modules/stacker/queueworker.h   | 13 ++++++++
+ src/modules/stacker/stacker.cpp     | 13 ++++++++
+ src/modules/stacker/stacker.h       |  1 +
+ src/modules/stacker/stackworker.cpp | 12 ++++++++
+ src/modules/stacker/stackworker.h   |  1 +
+ 6 files changed, 87 insertions(+)
+
+diff --git a/src/modules/stacker/queueworker.cpp b/src/modules/stacker/queueworker.cpp
+index 09142975..ecfddfbf 100644
+--- a/src/modules/stacker/queueworker.cpp
++++ b/src/modules/stacker/queueworker.cpp
+@@ -1,5 +1,21 @@
+ #include "queueworker.h"
+ #include "stackqueue.h"
++#include "stackerframe.h"
++#include <exception>
++
++namespace
++{
++// What names an item in a line: a frame's file - its origin once
++// decoded, the path the pre-process stage takes before.
++QString describe(const QVariant &item)
++{
++    if (item.canConvert<StackerFrame>())
++    {
++        return item.value<StackerFrame>().origin;
++    }
++    return item.toString();
++}
++}
+ 
+ QueueWorker::QueueWorker(QString name, StackQueue *input, StackQueue *output, QObject *parent)
+     : QThread(parent), mName(name), mInput(input), mOutput(output)
+@@ -11,7 +27,37 @@ void QueueWorker::stopWorker()
+     mInput->stop();
+ }
+ 
++// An exception out of process() would end this thread, and with it the
++// whole process - QThread::run() throwing is std::terminate() - taking
++// the stack accumulated so far. The item it was thrown on is dropped
++// instead, with a line that names it, and the stage goes on with the
++// next one; an item is never processed twice.
+ void QueueWorker::run()
++{
++    for (;;)
++    {
++        QString reason;
++        try
++        {
++            serve();
++            return;
++        }
++        catch (const std::exception &e)
++        {
++            reason = QString::fromLocal8Bit(e.what()).simplified();
++        }
++        catch (...)
++        {
++            reason = "unknown exception";
++        }
++        recoverFromFailure();
++        emit idle();
++        emit itemDropped(describe(mInFlight), mName, reason);
++        mInFlight = QVariant();
++    }
++}
++
++void QueueWorker::serve()
+ {
+     for (;;)
+     {
+@@ -22,6 +68,7 @@ void QueueWorker::run()
+             break;
+         }
+ 
++        mInFlight = item;
+         emit busy();
+         QVariant result = process(item);
+         emit idle();
+diff --git a/src/modules/stacker/queueworker.h b/src/modules/stacker/queueworker.h
+index 29a3f8c2..e174a673 100644
+--- a/src/modules/stacker/queueworker.h
++++ b/src/modules/stacker/queueworker.h
+@@ -24,6 +24,9 @@ class QueueWorker : public QThread
+     signals:
+         void busy();
+         void idle();
++        // process() threw on an item, which is dropped (see run()):
++        // what names it (a frame's file), the stage, what was thrown.
++        void itemDropped(QString item, QString stage, QString reason);
+ 
+     protected:
+         void run() override;
+@@ -32,9 +35,19 @@ class QueueWorker : public QThread
+         // forwarding it to mOutput.
+         virtual QVariant process(const QVariant &item) = 0;
+ 
++        // Called on the worker's thread once process() has thrown on an
++        // item, which is dropped: a stage whose state the exception may
++        // have left half-updated puts it back. Nothing by default.
++        virtual void recoverFromFailure() {}
++
+         QString mName;
+ 
+     private:
++        // The loop of the stage, which run() guards.
++        void serve();
++
++        // The item being processed, to name it if process() throws.
++        QVariant mInFlight;
+         StackQueue *mInput;
+         StackQueue *mOutput;
+ };
+diff --git a/src/modules/stacker/stacker.cpp b/src/modules/stacker/stacker.cpp
+index 2eec23ed..94f1cc59 100644
+--- a/src/modules/stacker/stacker.cpp
++++ b/src/modules/stacker/stacker.cpp
+@@ -107,6 +107,14 @@ Stacker::Stacker(QString name, QString label, QString profile, QVariantMap avail
+     mPostProcessWorker->start();
+     mSaveWorker->start();
+ 
++    // A frame a stage threw on is dropped by that stage, which goes on
++    // with the next (QueueWorker::run()); said here.
++    for (QueueWorker *worker : std::initializer_list<QueueWorker *> {mPreProcessWorker, mAlignStackWorker,
++            mPostProcessWorker, mSaveWorker})
++    {
++        connect(worker, &QueueWorker::itemDropped, this, &Stacker::onItemDropped);
++    }
++
+     connect(&mFolderWatcher, &QFileSystemWatcher::directoryChanged, this, &Stacker::onFolderChanged);
+ 
+     applyAlignmentConfiguration();
+@@ -500,6 +508,11 @@ void Stacker::onConversionFailed(QString path, QString reason)
+     logWarning("Could not use frame %1 : %2", {path, reason});
+ }
+ 
++void Stacker::onItemDropped(QString item, QString stage, QString reason)
++{
++    logWarning("Dropped frame %1 : its %2 stage threw (%3)", {item, stage, reason});
++}
++
+ void Stacker::onStackSizeChanged(int size)
+ {
+     getEltInt("stack", "size")->setValue(size, true);
+diff --git a/src/modules/stacker/stacker.h b/src/modules/stacker/stacker.h
+index 5a827c47..425485a9 100644
+--- a/src/modules/stacker/stacker.h
++++ b/src/modules/stacker/stacker.h
+@@ -41,6 +41,7 @@ class MODULE_INIT Stacker : public IndiModule
+     private slots:
+         void onFolderChanged(const QString &path);
+         void onConversionFailed(QString path, QString reason);
++        void onItemDropped(QString item, QString stage, QString reason);
+         void onStackSizeChanged(int size);
+         // Re-reads the just-saved FITS through fileio and republishes
+         // image.image (stats + histogram) and the preview jpeg - the
+diff --git a/src/modules/stacker/stackworker.cpp b/src/modules/stacker/stackworker.cpp
+index 9a2bf2de..6c0bd190 100644
+--- a/src/modules/stacker/stackworker.cpp
++++ b/src/modules/stacker/stackworker.cpp
+@@ -33,6 +33,18 @@ void StackWorker::setAlignmentBackend(AlignmentBackend backend)
+     mAlignmentBackend = backend;
+ }
+ 
++void StackWorker::recoverFromFailure()
++{
++    // The frame that threw was to be the session's reference - nothing
++    // is stacked yet: the next frame takes its place. Kept, it would be
++    // the reference every next frame is checked and aligned against,
++    // without ever being in the stack.
++    if (mAccumulator.size() == 0)
++    {
++        mReferenceFrame = cv::Mat();
++    }
++}
++
+ QVariant StackWorker::process(const QVariant &item)
+ {
+     if (item.canConvert<StackResetSentinel>())
+diff --git a/src/modules/stacker/stackworker.h b/src/modules/stacker/stackworker.h
+index 5fa96b95..0d8eefe4 100644
+--- a/src/modules/stacker/stackworker.h
++++ b/src/modules/stacker/stackworker.h
+@@ -58,6 +58,7 @@ class StackWorker : public QueueWorker
+ 
+     protected:
+         QVariant process(const QVariant &item) override;
++        void recoverFromFailure() override;
+ 
+     private:
+         StackAccumulator mAccumulator;
+-- 
+2.53.0
+

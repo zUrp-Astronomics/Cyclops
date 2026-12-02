@@ -1,0 +1,83 @@
+From f6207ca2c52f0ee534db79acc5b30af85dcda5b1 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Thu, 5 Nov 2026 01:49:46 +0100
+Subject: [PATCH] worker: host a module that draws nothing under
+ QCoreApplication
+
+Problem: every module's worker constructs a QGuiApplication, which loads
+Qt's platform plugin (QT_QPA_PLATFORM, offscreen on a headless target) and
+what it maps, though most modules draw no text.
+
+Root cause: the host constructs the application the controller constructs,
+without looking at the module it hosts.
+
+Fix: the host constructs a QCoreApplication for the ten modules that neither
+call nor reach anything that needs a QGuiApplication: dofassistant, dummy, the
+INDI panel, meteo, the monitor, the navigator, parkmanager, the planner, the sequencer and
+the stacker. Without one, Qt's font database aborts the process at the first
+QPainter::drawText(): allsky, focus, the inspector and polar keep
+QGuiApplication; BlindPEC and the guider, which paint shapes without text,
+keep it too, in doubt, and so does a library the host does not know.
+
+Verification: the part links now reads Qt's platform plugin among each
+worker's watched libraries: mapped by the workers under QGuiApplication, by
+none of the others. The part workerhost has the inspector draw its HFR map
+(Inspector::OnSucessSEP(), QPainter::drawText()) in the host as delivered: put
+under QCoreApplication, its worker aborts on the font database, and the part
+fails.
+
+Rebased on 2579a243: the module the base added, dofassistant
+(71099784), draws nothing either (its frames saved as FITS and JPEG,
+no painter): it joins the list.
+
+Lot: L16
+Depends on: L16.1 16-thin-worker-host/01-worker-host.patch (the host)
+---
+ src/ostworker.cpp | 20 ++++++++++++++++++++
+ 1 file changed, 20 insertions(+)
+
+diff --git a/src/ostworker.cpp b/src/ostworker.cpp
+index 0c7c14b8..76798563 100644
+--- a/src/ostworker.cpp
++++ b/src/ostworker.cpp
+@@ -1,4 +1,5 @@
+ #include <QCommandLineParser>
++#include <QCoreApplication>
+ #include <QGuiApplication>
+ #include <QStringList>
+ #include <cstdio>
+@@ -39,6 +40,23 @@ static int hostModule(int &argc, char *argv[], const QCommandLineParser &args)
+     return Application::exec();
+ }
+ 
++// The libraries whose host constructs a QCoreApplication: neither they nor
++// what they call draw text, nor call anything else that needs a
++// QGuiApplication - without one, Qt's font database aborts the process
++// ("QFontDatabase: Must construct a QGuiApplication") at the first
++// QPainter::drawText(). QImage and its JPEG plugin do not need one. Any other
++// library keeps QGuiApplication: those that draw text (allsky, focus, the
++// inspector, polar), those that paint shapes without text and whose painting
++// no reading establishes as safe (BlindPEC, the guider), and a module outside
++// OST's tree, which nobody here has read.
++static bool needsNoGuiApplication(const QString &lib)
++{
++    static const QStringList libs = {"dofassistant", "dummy", "indipanel", "meteo", "monitor", "navigator", "parkmanager",
++                                     "planner", "sequencer", "stacker"
++                                    };
++    return libs.contains(lib.toLower());
++}
++
+ int main(int argc, char *argv[])
+ {
+     // Parsed before the application exists, as ost.cpp does and for the
+@@ -70,5 +88,7 @@ int main(int argc, char *argv[])
+         return 1;
+     }
+ 
++    if (needsNoGuiApplication(argParser.value("module-worker-lib")))
++        return hostModule<QCoreApplication>(argc, argv, argParser);
+     return hostModule<QGuiApplication>(argc, argv, argParser);
+ }
+-- 
+2.53.0
+

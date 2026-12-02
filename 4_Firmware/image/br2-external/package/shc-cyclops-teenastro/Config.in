@@ -1,0 +1,57 @@
+# SOURCE: cyclops — 4_Firmware/image/br2-external/package/shc-cyclops-teenastro/Config.in
+# AUTHOR: engineer
+# DATE: 2026-10-16 (#109)
+# STATUS: active
+
+config BR2_PACKAGE_SHC_CYCLOPS_TEENASTRO
+	bool "shc-cyclops-teenastro"
+	depends on BR2_INSTALL_LIBSTDCPP
+	depends on BR2_TOOLCHAIN_GCC_AT_LEAST_7 # C++17
+	help
+	  TeenAstro's hand controller (TeenAstroSHC at efe66bd),
+	  compiled for Linux, on the Waveshare 1.3" OLED HAT
+	  (4_Firmware/shc_cyclops_teenastro/, its README): the
+	  program /usr/bin/shc_cyclops_teenastro, built by its own
+	  Makefile, with the delays of the line it is for (below).
+	  4_Firmware/image/README.md.
+
+if BR2_PACKAGE_SHC_CYCLOPS_TEENASTRO
+
+choice
+	prompt "the hand controller's line"
+	default BR2_PACKAGE_SHC_CYCLOPS_TEENASTRO_SERIAL
+	help
+	  The delays are compiled in: one program per line.
+
+config BR2_PACKAGE_SHC_CYCLOPS_TEENASTRO_SERIAL
+	bool "the board's port itself (upstream's delays)"
+	help
+	  `make serial`: upstream's delays, 30 ms and 80 ms for
+	  :GXAS#, the board's hand controller's alone on its line,
+	  for the mount's hand-controller port on the Pi's UART
+	  (--serial). The hand controller's image.
+
+config BR2_PACKAGE_SHC_CYCLOPS_TEENASTRO_RELAY
+	bool "a relay (the relay's delays, 4 000 ms)"
+	help
+	  `make`'s program: the relay's delays, 4 000 ms for both,
+	  for a frame that waits behind the liaison's work on the
+	  line (--relay, the liaison's relay). The product image.
+
+endchoice
+
+config BR2_PACKAGE_SHC_CYCLOPS_TEENASTRO_SERIAL_FALLBACK
+	bool "and the board's port's build, for the fallback"
+	depends on BR2_PACKAGE_SHC_CYCLOPS_TEENASTRO_RELAY
+	help
+	  Beside the relay's program, `make serial`'s too, with
+	  upstream's delays, as
+	  /usr/bin/shc_cyclops_teenastro-serial: the hand controller
+	  alone on the board's port when the supervisor's fallback
+	  replaces the liaison (7_Docs/contrat-superviseur.md § 7).
+	  The product image.
+
+endif
+
+comment "shc-cyclops-teenastro needs a toolchain w/ C++, gcc >= 7"
+	depends on !BR2_INSTALL_LIBSTDCPP || !BR2_TOOLCHAIN_GCC_AT_LEAST_7

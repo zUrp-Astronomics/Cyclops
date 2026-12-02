@@ -1,0 +1,32 @@
+# SOURCE: cyclops — 4_Firmware/distortion/Cargo.toml
+# AUTHOR: engineer
+# DATE: 2026-10-19
+# STATUS: active
+#
+# The distortion of an optic on its sensor (#263): a Brown-Conrady model in the sensor's frame,
+# fitted on star pairs from several pointings (the attitudes re-estimated, the focal length
+# common), weighted by the covariances, robust to false matches, its order chosen by a written
+# criterion, its domain the stars' hull; applied to a pixel before the solvers. A brick of the
+# core, ring 0 (the workshop's `plans/anneaux-noyau.md`), at the sensor's edge. std only: a
+# Levenberg-Marquardt on a few dozen parameters, a Cholesky and a Jacobi are a few hundred lines.
+
+[package]
+name = "cyclops-distortion"
+version = "0.1.0"
+description = "The distortion of an optic on its sensor, fitted on several pointings and applied to a pixel before the solvers"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+
+[dev-dependencies]
+# tetra3, the solver of Cyclops (the same exact version as cyclops-solve), as an ORACLE of the
+# tests only (the brief of #263; ring 0's rule 5 allows an outside dependency in that role): its
+# `RadialDistortion` is the same Brown-Conrady form, and its `distort`/`undistort` judge this
+# crate's inverse and direct applications (tests/oracle_tetra3.rs). Licence: MIT AND Apache-2.0.
+tetra3 = { version = "=0.14.0", default-features = false }
+
+[lints]
+workspace = true

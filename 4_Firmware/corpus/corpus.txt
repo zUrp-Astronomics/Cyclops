@@ -1,0 +1,63 @@
+# SOURCE: cyclops — 4_Firmware/corpus/corpus.txt, the real-sky corpus of cyclops-solve
+# AUTHOR: engineer
+# DATE: 2026-10-12
+# STATUS: active
+#
+# Read by `cyclops-corpus` (compiled in, src/manifest.rs). Provenance, licences, the choice of
+# every value and how the corpus is judged: README.md, next to this file.
+#
+# base   <URL the image files are downloaded from: a pinned commit, never a branch>
+# margin <m>   the band rule: the database of an image is generated, in CI, for the band
+#              field × (1 − m) to field × (1 + m), centred on its expected field; no band is
+#              written by hand
+# floor  <number of images right> <date of its measurement> <commit measured>
+#              measured once under the band rule, never tuned afterwards; the job fails under it
+# image  <file> <expected horizontal field, degrees> <SHA-256 of the file>
+# known  <file> <what cyclops-solve returned at the floor's measurement> <reason, free text>
+#              a failure known at the floor's measurement, to take up in the measurement campaign
+#
+# The images: every file of `examples/data/medium_fov/` of cedar-solve at commit 607e3f8d, none
+# left out. The expected field is the one the source states (11.4° for the eight ESA images), else
+# the horizontal field astrometry.net measured, to a tenth of a degree (README.md).
+#
+# The margin, ±10 %, is the default the design sets for a database's band; it was written here
+# before any run under the band rule, and is not adjusted after one.
+
+base https://raw.githubusercontent.com/smroid/cedar-solve/607e3f8da7db0743bb6a26037e21c40b6befe49a/examples/data/medium_fov/
+
+margin 0.10
+
+# Measured once under the band rule: CI run 1682 (job `CI / corpus`), commit c350bf7, 2026-10-12:
+# 20 right, 0 false, 3 missing. Not tuned afterwards.
+floor 20 2026-10-12 c350bf7
+
+image 2019-07-29T204726_Alt40_Azi-135_Try1.jpg   11.4 8c1f29b49e6e041ded847a9b17a78d9bb7959169c96db0873a62d10ec2d639d9
+image 2019-07-29T204726_Alt40_Azi-45_Try1.jpg    11.4 ff259417146d4c140780f313e5d04fb72ea335dd4daa2e711c1a055289d28a93
+image 2019-07-29T204726_Alt40_Azi135_Try1.jpg    11.4 4e4b1c77595d32b9479ed18e80bce59f5bbf010db754dd3d223b9d9710538f4c
+image 2019-07-29T204726_Alt40_Azi45_Try1.jpg     11.4 30d077e366fa0f34bea8b4192039c1e2236c77f0b2ab6c4fa1ff75ee60c0a9f0
+image 2019-07-29T204726_Alt60_Azi-135_Try1.jpg   11.4 787000d9088f5768c38d3f2df4a910492b472128f6c155f1b4b9e6752ab81d75
+image 2019-07-29T204726_Alt60_Azi-45_Try1.jpg    11.4 160db9a6bf0f1184b0c339e245d6f1ba8cdebfaea0aa73816340f217cc947e4f
+image 2019-07-29T204726_Alt60_Azi135_Try1.jpg    11.4 831f49d1c20f706cde249539546e6b56cf93485de5dbdc44340e8268c664e19b
+image 2019-07-29T204726_Alt60_Azi45_Try1.jpg     11.4 24ef450f045954c70782106139596b06e4e0bd70ab16e6390da8c12e9fd9b365
+image crappy.jpg                                 10.2 d6f7e1fcf5192124c4dab5c1ccacc6f511e6e860fc8ce86de816f741b73169f2
+image discord_seoul3.jpg                         11.5 2532e9cf80f3183182d7b929dece45d82b01cd66641656e74f37558f0fdf534d
+image discord_seoul4.jpg                         11.4 70c6ce68f7ce67edd393fbe7f9ff3ffe3ed038c861fc20956e9439863d4c5817
+image hale_bopp.jpg                              15.5 9fd946abb74b1387e828351b3522eb559aa7eb4be611c19629d3f2beac5de85e
+image jan1_g90_e100ms.jpg                        11.0 ccd5e7233694e4b2464d096c7cf984cd6e388096a5cd04447431afd51f5f9d09
+image jan1_g90_e50ms.jpg                         11.0 13187b98e2b48249dccebd5996f1168c157d9fff269c53eab564c8a23ff29b75
+image orion2.jpg                                 10.2 94aa6fb73e9787529f74f9b43eb2477e5cbfc85ee0ef9bda9348fd02df124090
+image orion_belt.jpg                             10.2 247eac12723be3ba2ab17aac527c4bbc65c0064188dbd6d3d07a417d784204f4
+image orion_trees.jpg                            10.2 6e466338874f36221a0cd96547c87d59bcf1ece5fd88b3d2b546ae251a4739bb
+image pleiades.jpg                               10.2 89e67cc5000162f97c83fe9818875b87135565e1cfbf90c43299bf9e427b529c
+image roof.jpg                                   10.2 992f8e1b3d8173e0f48e33db3a0daa3daa3d4578384d1f080d7a20e3c21be64e
+image test2_g100_e50ms.jpg                       10.9 60b3511a970ae9480dccb984dee48413ee4a32365d1817275a11920f7c735f97
+image test_5mp_g100_e50ms.jpg                    11.0 8724ffeebe0fa4ef8e648eaf648587bf8fb0ea6306198f7bf2c3d4599a0c3b87
+image tree.jpg                                   10.1 d7340daf36f7a8a130715a81845549ef2ec519f59fb1a40aa422cd108fe9d26e
+image virgo.jpg                                  20.3 e658341f011fe8b6129b573d442124cddc12cd59ca0ad7c2e410af9ed9a78515
+
+# The images not right at the floor's measurement (their output: README.md, Results). Each fails
+# whatever its band (README.md, Results, History); to be taken up in the measurement campaign, on Cyclops's own
+# raw frames.
+known orion2.jpg      no-match a JPEG processed by a third party's camera, 72″ a pixel; fails with any band and any colour conversion
+known orion_trees.jpg no-match a JPEG processed by a third party's camera, trees across the field; fails with any band and any colour conversion
+known virgo.jpg       no-match a JPEG processed by a third party's camera, galactic pole, poor field; fails with an 18° to 22° band as with 18.27° to 22.33°, and with any colour conversion

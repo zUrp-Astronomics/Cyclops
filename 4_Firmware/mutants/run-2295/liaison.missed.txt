@@ -1,0 +1,96 @@
+liaison/src/bin/cyclops-liaison.rs:63:13: replace < with <= in parse
+liaison/src/bin/cyclops-liaison.rs:66:15: replace += with -= in parse
+liaison/src/bin/cyclops-liaison.rs:63:13: replace < with == in parse
+liaison/src/bin/cyclops-liaison.rs:63:13: replace < with > in parse
+liaison/src/bin/cyclops-liaison.rs:118:11: replace += with -= in parse
+liaison/src/bin/cyclops-liaison.rs:66:15: replace += with *= in parse
+liaison/src/bin/cyclops-liaison.rs:118:11: replace += with *= in parse
+liaison/src/bin/cyclops-liaison.rs:128:5: replace main -> ExitCode with Default::default()
+liaison/src/bin/cyclops-liaison.rs:132:16: delete ! in main
+liaison/src/engine.rs:1268:30: replace match guard bytes.is_empty() with false in Liaison<W, C>::try_open
+liaison/src/gesture.rs:166:24: replace || with && in rereads
+liaison/src/gesture.rs:166:20: replace < with == in rereads
+liaison/src/gesture.rs:166:20: replace < with <= in rereads
+liaison/src/gxas.rs:79:34: replace | with ^ in Gxas::parse
+liaison/src/lx200.rs:58:17: replace match guard among(c2, b"+-") with true in reply_form
+liaison/src/lx200.rs:60:17: replace match guard among(c2, b"S") with true in reply_form
+liaison/src/lx200.rs:98:17: replace match guard among(c2, b"#ewns") with true in reply_form
+liaison/src/lx200.rs:99:17: replace match guard among(c2, b"GCMS01234") with true in reply_form
+liaison/src/lx200.rs:110:17: replace match guard among(c2, b"#") with true in reply_form
+liaison/src/ops.rs:275:5: replace nothing -> Result<Value, Refusal> with Ok(Default::default())
+liaison/src/relay.rs:197:27: replace match guard e.kind() == io::ErrorKind::Interrupted with false in Relay::poll
+liaison/src/relay.rs:222:31: replace match guard e.kind() == io::ErrorKind::Interrupted with true in Relay::read_connection
+liaison/src/relay.rs:222:31: replace match guard e.kind() == io::ErrorKind::Interrupted with false in Relay::read_connection
+liaison/src/relay.rs:222:40: replace == with != in Relay::read_connection
+liaison/src/relay.rs:255:27: replace match guard e.kind() == io::ErrorKind::WouldBlock with false in Connection::flush
+liaison/src/relay.rs:255:27: replace match guard e.kind() == io::ErrorKind::WouldBlock with true in Connection::flush
+liaison/src/relay.rs:256:27: replace match guard e.kind() == io::ErrorKind::Interrupted with true in Connection::flush
+liaison/src/relay.rs:256:27: replace match guard e.kind() == io::ErrorKind::Interrupted with false in Connection::flush
+liaison/src/relay.rs:255:36: replace == with != in Connection::flush
+liaison/src/server.rs:123:27: replace match guard e.kind() == io::ErrorKind::Interrupted with false in Server::poll
+liaison/src/server.rs:195:22: replace || with && in Client::read
+liaison/src/server.rs:211:27: replace match guard e.kind() == io::ErrorKind::Interrupted with true in Client::read
+liaison/src/server.rs:211:27: replace match guard e.kind() == io::ErrorKind::Interrupted with false in Client::read
+liaison/src/server.rs:211:36: replace == with != in Client::read
+liaison/src/time.rs:61:9: replace <impl SystemClock for Realtime>::utc -> f64 with 1.0
+liaison/src/time.rs:61:9: replace <impl SystemClock for Realtime>::utc -> f64 with -1.0
+liaison/src/time.rs:61:9: replace <impl SystemClock for Realtime>::utc -> f64 with 0.0
+liaison/src/time.rs:67:9: replace <impl SystemClock for Realtime>::set_utc -> io::Result<()> with Ok(())
+liaison/src/time.rs:76:36: replace * with + in <impl SystemClock for Realtime>::set_utc
+liaison/src/time.rs:67:12: delete ! in <impl SystemClock for Realtime>::set_utc
+liaison/src/time.rs:76:36: replace * with / in <impl SystemClock for Realtime>::set_utc
+liaison/src/time.rs:76:28: replace - with + in <impl SystemClock for Realtime>::set_utc
+liaison/src/time.rs:76:28: replace - with / in <impl SystemClock for Realtime>::set_utc
+liaison/src/time.rs:83:9: replace <impl SystemClock for Realtime>::setting -> bool with true
+liaison/src/time.rs:83:9: replace <impl SystemClock for Realtime>::setting -> bool with false
+liaison/src/time.rs:106:9: delete match arm 4 | 6 | 9 | 11 in unix_seconds
+liaison/src/time.rs:108:9: delete match arm 2 in unix_seconds
+liaison/src/time.rs:107:37: replace % with / in unix_seconds
+liaison/src/time.rs:107:37: replace % with + in unix_seconds
+liaison/src/time.rs:107:62: replace == with != in unix_seconds
+liaison/src/time.rs:107:56: replace % with / in unix_seconds
+liaison/src/time.rs:107:56: replace % with + in unix_seconds
+liaison/src/time.rs:111:23: replace || with && in unix_seconds
+liaison/src/time.rs:111:18: replace > with == in unix_seconds
+liaison/src/time.rs:111:18: replace > with >= in unix_seconds
+liaison/src/time.rs:111:30: replace < with == in unix_seconds
+liaison/src/time.rs:111:30: replace < with <= in unix_seconds
+liaison/src/time.rs:114:41: replace || with && in unix_seconds
+liaison/src/time.rs:114:17: replace > with >= in unix_seconds
+liaison/src/time.rs:114:36: replace > with == in unix_seconds
+liaison/src/time.rs:114:36: replace > with >= in unix_seconds
+liaison/src/time.rs:114:55: replace > with == in unix_seconds
+liaison/src/time.rs:114:55: replace > with >= in unix_seconds
+liaison/src/time.rs:133:35: replace - with + in days_from_civil
+liaison/src/time.rs:145:48: replace - with + in iso8601
+liaison/src/time.rs:145:33: replace + with - in iso8601
+liaison/src/time.rs:145:48: replace - with / in iso8601
+liaison/src/time.rs:146:42: replace - with + in iso8601
+liaison/src/time.rs:147:23: replace + with - in iso8601
+liaison/src/time.rs:149:23: replace < with <= in iso8601
+liaison/src/time.rs:162:66: replace && with || in gnss_establishes
+liaison/src/time.rs:162:26: replace == with != in gnss_establishes
+liaison/src/time.rs:244:47: replace + with - in TimeKeeper::board_now
+liaison/src/time.rs:244:47: replace + with * in TimeKeeper::board_now
+liaison/src/time.rs:244:41: replace + with - in TimeKeeper::board_now
+liaison/src/time.rs:251:41: replace * with + in TimeKeeper::take_reading
+liaison/src/time.rs:251:41: replace * with / in TimeKeeper::take_reading
+liaison/src/time.rs:251:36: replace - with / in TimeKeeper::take_reading
+liaison/src/time.rs:279:36: replace && with || in TimeKeeper::opening
+liaison/src/time.rs:377:32: replace - with + in TimeKeeper::propagate
+liaison/src/time.rs:378:37: replace * with + in TimeKeeper::propagate
+liaison/src/time.rs:378:37: replace * with / in TimeKeeper::propagate
+liaison/src/time.rs:379:41: replace || with && in TimeKeeper::propagate
+liaison/src/wire.rs:166:5: replace set_raw -> io::Result<()> with Ok(())
+liaison/src/wire.rs:169:21: replace |= with &= in set_raw
+liaison/src/wire.rs:169:45: replace | with & in set_raw
+liaison/src/wire.rs:169:45: replace | with ^ in set_raw
+liaison/src/wire.rs:170:68: replace | with & in set_raw
+liaison/src/wire.rs:170:68: replace | with ^ in set_raw
+liaison/src/wire.rs:170:45: replace | with & in set_raw
+liaison/src/wire.rs:170:45: replace | with ^ in set_raw
+liaison/src/wire.rs:217:27: replace match guard e.kind() == io::ErrorKind::Interrupted with true in <impl Wire for FdWire>::read
+liaison/src/wire.rs:217:27: replace match guard e.kind() == io::ErrorKind::Interrupted with false in <impl Wire for FdWire>::read
+liaison/src/wire.rs:217:36: replace == with != in <impl Wire for FdWire>::read
+liaison/src/wire.rs:227:9: replace <impl Wire for FdWire>::sleep_until with ()
+liaison/src/wire.rs:231:9: replace <impl Wire for FdWire>::reopen -> io::Result<()> with Ok(())

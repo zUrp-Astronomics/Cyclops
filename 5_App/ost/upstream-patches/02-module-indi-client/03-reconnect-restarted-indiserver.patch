@@ -1,0 +1,87 @@
+From a92f1987e419a8d83c56be3fef5846d4f2752c8c Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Thu, 29 Oct 2026 09:50:11 +0100
+Subject: [PATCH] indimodule: say when the connection to indiserver is lost
+
+Problem: when indiserver dies, a module's connection drops without a word:
+nothing in OST's log says that the module lost its server, and the front's
+serveractions shows it connected until the next attempt.
+
+Root cause: when the connection drops by itself, libindi 2.x
+(BaseClientPrivate's socket error handler) calls serverDisconnected(-1) on
+its socket thread; IndiModule's serverDisconnected() puts the client back
+in its disconnected state, deferred to the module's thread, so that the 2 s
+timer reconnects it (4bc4f301), but logs nothing and leaves serveractions
+as it was.
+
+Fix: the deferred disconnectServer() of serverDisconnected(), when the
+client is still connected by then, is followed by a warning, "Indi server
+connection lost, reconnecting", and serveractions shown disconnected. Its
+declaration moves to IndiModule's public section, beside connectIndi(), so
+that a module's own override can call it (the GlobalDatastore's, L14.2).
+
+Verification: OST's bench (5_App/ost of the Cyclops repository), the drop
+of indiserver (kill -9), then the front's YA and YK of the configuration:
+one connection per INDI module again (drops.indiserver.remedies); the part
+absence reads this warning as the loss each INDI module logs, once
+(absence.modules, L4.3). Proved on the base and stacked with the series.
+
+Rebased on 2579a243: reduced. The base reconnects a module to a restarted
+indiserver itself, by the same disconnectServer() deferred on -1 in
+serverDisconnected() (4bc4f301, libs/indimodule.cpp): this patch's own
+reconnection is gone; its log, serveractions and the public declaration
+are left.
+
+Lot: L2
+Depends on: none
+---
+ libs/indimodule.cpp | 11 ++++++++++-
+ libs/indimodule.h   |  2 +-
+ 2 files changed, 11 insertions(+), 2 deletions(-)
+
+diff --git a/libs/indimodule.cpp b/libs/indimodule.cpp
+index 70460218..4cf226b2 100644
+--- a/libs/indimodule.cpp
++++ b/libs/indimodule.cpp
+@@ -614,8 +614,17 @@ void IndiModule::serverDisconnected(int exit_code)
+     // iteration since calling it synchronously from inside this same
+     // callback (itself invoked from within the library's own error
+     // handler) would recurse back into this method before returning.
++    // The loss is logged, and the server shown disconnected in
++    // serveractions, once the client is back in its disconnected state.
+     if (exit_code == -1)
+-        QTimer::singleShot(0, this, [this]() { disconnectServer(); });
++        QTimer::singleShot(0, this, [this]()
++        {
++            if (!isServerConnected()) return;
++            disconnectServer();
++            logWarning("%1 - Indi server connection lost, reconnecting", {QString("serverDisconnected")});
++            getEltBool("serveractions", "conserv")->setValue(false, false);
++            getEltBool("serveractions", "disconserv" )->setValue(true, true);
++        });
+ }
+ void IndiModule::newProperty(INDI::Property pProperty)
+ {
+diff --git a/libs/indimodule.h b/libs/indimodule.h
+index 1d9668db..083a9356 100644
+--- a/libs/indimodule.h
++++ b/libs/indimodule.h
+@@ -28,6 +28,7 @@ class IndiModule : public Basemodule, public INDI::BaseClient
+         void requestProfile(QString profileName);
+         void setProfile(QVariantMap profiledata);
+         bool connectIndi(void);
++        void serverDisconnected(int exit_code) override;
+         // Implements "startup" (indiatstart/devatstart/confsatstart,
+         // libs/indimodule.json), consulted only once, right after this
+         // module is instantiated (onAfterInit()/OnStartupConnectDevices()
+@@ -419,7 +420,6 @@ class IndiModule : public Basemodule, public INDI::BaseClient
+         void removeDevice   (INDI::BaseDevice dp) override;
+         void newProperty    (INDI::Property property) override;
+         void removeProperty (INDI::Property property) override;
+-        void serverDisconnected(int exit_code) override;
+ 
+         // giveMeMountControls()/giveMeAFocuser() mechanism (issue #284) -
+         // see their own comments above. mWantMountControls/
+-- 
+2.53.0
+

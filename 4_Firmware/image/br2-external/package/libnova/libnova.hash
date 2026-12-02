@@ -1,0 +1,8 @@
+# SOURCE: cyclops — 4_Firmware/image/br2-external/package/libnova/libnova.hash
+# AUTHOR: engineer
+# DATE: 2026-10-15
+# STATUS: active
+# Measured on the download (2026-10-15); sourceforge publishes no signature.
+sha256  7c5aa33e45a3e7118d77df05af7341e61784284f1e8d0d965307f1663f415bb1  libnova-0.15.0.tar.gz
+# Licence file
+sha256  7a4436f9ec37603356791c87de3bc444989befd2682d29efb3d97604e04c1852  COPYING

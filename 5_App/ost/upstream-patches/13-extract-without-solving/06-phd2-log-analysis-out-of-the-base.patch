@@ -1,0 +1,117 @@
+From 7d5658e95ed5e79e5624252d191197624f9e1675 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Mon, 2 Nov 2026 23:24:38 +0100
+Subject: [PATCH] cmake: link gsl only to the modules that call it
+
+Problem: ostserver and every module's worker load gsl, though only focus
+(its parabola) and the guider (its analysis of a PHD2 guide log) call
+it.
+
+Root cause: libs/phd2loganalyzer.cpp, the only code of OST's base
+libraries that calls gsl, is compiled into ostbasemodule, which links
+gsl, as ostindimodule does. Focus had gsl through them.
+
+Fix: phd2loganalyzer.cpp leaves ostbasemodule for a static library of its
+own, ostphd2loganalyzer, linked with gsl by the guider; focus links
+gsl itself; ostbasemodule and ostindimodule no longer link gsl, nor
+install phd2loganalyzer.h. BlindPEC, which analysed its guide log too,
+left OST's tree for ost/ostmodules (25ad450c): a build of it against
+the installed base would no longer find the analysis there.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository). Every
+library of OST still links what it calls (-Wl,-z,defs, ldd -r, trial run
+4014). The expectations nominal.libraries and links.libraries fail
+without this patch: the inspector's worker, and every module's but
+focus's, the guider's and the navigator's, map libgsl (trial run 4023).
+It moves nothing as long as StellarSolver, which links gsl publicly, is
+in the base (L13.1). Proved on the base, stacked with the series, and
+alone on its dependencies.
+
+Rebased on 2579a243: focus's and the guider's link lists without
+L13.2's ostextractor, which they no longer link (L13.2). It moves nothing
+a process maps as long as ostindimodule links StellarSolver, which links
+gsl publicly, until L13.8 (#615); the measures above are those of
+e2f899ba.
+
+Lot: L13
+Depends on: L13.2 13-extract-without-solving/02-sep-star-extractor.patch (the link lines its hunks take)
+---
+ CMakeLists.txt | 20 +++++++++++++++-----
+ 1 file changed, 15 insertions(+), 5 deletions(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 030c8a89..506c3516 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -266,8 +266,6 @@ add_library(ostbasemodule SHARED
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/utils/elementupdate.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/phd2guidelog.cpp
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/phd2guidelog.h
+-    ${CMAKE_CURRENT_SOURCE_DIR}/libs/phd2loganalyzer.cpp
+-    ${CMAKE_CURRENT_SOURCE_DIR}/libs/phd2loganalyzer.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/ostguidelog.cpp
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/ostguidelog.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/ostguidelogadvisor.cpp
+@@ -286,7 +284,6 @@ set(BASE_PUBLIC_HEADERS
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/dbmanager.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/basemodule.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/phd2guidelog.h
+-    ${CMAKE_CURRENT_SOURCE_DIR}/libs/phd2loganalyzer.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/ostguidelog.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/ostguidelogadvisor.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/stretch.h
+@@ -337,7 +334,7 @@ target_link_libraries(ostbasemodule
+     Qt${QT_VERSION_MAJOR}::Widgets
+     Qt${QT_VERSION_MAJOR}::Sql
+     ${CFITSIO_LIBRARIES} ${NOVA_LIBRARIES}
+-    ${GSL_LIBRARIES} ${ZLIB_LIBRARY}
++    ${ZLIB_LIBRARY}
+     Threads::Threads
+     z
+ )
+@@ -389,7 +386,7 @@ target_link_libraries(ostindimodule
+     Qt${QT_VERSION_MAJOR}::Widgets
+     ${STELLARSOLVER_LIBRARIES}
+     ${INDI_LIBRARIES} ${CFITSIO_LIBRARIES} ${NOVA_LIBRARIES}
+-    ${GSL_LIBRARIES} ${ZLIB_LIBRARY}
++    ${ZLIB_LIBRARY}
+     Threads::Threads
+     z
+ )
+@@ -435,6 +432,17 @@ add_library(ostextractor STATIC
+ set_target_properties(ostextractor PROPERTIES POSITION_INDEPENDENT_CODE ON)
+ target_link_libraries(ostextractor PUBLIC Qt${QT_VERSION_MAJOR}::Core PRIVATE sep)
+ 
++# The analysis of a PHD2 guide log (libs/phd2loganalyzer.cpp), the only code of OST's base libraries
++# that calls gsl: a static library of its own, linked by the modules that analyse their guiding
++# (the guider), so that ostserver and the other modules no longer load gsl. Static, as
++# ostsolver.
++add_library(ostphd2loganalyzer STATIC
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/phd2loganalyzer.cpp
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/phd2loganalyzer.h
++)
++set_target_properties(ostphd2loganalyzer PROPERTIES POSITION_INDEPENDENT_CODE ON)
++target_link_libraries(ostphd2loganalyzer PUBLIC Qt${QT_VERSION_MAJOR}::Core PRIVATE ${GSL_LIBRARIES})
++
+ # Dummy module
+ #list (APPEND RESOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/modules/dummy/dummy.qrc)
+ #qt5_add_resources (RCC_SOURCES ${RESOURCES})
+@@ -482,6 +490,7 @@ add_library(ostfocus SHARED
+ )
+ target_link_libraries(ostfocus PRIVATE
+     ostindimodule
++    ${GSL_LIBRARIES}
+     ostimagequality
+     Qt${QT_VERSION_MAJOR}::Core
+     Qt${QT_VERSION_MAJOR}::Concurrent
+@@ -536,6 +545,7 @@ add_library(ostguider SHARED
+ )
+ target_link_libraries(ostguider PRIVATE
+     ostindimodule
++    ostphd2loganalyzer
+     Qt${QT_VERSION_MAJOR}::Core
+     Qt${QT_VERSION_MAJOR}::Concurrent
+     Qt${QT_VERSION_MAJOR}::Widgets
+-- 
+2.53.0
+

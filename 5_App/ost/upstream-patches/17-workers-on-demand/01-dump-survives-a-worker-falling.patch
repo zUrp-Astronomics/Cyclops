@@ -1,0 +1,86 @@
+From 5170c68b2d2a174b5862eb541c73ecce31d4510e Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Sun, 8 Nov 2026 21:45:38 +0100
+Subject: [PATCH] controller: survive a worker falling during a DU
+
+Problem: a worker that falls while a client's DU waits for the workers' dumps
+takes ostserver down.
+
+Root cause: getModulesDump() iterates over mIsolatedModules and waits for each
+dump in a nested event loop (requestFreshDump()); a worker's fall delivered in
+that loop runs the crashed() handler, which takes the module out of the map
+under the iteration.
+
+Fix: the loop goes over a copy of the names and reads the map again for each.
+A module that fell meanwhile is skipped, as one that never answered.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository), the part
+ondemand: a worker killed just after a client's DU, ostserver alive and the
+next DU answered (ondemand.du_during_fall fails without this patch).
+
+Rebased on 2579a243 without change.
+
+Lot: L17
+Depends on: L7.8 07-out-of-process-modules/08-relay-globaldatastore-grid-reads.patch (the proxy's requestFreshDump() and the controller's loop over the isolated modules)
+---
+ src/controller.cpp         | 14 ++++++++++----
+ src/moduleprocessproxy.cpp |  5 +++++
+ 2 files changed, 15 insertions(+), 4 deletions(-)
+
+diff --git a/src/controller.cpp b/src/controller.cpp
+index 8c6b00d0..7baec919 100644
+--- a/src/controller.cpp
++++ b/src/controller.cpp
+@@ -2765,10 +2765,16 @@ QJsonObject Controller::getModulesDump(QString clientgrant, QString clientLangua
+     // rejected): briefly missing from a DU requested before the worker's
+     // first registration completes, same as any module still starting
+     // up, but never stale once it has.
+-    for (auto it = mIsolatedModules.constBegin(); it != mIsolatedModules.constEnd(); ++it)
+-    {
+-        QJsonValue d = it.value()->requestFreshDump();
+-        if (!d.isUndefined()) modules[it.key()] = d;
++    // Over a copy of the names: the wait of requestFreshDump() is a nested
++    // event loop, and a worker that falls during it takes its module out of
++    // mIsolatedModules, which an iteration over the map itself would not survive.
++    const QStringList isolatedNames = mIsolatedModules.keys();
++    for (const QString &name : isolatedNames)
++    {
++        ModuleProcessProxy *proxy = mIsolatedModules.value(name, nullptr);
++        if (!proxy) continue;
++        QJsonValue d = proxy->requestFreshDump();
++        if (!d.isUndefined()) modules[name] = d;
+     }
+ 
+     dump["m"] = modules;
+diff --git a/src/moduleprocessproxy.cpp b/src/moduleprocessproxy.cpp
+index af255fbf..4ad94622 100644
+--- a/src/moduleprocessproxy.cpp
++++ b/src/moduleprocessproxy.cpp
+@@ -1,5 +1,6 @@
+ #include "moduleprocessproxy.h"
+ #include "basemodule.h"
++#include <QPointer>
+ #include <QJsonDocument>
+ #include <QUuid>
+ #include <QTimer>
+@@ -207,6 +208,9 @@ QJsonValue ModuleProcessProxy::requestFreshDump()
+     bytes += '\n';
+     _socket->write(bytes);
+ 
++    // Inside the nested loop below, this proxy's worker may fall: the controller
++    // deletes it (deleteLater() does run in that loop, not after).
++    const QPointer<ModuleProcessProxy> alive(this);
+     QEventLoop loop;
+     _pendingDumpLoop = &loop;
+     _pendingDumpResult = QJsonValue();
+@@ -217,6 +221,7 @@ QJsonValue ModuleProcessProxy::requestFreshDump()
+     // this proxy's own connection checks above and now.
+     QTimer::singleShot(1000, &loop, &QEventLoop::quit);
+     loop.exec();
++    if (!alive) return QJsonValue();
+     _pendingDumpLoop = nullptr;
+     return _pendingDumpResult;
+ }
+-- 
+2.53.0
+

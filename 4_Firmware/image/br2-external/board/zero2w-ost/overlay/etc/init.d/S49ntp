@@ -1,0 +1,36 @@
+#!/bin/sh
+# SOURCE: cyclops — 4_Firmware/image/br2-external/board/zero2w-ost/overlay/etc/init.d/S49ntp
+# AUTHOR: engineer
+# DATE: 2026-10-15 (the product image: 2026-10-16, #101)
+# STATUS: active
+#
+# Sets the clock from the network (busybox ntpd, pool.ntp.org): the Pi Zero 2 W has no real-time
+# clock. The image keeps NTP as it had it (#334); the liaison never sets the system's clock, it
+# publishes how far it is from the board's time. ntpd keeps resolving
+# the pool until DHCP and DNS are there (udhcpc runs in the background, S41wifi). Without access
+# to the internet, the clock stays wrong: set it over ssh (`date -s`), README of the image.
+
+PIDFILE=/var/run/ntpd.pid
+
+case "$1" in
+start)
+	printf 'Starting ntpd: '
+	start-stop-daemon -S -q -b -m -p "$PIDFILE" -x /usr/sbin/ntpd -- -n -p pool.ntp.org &&
+		echo OK || echo FAIL
+	;;
+stop)
+	printf 'Stopping ntpd: '
+	start-stop-daemon -K -q -p "$PIDFILE"
+	rm -f "$PIDFILE"
+	echo OK
+	;;
+restart | reload)
+	"$0" stop
+	sleep 1
+	"$0" start
+	;;
+*)
+	echo "Usage: $0 {start|stop|restart}"
+	exit 1
+	;;
+esac

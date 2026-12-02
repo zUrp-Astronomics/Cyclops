@@ -1,0 +1,4139 @@
+{
+ "settle_before_kill_s": 5,
+ "drops_wait_s": 60,
+ "settle_s": 2,
+ "window_s": 15,
+ "indi_modules": 3,
+ "controller_indi_clients": 1,
+ "nominal": {
+  "processes": [
+   "indi_simulator_ccd",
+   "indi_simulator_telescope",
+   "indiserver",
+   "ostserver",
+   "worker:Inspector",
+   "worker:Navigator"
+  ],
+  "indi_connections": {
+   "ostserver": 2,
+   "worker:Inspector": 1,
+   "worker:Navigator": 1
+  },
+  "libraries": {
+   "ostserver": [
+    "libavahi-client",
+    "libQt6WebSockets",
+    "libQt6Xml",
+    "libqoffscreen"
+   ],
+   "worker:Inspector": [
+    "libopencv_core",
+    "libopencv_imgproc",
+    "libqoffscreen",
+    "libosttools"
+   ],
+   "worker:Navigator": [
+    "libosttools"
+   ]
+  },
+  "device_lists": {
+   "lists": {
+    "DRIVER_INTERFACE-AUX_INTERFACE": [],
+    "DRIVER_INTERFACE-CCD_INTERFACE": [
+     "CCD Simulator"
+    ],
+    "DRIVER_INTERFACE-DOME_INTERFACE": [],
+    "DRIVER_INTERFACE-FILTER_INTERFACE": [
+     "CCD Simulator"
+    ],
+    "DRIVER_INTERFACE-FOCUSER_INTERFACE": [],
+    "DRIVER_INTERFACE-GENERAL_INTERFACE": [
+     "CCD Simulator",
+     "Telescope Simulator"
+    ],
+    "DRIVER_INTERFACE-GPS_INTERFACE": [],
+    "DRIVER_INTERFACE-GUIDER_INTERFACE": [
+     "CCD Simulator",
+     "Telescope Simulator"
+    ],
+    "DRIVER_INTERFACE-TELESCOPE_INTERFACE": [
+     "Telescope Simulator"
+    ],
+    "DRIVER_INTERFACE-WEATHER_INTERFACE": []
+   },
+   "modules": [
+    "GlobalDatastore",
+    "Inspector",
+    "Navigator"
+   ],
+   "differ": {}
+  },
+  "indiserver_inherited": []
+ },
+ "drops": {
+  "ostserver": {
+   "survivors": [
+    "indi_simulator_ccd",
+    "indi_simulator_telescope",
+    "indiserver"
+   ],
+   "new_processes": [],
+   "supervisor_restarted": [
+    "ostserver"
+   ],
+   "protocol_within_s": 15,
+   "after": {
+    "protocol": true,
+    "modules": [
+     "GlobalDatastore",
+     "Inspector",
+     "Navigator"
+    ],
+    "ost_indi_connections": 4,
+    "mount_connected": true,
+    "camera_connected": true,
+    "goto": true,
+    "shot": true,
+    "workers": [
+     "worker:Inspector",
+     "worker:Navigator"
+    ]
+   },
+   "remedies": [],
+   "drivers": {
+    "indi_simulator_ccd": 1,
+    "indi_simulator_telescope": 1
+   }
+  },
+  "indiserver": {
+   "survivors": [
+    "ostserver",
+    "worker:Inspector",
+    "worker:Navigator"
+   ],
+   "new_processes": [],
+   "supervisor_restarted": [],
+   "protocol_within_s": 10,
+   "after": {
+    "protocol": true,
+    "modules": [
+     "GlobalDatastore",
+     "Inspector",
+     "Navigator"
+    ],
+    "ost_indi_connections": 0,
+    "mount_connected": false,
+    "camera_connected": false,
+    "goto": false,
+    "shot": false,
+    "workers": [
+     "worker:Inspector",
+     "worker:Navigator"
+    ]
+   },
+   "remedies": [
+    {
+     "steps": [
+      "YA",
+      "YK bench"
+     ],
+     "after": {
+      "protocol": true,
+      "modules": [
+       "GlobalDatastore",
+       "Inspector",
+       "Navigator"
+      ],
+      "ost_indi_connections": 4,
+      "mount_connected": true,
+      "camera_connected": true,
+      "goto": true,
+      "shot": true,
+      "workers": [
+       "worker:Inspector",
+       "worker:Navigator"
+      ]
+     }
+    },
+    {
+     "steps": [
+      "restart-unit"
+     ],
+     "after": {
+      "protocol": true,
+      "modules": [
+       "GlobalDatastore",
+       "Inspector",
+       "Navigator"
+      ],
+      "ost_indi_connections": 4,
+      "mount_connected": true,
+      "camera_connected": true,
+      "goto": true,
+      "shot": true,
+      "workers": [
+       "worker:Inspector",
+       "worker:Navigator"
+      ]
+     }
+    }
+   ]
+  },
+  "driver": {
+   "survivors": [
+    "indi_simulator_ccd",
+    "indiserver",
+    "ostserver",
+    "worker:Inspector",
+    "worker:Navigator"
+   ],
+   "new_processes": [
+    "indi_simulator_telescope"
+   ],
+   "supervisor_restarted": [],
+   "protocol_within_s": 10,
+   "after": {
+    "protocol": true,
+    "modules": [
+     "GlobalDatastore",
+     "Inspector",
+     "Navigator"
+    ],
+    "ost_indi_connections": 4,
+    "mount_connected": true,
+    "camera_connected": true,
+    "goto": true,
+    "shot": true,
+    "workers": [
+     "worker:Inspector",
+     "worker:Navigator"
+    ]
+   },
+   "remedies": []
+  },
+  "worker": {
+   "victim": "worker:Inspector",
+   "survivors": [
+    "indi_simulator_ccd",
+    "indi_simulator_telescope",
+    "indiserver",
+    "ostserver",
+    "worker:Navigator"
+   ],
+   "new_processes": [
+    "worker:Inspector"
+   ],
+   "supervisor_restarted": [],
+   "removed_broadcast": [
+    "Inspector"
+   ],
+   "crash_logged": true,
+   "protocol_within_s": 10,
+   "after": {
+    "protocol": true,
+    "modules": [
+     "GlobalDatastore",
+     "Inspector",
+     "Navigator"
+    ],
+    "workers": [
+     "worker:Inspector",
+     "worker:Navigator"
+    ],
+    "ost_indi_connections": 4,
+    "mount_connected": true,
+    "camera_connected": true,
+    "goto": true,
+    "shot": true
+   },
+   "remedies": [
+    {
+     "steps": [
+      "MK Inspector",
+      "ML inspector Inspector bench"
+     ],
+     "after": {
+      "protocol": true,
+      "modules": [
+       "GlobalDatastore",
+       "Inspector",
+       "Navigator"
+      ],
+      "ost_indi_connections": 4,
+      "mount_connected": true,
+      "camera_connected": true,
+      "goto": true,
+      "shot": true,
+      "workers": [
+       "worker:Inspector",
+       "worker:Navigator"
+      ]
+     }
+    }
+   ]
+  }
+ },
+ "blobs": {
+  "ports": {
+   "GlobalDatastore": 7710,
+   "Inspector": 7711,
+   "Focus": 7712,
+   "Navigator": 7713
+  },
+  "steps": [
+   {
+    "module": "Inspector",
+    "use": "shoot",
+    "wait_idle": "shoot"
+   },
+   {
+    "module": "Focus",
+    "use": "loop",
+    "stop": "abortfocus"
+   },
+   {
+    "module": "Navigator",
+    "set": [
+     [
+      "target",
+      "targetname",
+      "ost-bench"
+     ],
+     [
+      "target",
+      "targetra",
+      10.0
+     ],
+     [
+      "target",
+      "targetde",
+      30.0
+     ]
+    ],
+    "use": "gototarget",
+    "wait_idle": "gototarget"
+   }
+  ],
+  "receivers": {
+   "after Inspector used the camera": [
+    "Inspector"
+   ],
+   "after loading Focus, before it used the camera": [
+    "Inspector"
+   ],
+   "after Focus used the camera": [
+    "Inspector"
+   ],
+   "after loading Navigator, before it used the camera": [
+    "Inspector"
+   ],
+   "after Navigator used the camera": [
+    "Inspector"
+   ]
+  }
+ },
+ "clients": {
+  "monitor_profile": [
+   "Monitor",
+   "default"
+  ],
+  "wait_s": 10,
+  "modules": [
+   "GlobalDatastore",
+   "Inspector",
+   "Monitor"
+  ],
+  "indi_connections": {
+   "ostserver": 2,
+   "worker:Inspector": 0,
+   "worker:Monitor": 0
+  }
+ },
+ "conf": {
+  "saved": "bench-saved",
+  "wait_s": 30,
+  "other_exposure": 2.5,
+  "pl_applied": true,
+  "rows": [
+   [
+    "Inspector",
+    "Inspector",
+    "other"
+   ],
+   [
+    "Navigator",
+    "Navigator",
+    "bench"
+   ]
+  ],
+  "reload_modules": [
+   "GlobalDatastore",
+   "Inspector",
+   "Navigator"
+  ],
+  "reload_inspector_exposure": 2.5
+ },
+ "navfail": {
+  "wait_s": 60,
+  "slewed": true,
+  "worker_same_pid": true,
+  "modules": [
+   "GlobalDatastore",
+   "Navigator"
+  ],
+  "gototarget": false,
+  "capture_failed_logged": true,
+  "crash_logged": false
+ },
+ "allsky": {
+  "wait_s": 30,
+  "set": [
+   [
+    "exposure",
+    8.0
+   ],
+   [
+    "delay",
+    4
+   ]
+  ],
+  "after": [
+   {
+    "exposure": 8.0,
+    "delay": 9
+   },
+   {
+    "exposure": 3.8,
+    "delay": 4
+   }
+  ]
+ },
+ "logs": {
+  "fixed_solver_log_kept": true,
+  "navigator_solver_logs": [
+   "Inspector_solver.log",
+   "Navigator2_solver.log",
+   "Navigator_solver.log"
+  ]
+ },
+ "stacker": {
+  "shots": 3,
+  "modules": [
+   "GlobalDatastore",
+   "Inspector",
+   "Stacker"
+  ],
+  "worker": true,
+  "worker_same_pid": true,
+  "input": {
+   "folder": false,
+   "blob": true
+  },
+  "state": "running",
+  "subscribed_logged": true,
+  "received": 3,
+  "stacked": 3,
+  "rejected": 0,
+  "stack_fits": {
+   "SIMPLE": "T",
+   "BITPIX": "-32",
+   "NAXIS": "2",
+   "NAXIS1": "1280",
+   "NAXIS2": "1024"
+  },
+  "stack_published": "Stacker_stack.fits",
+  "field": {
+   "size": [
+    800,
+    600
+   ],
+   "seed": 7,
+   "stars": 40
+  },
+  "stop": {
+   "session": {
+    "stacked": [
+     1,
+     2
+    ],
+    "aligned": 1
+   },
+   "in_flight_at_stop": true,
+   "after_stop": {
+    "stack_size": 0,
+    "stack_updates": 0,
+    "stack_file_unchanged": true
+   },
+   "next_session": {
+    "stack_size": 1,
+    "alignment_checks": 0
+   }
+  },
+  "dark": {
+   "frame": [
+    1280,
+    1024
+   ],
+   "dark_value": 20,
+   "border": 8,
+   "tolerance_adu": 0.5,
+   "camera_raw": {
+    "NAXIS": "2",
+    "NAXIS1": "1280",
+    "NAXIS2": "1024",
+    "NAXIS3": null,
+    "BAYERPAT": "RGGB"
+   },
+   "stacked": 1,
+   "incoming": {
+    "NAXIS": "2",
+    "NAXIS1": "1280",
+    "NAXIS2": "1024",
+    "NAXIS3": null,
+    "BAYERPAT": "RGGB"
+   },
+   "preprocessed": [
+    "bayered=yes, output channels=3"
+   ],
+   "stack_fits": {
+    "BITPIX": "-32",
+    "NAXIS": "3",
+    "NAXIS1": "1280",
+    "NAXIS2": "1024",
+    "NAXIS3": "3"
+   },
+   "dark_subtracted": true
+  },
+  "crop": {
+   "crop": [
+    80,
+    60,
+    640,
+    480
+   ],
+   "stacked": [
+    1,
+    2,
+    2,
+    3
+   ],
+   "cropped_rejected": [
+    "frame is 640x480, 1 channel(s) - session reference is 800x600, 1 channel(s)"
+   ],
+   "cropped_alignment_checks": 0,
+   "rejections_logged": 1
+  },
+  "burst": {
+   "frame": [
+    3072,
+    2048
+   ],
+   "interval_s": 0.2,
+   "settle_s": 1.0,
+   "catch_up_s": 3.0,
+   "wait_idle_s": 60,
+   "queue_bound": 1,
+   "stop_bound_s": 0.5,
+   "frames": 32,
+   "accepted": 32,
+   "stack_size_before_stop": 32,
+   "queues_within_bound": true,
+   "stop_to_idle_within_bound": true
+  },
+  "raise": {
+   "frame": [
+    1,
+    600
+   ],
+   "worker_same_pid": true,
+   "crash_logged": false,
+   "thin_dropped_logged": 1,
+   "stacked": [
+    0,
+    1,
+    2
+   ],
+   "modules": [
+    "GlobalDatastore",
+    "Stacker"
+   ]
+  },
+  "indi": {
+   "shots_after": 2,
+   "before": {
+    "received": 1,
+    "stacked": 1
+   },
+   "camera_back": true,
+   "state_after": "running",
+   "after": {
+    "received": 2,
+    "stacked": 3
+   },
+   "renewed_logged": 1
+  },
+  "full": {
+   "headroom": 6,
+   "failures": 8,
+   "first": 1,
+   "save_failures_logged": 8,
+   "previous_stack_kept": true,
+   "descriptors_back": true,
+   "after_freeing": {
+    "stack_size": 10,
+    "written": true
+   },
+   "worker_same_pid": true
+  },
+  "detect": {
+   "blobs": 60,
+   "blob_flux": 40000,
+   "blob_sigma": 5.0,
+   "stacked": [
+    1,
+    2
+   ],
+   "not_aligned": 0
+  },
+  "match": {
+   "size": [
+    800,
+    600
+   ],
+   "stars": 100,
+   "flux": 100000,
+   "flux_scatter": 0.05,
+   "seed": 11,
+   "stacked": [
+    1,
+    2
+   ],
+   "not_aligned": 0,
+   "aligned_by": "point match"
+  },
+  "debayer": {
+   "frame": [
+    64,
+    48
+   ],
+   "pattern": "RGGB",
+   "seed": 5,
+   "border": 2,
+   "tolerance_adu": 1.0,
+   "property": {
+    "bilinear": true,
+    "superpixel": false
+   },
+   "bilinear": {
+    "stacked": 1,
+    "shape": [
+     "64",
+     "48",
+     "3"
+    ],
+    "as_bilinear": true
+   },
+   "superpixel": {
+    "set": true,
+    "stacked": 1,
+    "shape": [
+     "32",
+     "24",
+     "3"
+    ],
+    "as_superpixel": true
+   }
+  },
+  "save": {
+   "frame": [
+    160,
+    120
+   ],
+   "step": 1000,
+   "frames": 6,
+   "interval_s": 0.3,
+   "quiet_wait_s": 3.0,
+   "quiet_bound_s": [
+    1.2,
+    3.0
+   ],
+   "saves": 2,
+   "quiet_save_within_bound": true,
+   "saved_after_stop": true,
+   "frames_in_file_after_stop": 8
+  },
+  "result": {
+   "frame": [
+    2048,
+    1536
+   ],
+   "step": 1000,
+   "frames": 8,
+   "results_bound": 3,
+   "stop_after": 3,
+   "quiet_wait_s": 4.0,
+   "stacked": 8,
+   "results_within_bound": true,
+   "stop": {
+    "every_stacked_frame_in_file": true
+   }
+  },
+  "poll": {
+   "quiet_wait_s": 3.0,
+   "default_ms": 100,
+   "set_ms": 20,
+   "stacked": [
+    [
+     1,
+     2,
+     3
+    ],
+    [
+     1,
+     2,
+     3
+    ]
+   ],
+   "same_stack": true
+  }
+ },
+ "gotoend": {
+  "wait_s": 120,
+  "protocol": true,
+  "stale_sent": true,
+  "busy_seen": true,
+  "finished": true,
+  "busy_after_finished": 0
+ },
+ "fifo": {
+  "reopen_ms": 300,
+  "wait_s": 90,
+  "protocol": true,
+  "not_connected": [],
+  "fifo_unavailable": 0,
+  "reopened": 0
+ },
+ "masters": {
+  "bench_delays": {
+   "guidetimeout": 20,
+   "findstarstimeout": 10,
+   "slavetimeout": 20
+  },
+  "target": "ost-bench-target",
+  "recalibration_s": 240,
+  "modules": [
+   "GlobalDatastore",
+   "d1-Focus",
+   "d1-Guider",
+   "d1-Inspector",
+   "d1-Navigator",
+   "d1-Planner",
+   "d1-Sequencer"
+  ],
+  "workers": [
+   "worker:d1-Focus",
+   "worker:d1-Guider",
+   "worker:d1-Inspector",
+   "worker:d1-Navigator",
+   "worker:d1-Planner",
+   "worker:d1-Sequencer"
+  ],
+  "delays": {
+   "guidetimeout": 300,
+   "findstarstimeout": 120,
+   "slavetimeout": 900
+  },
+  "focus_profile_then_autofocus": {
+   "profile_loaded": true,
+   "autofocus_started": true,
+   "in_order": true,
+   "exposure": 0.5
+  },
+  "guide_profile_then_guide": {
+   "profile_loaded": true,
+   "guide_started": true,
+   "in_order": true,
+   "exposure": 1
+  },
+  "reset_then_guide": {
+   "rms_alert": true,
+   "logged_unit": "arcsec",
+   "abort_confirmed": true,
+   "in_order": true,
+   "calibration_started": true,
+   "calibration_done": true
+  },
+  "planner_values_then_goto": {
+   "goto_named": true,
+   "target": [
+    true,
+    true,
+    true
+   ],
+   "mount_reached": true,
+   "sequencer_object": "ost-bench-target",
+   "sequencer_profile_loaded": true
+  }
+ },
+ "seqdelays": {
+  "wait_s": 60,
+  "margin_s": 10,
+  "waitguide": {
+   "guider_silenced": true,
+   "cause": "GuideTimeout",
+   "within_delay": true,
+   "logged": true,
+   "guider_alive": true
+  },
+  "findingstars": {
+   "detection_held": true,
+   "cause": "FindStarsTimeout",
+   "within_delay": true,
+   "logged": true
+  }
+ },
+ "plandelays": {
+  "wait_s": 60,
+  "within_s": 35,
+  "goto_failed": {
+   "planner_error": true,
+   "event": "navigatorerror",
+   "within_delay": true
+  },
+  "sequence_error": {
+   "planner_error": true,
+   "event": "sequenceerror",
+   "within_delay": true
+  },
+  "sequencer_silenced": {
+   "planner_error": true,
+   "event": "slavetimeout",
+   "within_delay": true,
+   "sequencer_alive": true
+  }
+ },
+ "park": {
+  "speed": 10,
+  "wait_s": 200,
+  "kill_in_phase": "WaitingHome",
+  "modules": [
+   "GlobalDatastore",
+   "d1-Parkmanager"
+  ],
+  "devices": [
+   "Telescope Simulator",
+   "Dome Simulator",
+   "Weather Simulator",
+   "GPS Simulator"
+  ],
+  "opened": {
+   "dome_open": true,
+   "mount_parked": false,
+   "tracking": true,
+   "opened": true,
+   "mode": "Auto",
+   "phase": "OpenMonitoring"
+  },
+  "after_worker_restart": {
+   "mode": "Auto",
+   "phase": "OpenMonitoring"
+  },
+  "after_ostserver_restart": {
+   "mode": "Auto",
+   "phase": "OpenMonitoring"
+  },
+  "closing_started": true,
+  "after_closing_restart": {
+   "mode": "Close",
+   "closing": true
+  },
+  "closed": {
+   "dome_open": false,
+   "mount_parked": true,
+   "tracking": false,
+   "closed": true,
+   "mode": "Idle",
+   "phase": "Idle"
+  },
+  "parking_restart": {
+   "killed_parking": true,
+   "parking_at_first_step": true
+  },
+  "parking_closed": {
+   "dome_open": false,
+   "mount_parked": true,
+   "tracking": false,
+   "closed": true,
+   "mode": "Idle",
+   "phase": "Idle"
+  }
+ },
+ "slavegone": {
+  "wait_s": 60,
+  "guider_killed": {
+   "fault": true,
+   "cause": "SlaveLost",
+   "state": 3,
+   "before_delay": true,
+   "logged": true,
+   "then_a_sequence": true
+  },
+  "guider_unloaded": {
+   "fault": true,
+   "cause": "SlaveLost",
+   "state": 3,
+   "before_delay": true,
+   "logged": true
+  },
+  "navigator_killed": {
+   "planner_error": true,
+   "event": "slavelost",
+   "before_delay": true
+  },
+  "sequencer_killed": {
+   "planner_error": true,
+   "event": "slavelost",
+   "before_delay": true
+  }
+ },
+ "slaveabsent": {
+  "wait_s": 60,
+  "no_such_module": "NoSuchModule",
+  "sequence_no_module": {
+   "cause": "SlaveAbsent",
+   "state": 3,
+   "before_delay": true,
+   "logged": true
+  },
+  "planner_no_sequencer": {
+   "planner_error": true,
+   "event": "slaveabsent",
+   "before_delay": true
+  },
+  "planner_no_navigator": {
+   "planner_error": true,
+   "event": "slaveabsent",
+   "before_delay": true
+  },
+  "sequence_fallen": {
+   "cause": "SlaveAbsent",
+   "state": 3,
+   "before_delay": true,
+   "logged": true,
+   "restarting": true,
+   "then_back": true
+  }
+ },
+ "ondemand": {
+  "rest_s": 5,
+  "rest_margin_s": 25,
+  "saved": "ondemand-saved",
+  "posed_exposure": 1.75,
+  "long_exposure": 900,
+  "long_exposure_real_s": 9,
+  "shot_within_s": 40,
+  "after_wake_s": 3,
+  "device_value_saved": "ost_saved",
+  "device_value_now": "ost_now",
+  "focus_done_within_s": 200,
+  "quiet_s": 6,
+  "listener": "OnDemandMonitor",
+  "silent": "OnDemandStacker",
+  "racer": "OnDemandInspector",
+  "race_exposure": 3.5,
+  "back_within_s": 20,
+  "fall_rounds": 5,
+  "no_mark": {
+   "table_in_the_old_base": 0,
+   "errors": 0,
+   "unmarked_keep_their_workers": [
+    "d1-Guider",
+    "d1-Navigator",
+    "d1-Planner",
+    "d1-Sequencer"
+   ]
+  },
+  "rest": {
+   "focus_rested": true,
+   "inspector_rested": true,
+   "focus_indi_connections": 0,
+   "inspector_indi_connections": 0,
+   "indiserver_clients_lost": 2,
+   "indiserver_clients_accounted": true
+  },
+  "visible": {
+   "in_the_dump": true,
+   "exposure_kept": true,
+   "in_lists": true,
+   "in_families": true,
+   "du_woke_nothing": true,
+   "dm_events": 0,
+   "ml_refused": true,
+   "no_process": true
+  },
+  "mark": {
+   "saved_row": [
+    "Focus",
+    "LRGB"
+   ],
+   "saved_marks": [
+    "d1-Focus",
+    "d1-Inspector"
+   ],
+   "came_back_by_cl": true,
+   "rested_again": true,
+   "profile_after_cl": "LRGB"
+  },
+  "page_order": {
+   "woke": true,
+   "shot": true,
+   "why": null,
+   "exposure_after_wake": 1.75
+  },
+  "values": {
+   "rested": true,
+   "value_in_the_dump_at_rest": true,
+   "value_after_wake": true
+  },
+  "device_values": {
+   "config_saved": true,
+   "control_reloaded": true,
+   "shot": true,
+   "value_after_wake": true,
+   "wake_reloaded_confs": false
+  },
+  "long_work": {
+   "same_worker": true,
+   "no_process_started": true,
+   "finished": true
+  },
+  "master_order": {
+   "longer_than_the_delay": true,
+   "woke": true,
+   "same_worker": true,
+   "profile_then_autofocus": true,
+   "autofocus_finished": true,
+   "sequence_continues": true
+  },
+  "mk_at_rest": {
+   "dm": true,
+   "no_process": true,
+   "gone_from_the_dump": true
+  },
+  "will_not_rest": {
+   "listener_runs": true,
+   "silent_runs": true,
+   "listener_says": true,
+   "silent_says": true
+  },
+  "waking_race": {
+   "one_worker": true,
+   "ostserver_alive": true,
+   "back": true,
+   "profile_loaded": true,
+   "dump_answered": true
+  },
+  "host_gone": {
+   "page_order_logged": true,
+   "sequence_error": true,
+   "no_process": true,
+   "focus_removed": true
+  },
+  "falls": {
+   "crash_logged": true,
+   "restart_rank": 1,
+   "dm": true,
+   "came_back_marked": true,
+   "rank_after_rest": 1,
+   "delays": [
+    [
+     1,
+     1
+    ],
+    [
+     2,
+     2
+    ],
+    [
+     4,
+     3
+    ],
+    [
+     8,
+     4
+    ],
+    [
+     16,
+     5
+    ]
+   ],
+   "set_aside": true,
+   "processes_after": 0,
+   "no_worker_after": true
+  },
+  "du_during_fall": {
+   "survived": true,
+   "dump_answered": true
+  },
+  "abort_rests": {
+   "worker_was_there": true,
+   "rested": true
+  },
+  "sequence_done_within_s": 80,
+  "stopping_margin_s": 8,
+  "wake_bound_s": 30,
+  "cap_within_s": 90,
+  "rest_during_sequence": {
+   "rested": true,
+   "sequence_still_running": true,
+   "no_slave_lost": true,
+   "no_error": true,
+   "no_dm": true
+  },
+  "stopping_before_answer": {
+   "rest_asked": true,
+   "order_held": true,
+   "du_not_null": true,
+   "ostserver_alive": true,
+   "rested_then_woke": true,
+   "order_executed": true,
+   "processes": 2
+  },
+  "stopping_after_answer": {
+   "worker_ended": true,
+   "not_yet_at_rest": true,
+   "ostserver_alive": true,
+   "du_has_last_values": true,
+   "rested_then_woke": true,
+   "order_executed": true,
+   "processes": 2
+  },
+  "fall_before_registration": {
+   "page_order_logged": true,
+   "sequence_error": true,
+   "one_process_failed": true,
+   "restarted": true,
+   "ostserver_alive": true
+  },
+  "wake_bound": {
+   "bound_logged": true,
+   "page_order_logged": true,
+   "ostserver_alive": true
+  },
+  "mk_while_waking": {
+   "woke": true,
+   "master_told_by_nt": true,
+   "sequence_error": true,
+   "ostserver_alive": true
+  },
+  "set_aside_answers": {
+   "master_told_by_nt": true,
+   "sequence_error": true
+  },
+  "one_process_each": [],
+  "rests_read_as_falls": 0
+ },
+ "restart": {
+  "back_within_s": 15,
+  "reset_after_s": 62,
+  "quiet_s": 4,
+  "cap_within_s": 90,
+  "after_cap_s": 36,
+  "no_library": "NoLibrary",
+  "back": {
+   "in_time": true,
+   "processes": 1,
+   "profile": "other",
+   "exposure": 2.5,
+   "its_indi_connections": 1,
+   "ost_indi_connections": 4,
+   "shot": true
+  },
+  "count": [
+   [
+    1,
+    1
+   ],
+   [
+    2,
+    2
+   ],
+   [
+    1,
+    1
+   ]
+  ],
+  "cap": {
+   "inspector_processes": 6,
+   "no_library_processes": 6,
+   "inspector_set_aside": true,
+   "no_library_set_aside": true,
+   "inspector_delays": [
+    [
+     1,
+     1
+    ],
+    [
+     2,
+     2
+    ],
+    [
+     4,
+     3
+    ],
+    [
+     8,
+     4
+    ],
+    [
+     16,
+     5
+    ]
+   ],
+   "no_library_delays": [
+    [
+     1,
+     1
+    ],
+    [
+     2,
+     2
+    ],
+    [
+     4,
+     3
+    ],
+    [
+     8,
+     4
+    ],
+    [
+     16,
+     5
+    ]
+   ],
+   "processes_after": 0,
+   "inspector_worker": false
+  },
+  "ml_after_cap": {
+   "back": true,
+   "processes": 1,
+   "shot": true
+  },
+  "mk": {
+   "processes": 0,
+   "worker": false
+  },
+  "cl": {
+   "navigator_loaded": true,
+   "navigator_processes": 1,
+   "inspector_same_pid": true
+  },
+  "mk_in_wait": {
+   "waiting": true,
+   "processes": 0,
+   "cancelled": true,
+   "worker": false
+  },
+  "host_gone": {
+   "processes": 0,
+   "logged": 1,
+   "worker": false
+  },
+  "stopped": {
+   "ostserver": false,
+   "workers": [],
+   "processes": 0
+  },
+  "started_again": {
+   "ready": true,
+   "processes": {
+    "Inspector": 1,
+    "Navigator": 1
+   },
+   "workers": [
+    "worker:Inspector",
+    "worker:Navigator"
+   ]
+  },
+  "not_one": []
+ },
+ "heartbeat": {
+  "rest_s": 5,
+  "wait_s": 60,
+  "margin_s": 20,
+  "back_within_s": 30,
+  "order_within_s": 20,
+  "quiet_s": 6,
+  "short_exposure": 2.75,
+  "rest_exposure": 1.25,
+  "count_faults": [
+   "stop",
+   "stop",
+   "kill",
+   "kill",
+   "kill",
+   "stop"
+  ],
+  "values_logged": true,
+  "short": {
+   "stopped": true,
+   "same_process": true,
+   "frozen_logged": false,
+   "fell": false,
+   "takes_orders": true
+  },
+  "slave": {
+   "stopped": true,
+   "killed": true,
+   "frozen_logged": 1,
+   "restarts": [
+    [
+     1,
+     1
+    ]
+   ],
+   "back": true,
+   "cause": "SlaveLost",
+   "logged": true,
+   "not_before_deadline": true
+  },
+  "count": {
+   "faults": [
+    "stop",
+    "stop",
+    "kill",
+    "kill",
+    "kill",
+    "stop"
+   ],
+   "frozen_logged": 3,
+   "restarts": [
+    [
+     1,
+     1
+    ],
+    [
+     2,
+     2
+    ],
+    [
+     4,
+     3
+    ],
+    [
+     8,
+     4
+    ],
+    [
+     16,
+     5
+    ]
+   ],
+   "set_aside": true,
+   "processes": 5,
+   "processes_after": 0,
+   "worker": false
+  },
+  "rest": {
+   "rested": true,
+   "processes_at_rest": 0,
+   "frozen_logged": 0,
+   "fell": false,
+   "woke": true,
+   "takes_orders": true
+  }
+ },
+ "relay": {
+  "modules": [
+   "GlobalDatastore",
+   "d1-Focus",
+   "d1-Guider",
+   "d1-Inspector",
+   "d1-Monitor",
+   "d1-Navigator",
+   "d1-Planner",
+   "d1-Sequencer"
+  ],
+  "unchanged_wait_s": 3,
+  "lc_on_unchanged_connection": {
+   "GlobalDatastore": 0,
+   "d1-Focus": 0,
+   "d1-Guider": 0,
+   "d1-Inspector": 0,
+   "d1-Monitor": 0,
+   "d1-Navigator": 0,
+   "d1-Planner": 0,
+   "d1-Sequencer": 0
+  },
+  "device_lists": {
+   "lists": {
+    "DRIVER_INTERFACE-AUX_INTERFACE": [],
+    "DRIVER_INTERFACE-CCD_INTERFACE": [
+     "CCD Simulator",
+     "Guide Simulator"
+    ],
+    "DRIVER_INTERFACE-DOME_INTERFACE": [
+     "Dome Simulator"
+    ],
+    "DRIVER_INTERFACE-FILTER_INTERFACE": [
+     "CCD Simulator",
+     "Filter Simulator"
+    ],
+    "DRIVER_INTERFACE-FOCUSER_INTERFACE": [
+     "Focuser Simulator"
+    ],
+    "DRIVER_INTERFACE-GENERAL_INTERFACE": [
+     "CCD Simulator",
+     "Dome Simulator",
+     "Filter Simulator",
+     "Focuser Simulator",
+     "GPS Simulator",
+     "Guide Simulator",
+     "Telescope Simulator",
+     "Weather Simulator"
+    ],
+    "DRIVER_INTERFACE-GPS_INTERFACE": [
+     "GPS Simulator"
+    ],
+    "DRIVER_INTERFACE-GUIDER_INTERFACE": [
+     "CCD Simulator",
+     "Guide Simulator",
+     "Telescope Simulator"
+    ],
+    "DRIVER_INTERFACE-TELESCOPE_INTERFACE": [
+     "Telescope Simulator"
+    ],
+    "DRIVER_INTERFACE-WEATHER_INTERFACE": [
+     "Weather Simulator"
+    ]
+   },
+   "modules": [
+    "GlobalDatastore",
+    "d1-Focus",
+    "d1-Guider",
+    "d1-Inspector",
+    "d1-Monitor",
+    "d1-Navigator",
+    "d1-Planner",
+    "d1-Sequencer"
+   ],
+   "differ": {
+    "d1-Monitor": {
+     "DRIVER_INTERFACE-AUX_INTERFACE": [],
+     "DRIVER_INTERFACE-CCD_INTERFACE": [],
+     "DRIVER_INTERFACE-DOME_INTERFACE": [],
+     "DRIVER_INTERFACE-FILTER_INTERFACE": [],
+     "DRIVER_INTERFACE-FOCUSER_INTERFACE": [],
+     "DRIVER_INTERFACE-GENERAL_INTERFACE": [],
+     "DRIVER_INTERFACE-GPS_INTERFACE": [],
+     "DRIVER_INTERFACE-GUIDER_INTERFACE": [],
+     "DRIVER_INTERFACE-TELESCOPE_INTERFACE": [],
+     "DRIVER_INTERFACE-WEATHER_INTERFACE": []
+    }
+   }
+  },
+  "followed_equal_dump": true,
+  "goto_reached": true,
+  "shot": true,
+  "lc_to_workers": 0,
+  "receivers": [
+   "worker:d1-Monitor",
+   "worker:d1-Planner",
+   "worker:d1-Sequencer"
+  ],
+  "heard_navigator_during_goto": [
+   "worker:d1-Monitor",
+   "worker:d1-Planner",
+   "worker:d1-Sequencer"
+  ],
+  "el_wait_s": 30,
+  "payloads_differ": {},
+  "el_checked": true
+ },
+ "envelope": {
+  "forced_version": 999,
+  "no_restart_wait_s": 6,
+  "order_exposure": 3.5,
+  "saved": "envelope-saved",
+  "connect_delay_s": 3,
+  "slow_exposures": [
+   2.25,
+   2.75,
+   3.25,
+   3.75,
+   4.25
+  ],
+  "event_wait_s": 60,
+  "flow_settle_s": 5,
+  "flow_exposure": 2.5,
+  "judged": [
+   "version",
+   "natural",
+   "connection_delayed",
+   "early_log",
+   "dump_late",
+   "dump_fresh",
+   "client_flow",
+   "client_flow_values"
+  ],
+  "version": {
+   "refused_as_error": true,
+   "versions": [
+    999,
+    4
+   ],
+   "in_the_dump": false,
+   "processes_after_restart_delay": 1,
+   "processes_after_an_order": 1,
+   "worker_left": false,
+   "saved": {
+    "profile": "bench",
+    "ondemand": true
+   },
+   "ostserver_answers": true
+  },
+  "natural": {
+   "start": true,
+   "reload": true
+  },
+  "connection_delayed": {
+   "start": true,
+   "reload": true
+  },
+  "early_log": {
+   "start": true,
+   "reload": true
+  },
+  "dump_late": [
+   true,
+   true,
+   true,
+   true,
+   true
+  ],
+  "dump_fresh": [
+   true,
+   true,
+   true,
+   true,
+   true
+  ],
+  "client_flow": {
+   "aa Watcher actions,archive,crashtest,devicesactions,events,filter,parms,server,serveractions,signals,slaves,startup": [
+    "d82127434d6f7e80"
+   ],
+   "d": [
+    "6b5a8c4c00e28524",
+    "f4ca62bd650d9220"
+   ],
+   "dm Watcher": [
+    "ec8f855ecf1b7536"
+   ],
+   "ea Inspector parms": [
+    "f9a80ac57b67fbbc"
+   ],
+   "fc Inspector": [
+    "fd279f13d558a43c"
+   ],
+   "l c + l d + l l + l t": [
+    "a43dde2d992c5b1f"
+   ],
+   "lu lovs": [
+    "1ae0c7a3badea95a"
+   ]
+  },
+  "client_flow_values": {
+   "in_an_event": true,
+   "in_the_dump": true
+  }
+ },
+ "probe": {
+  "modules": "the modules the job builds, installed beside ostserver (ost_bench.py, LINKS_MODULES), all but added_library at the cold start",
+  "added_library": "libostplanner",
+  "rest_s": 5,
+  "answer_within_s": 90,
+  "bound_ms": 30000,
+  "mr_exposure": 1.5,
+  "forced_version": 999,
+  "volatile": "^startdatetime$|Git|[vV]ersion$",
+  "causes": {
+   "crash": "crashed",
+   "hang": "within 30 s",
+   "version": "envelope version 999"
+  },
+  "judged": [
+   "cold",
+   "added",
+   "mr",
+   "mr_twice",
+   "warm",
+   "crash",
+   "hang",
+   "version"
+  ],
+  "cold": {
+   "ostserver_answers": true,
+   "ostserver_module_libraries": [],
+   "ostserver_watched": [
+    "libavahi-client",
+    "libQt6WebSockets",
+    "libQt6Xml",
+    "libqoffscreen"
+   ],
+   "probes": {
+    "libostallsky": 1,
+    "libostfocus": 1,
+    "libostguider": 1,
+    "libostinspector": 1,
+    "libostmonitor": 1,
+    "libostnavigator": 1,
+    "libostparkmanager": 1,
+    "libostsequencer": 1,
+    "liboststacker": 1
+   },
+   "published": [
+    "libostallsky",
+    "libostfocus",
+    "libostguider",
+    "libostinspector",
+    "libostmonitor",
+    "libostnavigator",
+    "libostparkmanager",
+    "libostsequencer",
+    "liboststacker"
+   ],
+   "rows": [
+    "libostallsky",
+    "libostfocus",
+    "libostguider",
+    "libostinspector",
+    "libostmonitor",
+    "libostnavigator",
+    "libostparkmanager",
+    "libostsequencer",
+    "liboststacker"
+   ],
+   "row_types": [
+    "{\"INFOS\": \"blob\", \"MTIME\": \"integer\", \"OSTVERSION\": \"text\", \"PATH\": \"text\", \"SIZE\": \"integer\"}"
+   ],
+   "bound_holds": true,
+   "descriptions_differ": {},
+   "libraries_differ": {}
+  },
+  "added": {
+   "before_mr": {
+    "published": false,
+    "written": false,
+    "probes": 0
+   },
+   "after_mr": {
+    "scanned": true,
+    "published": true,
+    "written": true,
+    "probes": 1,
+    "ostserver_module_libraries": []
+   },
+   "descriptions_differ": {},
+   "libraries_differ": {}
+  },
+  "reference": "descriptions and libraries, the reference every phase is compared with (its *_differ, {} when equal): recorded on the series without L5.4 (trial run 4818, job import), read in ostserver's process",
+  "descriptions": {
+   "libostallsky": {
+    "baseGitdate": [
+     "QString",
+     null
+    ],
+    "baseGithash": [
+     "QString",
+     null
+    ],
+    "baseGitmessage": [
+     "QString",
+     null
+    ],
+    "baseindiGitdate": [
+     "QString",
+     null
+    ],
+    "baseindiGithash": [
+     "QString",
+     null
+    ],
+    "baseindiGitmessage": [
+     "QString",
+     null
+    ],
+    "baseindiVersion": [
+     "QString",
+     null
+    ],
+    "baseversion": [
+     "QString",
+     null
+    ],
+    "classname": [
+     "QString",
+     "Allsky"
+    ],
+    "description": [
+     "QString",
+     "Allsky camera module"
+    ],
+    "families": [
+     "QStringList",
+     []
+    ],
+    "library": [
+     "QString",
+     "allsky"
+    ],
+    "modulelabel": [
+     "QString",
+     "libostallsky"
+    ],
+    "startdatetime": [
+     "QDateTime",
+     null
+    ],
+    "template": [
+     "QString",
+     "allsky"
+    ],
+    "thisGitdate": [
+     "QString",
+     null
+    ],
+    "thisGithash": [
+     "QString",
+     null
+    ],
+    "thisGitmessage": [
+     "QString",
+     null
+    ],
+    "thisversion": [
+     "QString",
+     null
+    ]
+   },
+   "libostfocus": {
+    "baseGitdate": [
+     "QString",
+     null
+    ],
+    "baseGithash": [
+     "QString",
+     null
+    ],
+    "baseGitmessage": [
+     "QString",
+     null
+    ],
+    "baseindiGitdate": [
+     "QString",
+     null
+    ],
+    "baseindiGithash": [
+     "QString",
+     null
+    ],
+    "baseindiGitmessage": [
+     "QString",
+     null
+    ],
+    "baseindiVersion": [
+     "QString",
+     null
+    ],
+    "baseversion": [
+     "QString",
+     null
+    ],
+    "classname": [
+     "QString",
+     "Focus"
+    ],
+    "description": [
+     "QString",
+     "Focus (scxml)"
+    ],
+    "families": [
+     "QStringList",
+     [
+      "focus"
+     ]
+    ],
+    "library": [
+     "QString",
+     "focus"
+    ],
+    "modulelabel": [
+     "QString",
+     "libostfocus"
+    ],
+    "startdatetime": [
+     "QDateTime",
+     null
+    ],
+    "template": [
+     "QString",
+     "focus"
+    ],
+    "thisGitdate": [
+     "QString",
+     null
+    ],
+    "thisGithash": [
+     "QString",
+     null
+    ],
+    "thisGitmessage": [
+     "QString",
+     null
+    ],
+    "thisversion": [
+     "QString",
+     null
+    ]
+   },
+   "libostguider": {
+    "baseGitdate": [
+     "QString",
+     null
+    ],
+    "baseGithash": [
+     "QString",
+     null
+    ],
+    "baseGitmessage": [
+     "QString",
+     null
+    ],
+    "baseindiGitdate": [
+     "QString",
+     null
+    ],
+    "baseindiGithash": [
+     "QString",
+     null
+    ],
+    "baseindiGitmessage": [
+     "QString",
+     null
+    ],
+    "baseindiVersion": [
+     "QString",
+     null
+    ],
+    "baseversion": [
+     "QString",
+     null
+    ],
+    "classname": [
+     "QString",
+     "Guider"
+    ],
+    "description": [
+     "QString",
+     "Guider module"
+    ],
+    "families": [
+     "QStringList",
+     [
+      "guiding"
+     ]
+    ],
+    "library": [
+     "QString",
+     "guider"
+    ],
+    "modulelabel": [
+     "QString",
+     "libostguider"
+    ],
+    "startdatetime": [
+     "QDateTime",
+     null
+    ],
+    "template": [
+     "QString",
+     "guider"
+    ],
+    "thisGitdate": [
+     "QString",
+     null
+    ],
+    "thisGithash": [
+     "QString",
+     null
+    ],
+    "thisGitmessage": [
+     "QString",
+     null
+    ],
+    "thisversion": [
+     "QString",
+     null
+    ]
+   },
+   "libostinspector": {
+    "baseGitdate": [
+     "QString",
+     null
+    ],
+    "baseGithash": [
+     "QString",
+     null
+    ],
+    "baseGitmessage": [
+     "QString",
+     null
+    ],
+    "baseindiGitdate": [
+     "QString",
+     null
+    ],
+    "baseindiGithash": [
+     "QString",
+     null
+    ],
+    "baseindiGitmessage": [
+     "QString",
+     null
+    ],
+    "baseindiVersion": [
+     "QString",
+     null
+    ],
+    "baseversion": [
+     "QString",
+     null
+    ],
+    "classname": [
+     "QString",
+     "Inspector"
+    ],
+    "description": [
+     "QString",
+     "Image inspector and collimation assistant module"
+    ],
+    "families": [
+     "QStringList",
+     []
+    ],
+    "library": [
+     "QString",
+     "inspector"
+    ],
+    "modulelabel": [
+     "QString",
+     "libostinspector"
+    ],
+    "startdatetime": [
+     "QDateTime",
+     null
+    ],
+    "template": [
+     "QString",
+     "inspector"
+    ],
+    "thisGitdate": [
+     "QString",
+     null
+    ],
+    "thisGithash": [
+     "QString",
+     null
+    ],
+    "thisGitmessage": [
+     "QString",
+     null
+    ],
+    "thisversion": [
+     "QString",
+     null
+    ]
+   },
+   "libostmonitor": {
+    "baseGitdate": [
+     "QString",
+     null
+    ],
+    "baseGithash": [
+     "QString",
+     null
+    ],
+    "baseGitmessage": [
+     "QString",
+     null
+    ],
+    "baseindiGitdate": [
+     "QString",
+     null
+    ],
+    "baseindiGithash": [
+     "QString",
+     null
+    ],
+    "baseindiGitmessage": [
+     "QString",
+     null
+    ],
+    "baseindiVersion": [
+     "QString",
+     null
+    ],
+    "baseversion": [
+     "QString",
+     null
+    ],
+    "classname": [
+     "QString",
+     "Monitor"
+    ],
+    "description": [
+     "QString",
+     "Session activity monitor"
+    ],
+    "families": [
+     "QStringList",
+     []
+    ],
+    "library": [
+     "QString",
+     "monitor"
+    ],
+    "modulelabel": [
+     "QString",
+     "libostmonitor"
+    ],
+    "startdatetime": [
+     "QDateTime",
+     null
+    ],
+    "template": [
+     "QString",
+     "monitor"
+    ],
+    "thisGitdate": [
+     "QString",
+     null
+    ],
+    "thisGithash": [
+     "QString",
+     null
+    ],
+    "thisGitmessage": [
+     "QString",
+     null
+    ],
+    "thisversion": [
+     "QString",
+     null
+    ]
+   },
+   "libostnavigator": {
+    "baseGitdate": [
+     "QString",
+     null
+    ],
+    "baseGithash": [
+     "QString",
+     null
+    ],
+    "baseGitmessage": [
+     "QString",
+     null
+    ],
+    "baseindiGitdate": [
+     "QString",
+     null
+    ],
+    "baseindiGithash": [
+     "QString",
+     null
+    ],
+    "baseindiGitmessage": [
+     "QString",
+     null
+    ],
+    "baseindiVersion": [
+     "QString",
+     null
+    ],
+    "baseversion": [
+     "QString",
+     null
+    ],
+    "classname": [
+     "QString",
+     "Navigator"
+    ],
+    "description": [
+     "QString",
+     "Navigator module"
+    ],
+    "families": [
+     "QStringList",
+     []
+    ],
+    "library": [
+     "QString",
+     "navigator"
+    ],
+    "modulelabel": [
+     "QString",
+     "libostnavigator"
+    ],
+    "startdatetime": [
+     "QDateTime",
+     null
+    ],
+    "template": [
+     "QString",
+     "navigator"
+    ],
+    "thisGitdate": [
+     "QString",
+     null
+    ],
+    "thisGithash": [
+     "QString",
+     null
+    ],
+    "thisGitmessage": [
+     "QString",
+     null
+    ],
+    "thisversion": [
+     "QString",
+     null
+    ]
+   },
+   "libostparkmanager": {
+    "baseGitdate": [
+     "QString",
+     null
+    ],
+    "baseGithash": [
+     "QString",
+     null
+    ],
+    "baseGitmessage": [
+     "QString",
+     null
+    ],
+    "baseindiGitdate": [
+     "QString",
+     null
+    ],
+    "baseindiGithash": [
+     "QString",
+     null
+    ],
+    "baseindiGitmessage": [
+     "QString",
+     null
+    ],
+    "baseindiVersion": [
+     "QString",
+     null
+    ],
+    "baseversion": [
+     "QString",
+     null
+    ],
+    "classname": [
+     "QString",
+     "Parkmanager"
+    ],
+    "description": [
+     "QString",
+     "Park manager module"
+    ],
+    "families": [
+     "QStringList",
+     []
+    ],
+    "library": [
+     "QString",
+     "parkmanager"
+    ],
+    "modulelabel": [
+     "QString",
+     "libostparkmanager"
+    ],
+    "startdatetime": [
+     "QDateTime",
+     null
+    ],
+    "template": [
+     "QString",
+     "parkmanager"
+    ],
+    "thisGitdate": [
+     "QString",
+     null
+    ],
+    "thisGithash": [
+     "QString",
+     null
+    ],
+    "thisGitmessage": [
+     "QString",
+     null
+    ],
+    "thisversion": [
+     "QString",
+     null
+    ]
+   },
+   "libostplanner": {
+    "baseGitdate": [
+     "QString",
+     null
+    ],
+    "baseGithash": [
+     "QString",
+     null
+    ],
+    "baseGitmessage": [
+     "QString",
+     null
+    ],
+    "baseindiGitdate": [
+     "QString",
+     null
+    ],
+    "baseindiGithash": [
+     "QString",
+     null
+    ],
+    "baseindiGitmessage": [
+     "QString",
+     null
+    ],
+    "baseindiVersion": [
+     "QString",
+     null
+    ],
+    "baseversion": [
+     "QString",
+     null
+    ],
+    "classname": [
+     "QString",
+     "Planner"
+    ],
+    "description": [
+     "QString",
+     "Planner module"
+    ],
+    "families": [
+     "QStringList",
+     []
+    ],
+    "library": [
+     "QString",
+     "planner"
+    ],
+    "modulelabel": [
+     "QString",
+     "libostplanner"
+    ],
+    "startdatetime": [
+     "QDateTime",
+     null
+    ],
+    "template": [
+     "QString",
+     "planner"
+    ],
+    "thisGitdate": [
+     "QString",
+     null
+    ],
+    "thisGithash": [
+     "QString",
+     null
+    ],
+    "thisGitmessage": [
+     "QString",
+     null
+    ],
+    "thisversion": [
+     "QString",
+     null
+    ]
+   },
+   "libostsequencer": {
+    "baseGitdate": [
+     "QString",
+     null
+    ],
+    "baseGithash": [
+     "QString",
+     null
+    ],
+    "baseGitmessage": [
+     "QString",
+     null
+    ],
+    "baseindiGitdate": [
+     "QString",
+     null
+    ],
+    "baseindiGithash": [
+     "QString",
+     null
+    ],
+    "baseindiGitmessage": [
+     "QString",
+     null
+    ],
+    "baseindiVersion": [
+     "QString",
+     null
+    ],
+    "baseversion": [
+     "QString",
+     null
+    ],
+    "classname": [
+     "QString",
+     "Sequencer"
+    ],
+    "description": [
+     "QString",
+     "Sequencer module"
+    ],
+    "families": [
+     "QStringList",
+     []
+    ],
+    "library": [
+     "QString",
+     "sequencer"
+    ],
+    "modulelabel": [
+     "QString",
+     "libostsequencer"
+    ],
+    "startdatetime": [
+     "QDateTime",
+     null
+    ],
+    "template": [
+     "QString",
+     "sequencer"
+    ],
+    "thisGitdate": [
+     "QString",
+     null
+    ],
+    "thisGithash": [
+     "QString",
+     null
+    ],
+    "thisGitmessage": [
+     "QString",
+     null
+    ],
+    "thisversion": [
+     "QString",
+     null
+    ]
+   },
+   "liboststacker": {
+    "baseGitdate": [
+     "QString",
+     null
+    ],
+    "baseGithash": [
+     "QString",
+     null
+    ],
+    "baseGitmessage": [
+     "QString",
+     null
+    ],
+    "baseindiGitdate": [
+     "QString",
+     null
+    ],
+    "baseindiGithash": [
+     "QString",
+     null
+    ],
+    "baseindiGitmessage": [
+     "QString",
+     null
+    ],
+    "baseindiVersion": [
+     "QString",
+     null
+    ],
+    "baseversion": [
+     "QString",
+     null
+    ],
+    "classname": [
+     "QString",
+     "Stacker"
+    ],
+    "description": [
+     "QString",
+     "Live stacking module (folder watch or camera BLOB input)"
+    ],
+    "families": [
+     "QStringList",
+     []
+    ],
+    "library": [
+     "QString",
+     "stacker"
+    ],
+    "modulelabel": [
+     "QString",
+     "liboststacker"
+    ],
+    "startdatetime": [
+     "QDateTime",
+     null
+    ],
+    "template": [
+     "QString",
+     "stacker"
+    ],
+    "thisGitdate": [
+     "QString",
+     null
+    ],
+    "thisGithash": [
+     "QString",
+     null
+    ],
+    "thisGitmessage": [
+     "QString",
+     null
+    ],
+    "thisversion": [
+     "QString",
+     null
+    ]
+   }
+  },
+  "libraries": {
+   "libostallsky": {
+    "baseGitdate": null,
+    "baseGithash": null,
+    "baseGitmessage": null,
+    "baseindiGitdate": null,
+    "baseindiGithash": null,
+    "baseindiGitmessage": null,
+    "baseindiVersion": null,
+    "baseversion": null,
+    "classname": "Allsky",
+    "description": "Allsky camera module",
+    "families": [],
+    "library": "allsky",
+    "modulelabel": "libostallsky",
+    "startdatetime": null,
+    "template": "allsky",
+    "thisGitdate": null,
+    "thisGithash": null,
+    "thisGitmessage": null,
+    "thisversion": null
+   },
+   "libostfocus": {
+    "baseGitdate": null,
+    "baseGithash": null,
+    "baseGitmessage": null,
+    "baseindiGitdate": null,
+    "baseindiGithash": null,
+    "baseindiGitmessage": null,
+    "baseindiVersion": null,
+    "baseversion": null,
+    "classname": "Focus",
+    "description": "Focus (scxml)",
+    "families": [
+     "focus"
+    ],
+    "library": "focus",
+    "modulelabel": "libostfocus",
+    "startdatetime": null,
+    "template": "focus",
+    "thisGitdate": null,
+    "thisGithash": null,
+    "thisGitmessage": null,
+    "thisversion": null
+   },
+   "libostguider": {
+    "baseGitdate": null,
+    "baseGithash": null,
+    "baseGitmessage": null,
+    "baseindiGitdate": null,
+    "baseindiGithash": null,
+    "baseindiGitmessage": null,
+    "baseindiVersion": null,
+    "baseversion": null,
+    "classname": "Guider",
+    "description": "Guider module",
+    "families": [
+     "guiding"
+    ],
+    "library": "guider",
+    "modulelabel": "libostguider",
+    "startdatetime": null,
+    "template": "guider",
+    "thisGitdate": null,
+    "thisGithash": null,
+    "thisGitmessage": null,
+    "thisversion": null
+   },
+   "libostinspector": {
+    "baseGitdate": null,
+    "baseGithash": null,
+    "baseGitmessage": null,
+    "baseindiGitdate": null,
+    "baseindiGithash": null,
+    "baseindiGitmessage": null,
+    "baseindiVersion": null,
+    "baseversion": null,
+    "classname": "Inspector",
+    "description": "Image inspector and collimation assistant module",
+    "families": [],
+    "library": "inspector",
+    "modulelabel": "libostinspector",
+    "startdatetime": null,
+    "template": "inspector",
+    "thisGitdate": null,
+    "thisGithash": null,
+    "thisGitmessage": null,
+    "thisversion": null
+   },
+   "libostmonitor": {
+    "baseGitdate": null,
+    "baseGithash": null,
+    "baseGitmessage": null,
+    "baseindiGitdate": null,
+    "baseindiGithash": null,
+    "baseindiGitmessage": null,
+    "baseindiVersion": null,
+    "baseversion": null,
+    "classname": "Monitor",
+    "description": "Session activity monitor",
+    "families": [],
+    "library": "monitor",
+    "modulelabel": "libostmonitor",
+    "startdatetime": null,
+    "template": "monitor",
+    "thisGitdate": null,
+    "thisGithash": null,
+    "thisGitmessage": null,
+    "thisversion": null
+   },
+   "libostnavigator": {
+    "baseGitdate": null,
+    "baseGithash": null,
+    "baseGitmessage": null,
+    "baseindiGitdate": null,
+    "baseindiGithash": null,
+    "baseindiGitmessage": null,
+    "baseindiVersion": null,
+    "baseversion": null,
+    "classname": "Navigator",
+    "description": "Navigator module",
+    "families": [],
+    "library": "navigator",
+    "modulelabel": "libostnavigator",
+    "startdatetime": null,
+    "template": "navigator",
+    "thisGitdate": null,
+    "thisGithash": null,
+    "thisGitmessage": null,
+    "thisversion": null
+   },
+   "libostparkmanager": {
+    "baseGitdate": null,
+    "baseGithash": null,
+    "baseGitmessage": null,
+    "baseindiGitdate": null,
+    "baseindiGithash": null,
+    "baseindiGitmessage": null,
+    "baseindiVersion": null,
+    "baseversion": null,
+    "classname": "Parkmanager",
+    "description": "Park manager module",
+    "families": [],
+    "library": "parkmanager",
+    "modulelabel": "libostparkmanager",
+    "startdatetime": null,
+    "template": "parkmanager",
+    "thisGitdate": null,
+    "thisGithash": null,
+    "thisGitmessage": null,
+    "thisversion": null
+   },
+   "libostplanner": {
+    "baseGitdate": null,
+    "baseGithash": null,
+    "baseGitmessage": null,
+    "baseindiGitdate": null,
+    "baseindiGithash": null,
+    "baseindiGitmessage": null,
+    "baseindiVersion": null,
+    "baseversion": null,
+    "classname": "Planner",
+    "description": "Planner module",
+    "families": [],
+    "library": "planner",
+    "modulelabel": "libostplanner",
+    "startdatetime": null,
+    "template": "planner",
+    "thisGitdate": null,
+    "thisGithash": null,
+    "thisGitmessage": null,
+    "thisversion": null
+   },
+   "libostsequencer": {
+    "baseGitdate": null,
+    "baseGithash": null,
+    "baseGitmessage": null,
+    "baseindiGitdate": null,
+    "baseindiGithash": null,
+    "baseindiGitmessage": null,
+    "baseindiVersion": null,
+    "baseversion": null,
+    "classname": "Sequencer",
+    "description": "Sequencer module",
+    "families": [],
+    "library": "sequencer",
+    "modulelabel": "libostsequencer",
+    "startdatetime": null,
+    "template": "sequencer",
+    "thisGitdate": null,
+    "thisGithash": null,
+    "thisGitmessage": null,
+    "thisversion": null
+   },
+   "liboststacker": {
+    "baseGitdate": null,
+    "baseGithash": null,
+    "baseGitmessage": null,
+    "baseindiGitdate": null,
+    "baseindiGithash": null,
+    "baseindiGitmessage": null,
+    "baseindiVersion": null,
+    "baseversion": null,
+    "classname": "Stacker",
+    "description": "Live stacking module (folder watch or camera BLOB input)",
+    "families": [],
+    "library": "stacker",
+    "modulelabel": "liboststacker",
+    "startdatetime": null,
+    "template": "stacker",
+    "thisGitdate": null,
+    "thisGithash": null,
+    "thisGitmessage": null,
+    "thisversion": null
+   }
+  },
+  "mr": {
+   "scanned": true,
+   "ostserver_module_libraries": [],
+   "ostserver_watched": [
+    "libavahi-client",
+    "libQt6WebSockets",
+    "libQt6Xml",
+    "libqoffscreen"
+   ],
+   "probes": {
+    "libostallsky": 1,
+    "libostfocus": 1,
+    "libostguider": 1,
+    "libostinspector": 1,
+    "libostmonitor": 1,
+    "libostnavigator": 1,
+    "libostparkmanager": 1,
+    "libostplanner": 1,
+    "libostsequencer": 1,
+    "liboststacker": 1
+   },
+   "published": [
+    "libostallsky",
+    "libostfocus",
+    "libostguider",
+    "libostinspector",
+    "libostmonitor",
+    "libostnavigator",
+    "libostparkmanager",
+    "libostplanner",
+    "libostsequencer",
+    "liboststacker"
+   ],
+   "workers_unchanged": {
+    "Navigator": true,
+    "Inspector": true
+   },
+   "resting_stays": true,
+   "value_kept": true,
+   "in_the_dump": [
+    "Inspector",
+    "Navigator",
+    "Resting"
+   ],
+   "libraries_differ": {}
+  },
+  "mr_twice": {
+   "probes": {
+    "libostallsky": 2,
+    "libostfocus": 2,
+    "libostguider": 2,
+    "libostinspector": 2,
+    "libostmonitor": 2,
+    "libostnavigator": 2,
+    "libostparkmanager": 2,
+    "libostplanner": 2,
+    "libostsequencer": 2,
+    "liboststacker": 2
+   },
+   "ostserver_answers": true
+  },
+  "warm": {
+   "ostserver_answers": true,
+   "ostserver_module_libraries": [],
+   "ostserver_watched": [
+    "libavahi-client",
+    "libQt6WebSockets",
+    "libQt6Xml",
+    "libqoffscreen"
+   ],
+   "probes": {
+    "libostallsky": 0,
+    "libostfocus": 0,
+    "libostguider": 0,
+    "libostinspector": 0,
+    "libostmonitor": 0,
+    "libostnavigator": 0,
+    "libostparkmanager": 0,
+    "libostplanner": 0,
+    "libostsequencer": 0,
+    "liboststacker": 0
+   },
+   "known": {
+    "libostallsky": 1,
+    "libostfocus": 1,
+    "libostguider": 1,
+    "libostinspector": 1,
+    "libostmonitor": 1,
+    "libostnavigator": 1,
+    "libostparkmanager": 1,
+    "libostplanner": 1,
+    "libostsequencer": 1,
+    "liboststacker": 1
+   },
+   "libraries_differ": {}
+  },
+  "crash": {
+   "ostserver_answers": [
+    true,
+    true,
+    true
+   ],
+   "inspector_published": [
+    true,
+    true,
+    true
+   ],
+   "published": [
+    false,
+    false,
+    false
+   ],
+   "written": [
+    false,
+    false,
+    false
+   ],
+   "error_logged": [
+    true,
+    true,
+    true
+   ],
+   "cause_named": [
+    true,
+    true,
+    true
+   ],
+   "probes": [
+    1,
+    2,
+    3
+   ],
+   "probe_left": [
+    false,
+    false,
+    false
+   ]
+  },
+  "hang": {
+   "ostserver_answers": [
+    true,
+    true,
+    true
+   ],
+   "inspector_published": [
+    true,
+    true,
+    true
+   ],
+   "published": [
+    false,
+    false,
+    false
+   ],
+   "written": [
+    false,
+    false,
+    false
+   ],
+   "error_logged": [
+    true,
+    true,
+    true
+   ],
+   "cause_named": [
+    true,
+    true,
+    true
+   ],
+   "probes": [
+    1,
+    2,
+    3
+   ],
+   "probe_left": [
+    false,
+    false,
+    false
+   ]
+  },
+  "version": {
+   "ostserver_answers": [
+    true,
+    true,
+    true
+   ],
+   "inspector_published": [
+    true,
+    true,
+    true
+   ],
+   "published": [
+    false,
+    false,
+    false
+   ],
+   "written": [
+    false,
+    false,
+    false
+   ],
+   "error_logged": [
+    true,
+    true,
+    true
+   ],
+   "cause_named": [
+    true,
+    true,
+    true
+   ],
+   "probes": [
+    1,
+    2,
+    3
+   ],
+   "probe_left": [
+    false,
+    false,
+    false
+   ]
+  }
+ },
+ "poses": {
+  "ports": {
+   "GlobalDatastore": 7720,
+   "Sequencer": 7721,
+   "Guider": 7722,
+   "Focus": 7723,
+   "Navigator": 7724,
+   "Inspector": 7725,
+   "Allsky": 7726
+  },
+  "modules": [
+   "GlobalDatastore",
+   "Allsky",
+   "d1-Focus",
+   "d1-Guider",
+   "d1-Inspector",
+   "d1-Navigator",
+   "d1-Sequencer"
+  ],
+  "allsky": "Allsky",
+  "target": "ost-bench-poses",
+  "wait_s": 90,
+  "focus_images": 3,
+  "refused_exposure": 0.001,
+  "cases": {
+   "slew": {
+    "slewing": true,
+    "shot": true,
+    "during_slew": true,
+    "receivers": [
+     "Inspector"
+    ]
+   },
+   "sequencer_focus": {
+    "focus_images": true,
+    "receivers": [
+     "Focus"
+    ]
+   },
+   "refused": {
+    "alert": true,
+    "focus_image": true,
+    "receivers": [
+     "Focus"
+    ]
+   }
+  },
+  "strays": {},
+  "own": {
+   "GlobalDatastore": false,
+   "Sequencer": true,
+   "Guider": true,
+   "Focus": true,
+   "Navigator": true,
+   "Inspector": true,
+   "Allsky": true
+  }
+ },
+ "slaves": {
+  "target": "ost-bench-slaves",
+  "wait_s": 15,
+  "defaults": {
+   "Navigator": "Planner",
+   "Parkmanager": "Planner"
+  },
+  "navigator_target_in_planner": true,
+  "planner_stopped_by_parkmanager": true
+ },
+ "links": {
+  "modules": "the modules the job builds, under M6's labels (ost_bench.py, LINKS_MODULES)",
+  "missing": [],
+  "libraries": {
+   "ostserver": [
+    "libavahi-client",
+    "libQt6WebSockets",
+    "libQt6Xml",
+    "libqoffscreen"
+   ],
+   "worker:Allsky": [
+    "libqoffscreen",
+    "libosttools"
+   ],
+   "worker:Stacker": [
+    "libopencv_core",
+    "libopencv_imgproc",
+    "libosttools"
+   ],
+   "worker:d1-Focus": [
+    "libopencv_core",
+    "libopencv_imgproc",
+    "libgsl",
+    "libqoffscreen",
+    "libosttools"
+   ],
+   "worker:d1-Guider": [
+    "libgsl",
+    "libqoffscreen",
+    "libosttools"
+   ],
+   "worker:d1-Inspector": [
+    "libopencv_core",
+    "libopencv_imgproc",
+    "libqoffscreen",
+    "libosttools"
+   ],
+   "worker:d1-Monitor": [],
+   "worker:d1-Navigator": [
+    "libosttools"
+   ],
+   "worker:d1-Parkmanager": [],
+   "worker:d1-Planner": [],
+   "worker:d1-Sequencer": [
+    "libosttools"
+   ]
+  },
+  "linked": {
+   "ostserver": [
+    "libavahi-client",
+    "libQt6WebSockets",
+    "libQt6Xml"
+   ],
+   "ost-worker": [],
+   "ostsolverhost": [
+    "libstellarsolver6",
+    "libwcs",
+    "libgsl",
+    "libQt6Widgets"
+   ],
+   "libostbasemodule.so": [],
+   "libostindimodule.so": [],
+   "libosttools.so": [],
+   "libostallsky.so": [],
+   "libostfocus.so": [
+    "libopencv_core",
+    "libopencv_imgproc",
+    "libgsl"
+   ],
+   "libostguider.so": [
+    "libgsl",
+    "libosttools"
+   ],
+   "libostinspector.so": [
+    "libopencv_core",
+    "libopencv_imgproc"
+   ],
+   "libostmonitor.so": [],
+   "libostnavigator.so": [],
+   "libostparkmanager.so": [],
+   "libostplanner.so": [],
+   "libostsequencer.so": [],
+   "liboststacker.so": [
+    "libopencv_core",
+    "libopencv_imgproc",
+    "libopencv_video",
+    "libopencv_highgui",
+    "libosttools"
+   ],
+   "libostdofassistant.so": [],
+   "libostdummy.so": [
+    "libstellarsolver6",
+    "libwcs",
+    "libgsl",
+    "libQt6Widgets",
+    "libosttools"
+   ]
+  },
+  "solver_hosts": []
+ },
+ "tools": {
+  "modules": "the modules without a tool, each in its worker (ost_bench.py, TOOLS_MODULES), under M6's labels and profiles; then ostserver with no module installed (bare)",
+  "symbols": {
+   "bayer": "^dc1394_",
+   "dms": "^dms::|^(vtable|typeinfo|typeinfo name) for dms$",
+   "fileio": "(^|[^A-Za-z0-9_])fileio::|^(vtable|typeinfo|typeinfo name) for fileio$",
+   "guide logs": "^(PHD2GuideLog|OSTGuideLog|OSTGuideLogAdvisor)::|^(vtable|typeinfo|typeinfo name) for (PHD2GuideLog|OSTGuideLog|OSTGuideLogAdvisor)$",
+   "stretch": "^Stretch::|^stretchModeFromInt\\(|^(vtable|typeinfo|typeinfo name) for Stretch$"
+  },
+  "defined": {
+   "libostbasemodule.so": [],
+   "libostindimodule.so": [],
+   "libosttools.so": [
+    "bayer",
+    "dms",
+    "fileio",
+    "guide logs",
+    "stretch"
+   ]
+  },
+  "missing": [],
+  "processes": {
+   "ostserver": {},
+   "worker:Meteo": {},
+   "worker:d1-Monitor": {},
+   "worker:d1-Planner": {}
+  },
+  "bare": {
+   "ostserver": {}
+  }
+ },
+ "stars": {
+  "modules": [
+   "GlobalDatastore",
+   "d1-Focus",
+   "d1-Inspector",
+   "d1-Sequencer"
+  ],
+  "frames": [
+   "field",
+   "ccd",
+   "guide"
+  ],
+  "field_seed": 11,
+  "focal_length": 800,
+  "aperture": 100,
+  "exposure": 1,
+  "wait_s": 60,
+  "tolerance": 1e-06,
+  "profile_equal": true,
+  "same": {
+   "field": {
+    "default": true,
+    "focus": true,
+    "stacker": true
+   },
+   "ccd": {
+    "default": true,
+    "focus": true,
+    "stacker": true
+   },
+   "guide": {
+    "default": true,
+    "focus": true,
+    "stacker": true
+   }
+  },
+  "agree": {
+   "field": {
+    "inspector": true,
+    "focus": true,
+    "sequencer": true
+   },
+   "ccd": {
+    "inspector": true,
+    "focus": true,
+    "sequencer": true
+   },
+   "guide": {
+    "inspector": true,
+    "focus": true,
+    "sequencer": true
+   }
+  },
+  "field_modules": {
+   "inspector": {
+    "hfravg": 3.443900460442497,
+    "stars": 40
+   },
+   "focus": {
+    "hfr": 3.438062154229643
+   },
+   "sequencer": {
+    "hfravg": 3.443900460442497,
+    "stars": 40
+   }
+  }
+ },
+ "preview": {
+  "modules": [
+   "GlobalDatastore",
+   "d1-Focus",
+   "d1-Inspector",
+   "d1-Navigator"
+  ],
+  "switches": [
+   true,
+   false,
+   true
+  ],
+  "wait_s": 90,
+  "tolerance": 1e-09,
+  "profile": "bpreview",
+  "saved": "preview-saved",
+  "switch": {
+   "inspector": [
+    true,
+    false,
+    true
+   ],
+   "focus": [
+    true,
+    false,
+    true
+   ],
+   "navigator": [
+    true,
+    false,
+    true
+   ]
+  },
+  "written": {
+   "inspector": [
+    true,
+    false,
+    true
+   ],
+   "focus": [
+    true,
+    false,
+    true
+   ],
+   "navigator": [
+    true,
+    false,
+    true
+   ]
+  },
+  "same": {
+   "inspector": true,
+   "focus": true,
+   "navigator": true
+  },
+  "reload": {
+   "profile": "bpreview",
+   "switch": false,
+   "written": false,
+   "same": true
+  }
+ },
+ "position": {
+  "location": [
+   "Far Away",
+   -20.0,
+   55.5,
+   1200.0
+  ],
+  "expected": {
+   "no_driver_no_position": true,
+   "no_driver_no_time": true,
+   "gps_time_published": true,
+   "gps_time_within_90s": true,
+   "gps_offset_is_a_number": true,
+   "no_mount_chosen_no_position": true,
+   "alive_no_mount": true,
+   "gps_location_of_an_absent_gps_alive": true,
+   "position_published": true,
+   "goto_followed_in_dump": true,
+   "position_matches_indi": true,
+   "goto_followed_in_events": true,
+   "location_published": true,
+   "position_after_restart": true,
+   "location_after_restart": true,
+   "gps_after_restart": true,
+   "indiserver_killed_position_withdrawn": true,
+   "indiserver_killed_ostserver_alive": true,
+   "indiserver_back_position_back": true,
+   "disconnected_position_withdrawn": true,
+   "reconnected_position_back": true,
+   "driver_restarted_new_pid": true,
+   "driver_reconnected_without_gesture": true,
+   "driver_back_goto_followed": true,
+   "driver_back_ostserver_alive": true
+  }
+ },
+ "workerhost": {
+  "forbidden": "^lib(Qt[0-9]*WebSockets|Qt[0-9]*Xml|avahi-|ost(?!basemodule\\.|indimodule\\.))",
+  "needed": [
+   "libostbasemodule.so",
+   "libQt6Gui.so.6",
+   "libQt6Core.so.6",
+   "libQt6Network.so.6"
+  ],
+  "needed_missing": [],
+  "needed_forbidden": [],
+  "linked_forbidden": [],
+  "resources": [],
+  "controller_resources": [
+   "globaldatastore",
+   "resources",
+   "translations"
+  ],
+  "executables": {
+   "worker:d1-Focus": "ost-worker",
+   "worker:d1-Inspector": "ost-worker",
+   "worker:d1-Navigator": "ost-worker"
+  },
+  "draws": {
+   "map_written": true,
+   "worker_alive": true,
+   "crashed": false
+  },
+  "absent": {
+   "modules": [
+    "GlobalDatastore"
+   ],
+   "logged": {
+    "Navigator": true,
+    "Inspector": true,
+    "Monitor": true
+   },
+   "ostserver": 1,
+   "workers": []
+  }
+ },
+ "workerlog": {
+  "wait_s": 30,
+  "no_library": "NoLibrary",
+  "output": {
+   "fell": true,
+   "logged": true,
+   "level": "ERROR",
+   "before_the_fall": true
+  },
+  "not_started": {
+   "logged": {
+    "Navigator": true,
+    "Inspector": true
+   },
+   "ostserver": 1,
+   "workers": []
+  }
+ },
+ "missing": {
+  "rest_s": 5,
+  "event_wait_s": 30,
+  "profile": "default",
+  "saved_profile": "missed",
+  "missing_key": "nosuchproperty",
+  "libraries": {
+   "miss": "libostbenchmiss",
+   "state": "libostbenchnostate",
+   "state_in_constructor": "libostbenchctorstate"
+  },
+  "labels": {
+   "miss": "Missing",
+   "miss_on_demand": "MissingOnDemand",
+   "state": "NoState",
+   "state_in_constructor": "StateInConstructor"
+  },
+  "judged": [
+   "probed",
+   "dump",
+   "ps",
+   "rest",
+   "state"
+  ],
+  "probed": {
+   "published": [
+    "libostbenchctorstate",
+    "libostbenchmiss",
+    "libostbenchnostate"
+   ],
+   "not_read": [],
+   "loaded": true,
+   "worker": true,
+   "fall_lines": 0
+  },
+  "dump": {
+   "order_taken": true,
+   "dump_answered": true,
+   "order_after": true,
+   "same_worker": true,
+   "processes": 0,
+   "fall_lines": 0,
+   "returned_null": true,
+   "kept": false,
+   "warnings": 2,
+   "levels": [
+    "WARNING"
+   ]
+  },
+  "ps": {
+   "order_taken": true,
+   "saved": true,
+   "order_after": true,
+   "same_worker": true,
+   "processes": 0,
+   "fall_lines": 0,
+   "returned_null": true,
+   "kept": false,
+   "warnings": 2,
+   "levels": [
+    "WARNING"
+   ]
+  },
+  "rest": {
+   "order_taken": true,
+   "rested": true,
+   "order_wakes": true,
+   "back": true,
+   "processes": 1,
+   "fall_lines": 0,
+   "returned_null": true,
+   "kept": false,
+   "warnings": 2,
+   "levels": [
+    "WARNING"
+   ]
+  },
+  "state": {
+   "order_taken": true,
+   "order_after": true,
+   "same_worker": true,
+   "processes": 0,
+   "fall_lines": 0,
+   "warnings": 2,
+   "levels": [
+    "WARNING"
+   ]
+  }
+ },
+ "orphan": {
+  "wait_s": 60,
+  "state_wait_s": 20,
+  "after_yz_s": 3,
+  "adopted": true,
+  "before": {
+   "state": "U"
+  },
+  "after_death": {
+   "logged": true,
+   "state": "D",
+   "yz_signals_its_pid": false
+  }
+ },
+ "absence": {
+  "absent_s": 35,
+  "after_return_s": 5,
+  "modules": [
+   "GlobalDatastore",
+   "Inspector",
+   "Navigator"
+  ],
+  "expected": {
+   "GlobalDatastore": {
+    "lost": 1,
+    "between": 0,
+    "back": 1
+   },
+   "Inspector": {
+    "lost": 1,
+    "between": 0,
+    "back": 1
+   },
+   "Navigator": {
+    "lost": 1,
+    "between": 0,
+    "back": 1
+   }
+  }
+ },
+ "indiunit": {
+  "wait_s": 60,
+  "settle_s": 3,
+  "start": {
+   "indiserver_is_the_units": true,
+   "drivers": {
+    "indi_simulator_ccd": 1,
+    "indi_simulator_telescope": 1
+   },
+   "state": "U"
+  },
+  "restart": {
+   "indiserver_is_the_units": true,
+   "same_indiserver": true,
+   "drivers": {
+    "indi_simulator_ccd": 1,
+    "indi_simulator_telescope": 1
+   }
+  },
+  "YA": {
+   "systemctl": [
+    [
+     "--no-ask-password",
+     "restart",
+     "ostserver-indiserver.service"
+    ]
+   ],
+   "restarted": true,
+   "ost_connected": true
+  },
+  "YZ": {
+   "systemctl": [
+    [
+     "--no-ask-password",
+     "stop",
+     "ostserver-indiserver.service"
+    ]
+   ],
+   "stopped": true,
+   "state": "D"
+  },
+  "YT": {
+   "systemctl": [
+    [
+     "--no-ask-password",
+     "kill",
+     "--signal=SIGKILL",
+     "ostserver-indiserver.service"
+    ],
+    [
+     "--no-ask-password",
+     "restart",
+     "ostserver-indiserver.service"
+    ]
+   ],
+   "killed": true,
+   "restarted": true
+  },
+  "signals_to_the_unit": [],
+  "inherited": []
+ },
+ "package": {
+  "scripts": {
+   "cmake/cpack/postinst": "Runtime",
+   "cmake/cpack/complete/postinst": "Complete",
+   "cmake/cpack/rpm/post-runtime": "Runtime",
+   "cmake/cpack/rpm/post-complete": "Complete",
+   "arch/ostserver.install": "Runtime",
+   "arch/ostserver-complete.install": "Complete"
+  },
+  "stopping_scripts": [
+   "cmake/cpack/complete/prerm",
+   "cmake/cpack/prerm",
+   "cmake/cpack/rpm/preun-complete"
+  ],
+  "expected": {
+   "Runtime": {
+    "installed": [
+     "lib/systemd/system/ostserver-indiserver.service",
+     "share/ostserver/ostserver-indiserver.env",
+     "share/polkit-1/rules.d/50-ostserver-indiserver.rules"
+    ],
+    "env": [
+     "OST_INDI_FIFO",
+     "OST_INDI_UNIT"
+    ],
+    "env_unit": true,
+    "unit_reads_env": true,
+    "unit_runs": true,
+    "unit_restarts": true,
+    "unit_user": [
+     "ostserver"
+    ],
+    "ostserver_reads_env": true,
+    "ostserver_wants": true,
+    "ostserver_after": true,
+    "ostserver_bound": [],
+    "rule": true,
+    "ostserver_service": {
+     "Type": [
+      "notify"
+     ],
+     "NotifyAccess": [
+      "all"
+     ],
+     "TimeoutStartSec": [
+      "120"
+     ],
+     "WatchdogSec": [
+      "30"
+     ],
+     "Restart": [
+      "on-failure"
+     ],
+     "RestartSec": [
+      "5"
+     ],
+     "RestartSteps": [
+      "3"
+     ],
+     "RestartMaxDelaySec": [
+      "40"
+     ],
+     "OOMPolicy": [
+      "continue"
+     ],
+     "ExecStart": [
+      "/bin/sh -c 'grep -v \"^[[:space:]]*#\" \"$HOME/.ost/ostserver.parms\" 2>/dev/null | grep -v \"^[[:space:]]*$\" | xargs -d \"\\n\" /usr/bin/ostserver'"
+     ]
+    }
+   },
+   "Complete": {
+    "installed": [
+     "lib/systemd/system/ostserver-indiserver.service",
+     "share/ostserver/ostserver-indiserver.env",
+     "share/polkit-1/rules.d/50-ostserver-indiserver.rules"
+    ],
+    "env": [
+     "OST_INDI_FIFO",
+     "OST_INDI_UNIT"
+    ],
+    "env_unit": true,
+    "unit_reads_env": true,
+    "unit_runs": true,
+    "unit_restarts": true,
+    "unit_user": [
+     "ostserver"
+    ],
+    "ostserver_reads_env": true,
+    "ostserver_wants": true,
+    "ostserver_after": true,
+    "ostserver_bound": [],
+    "rule": true,
+    "ostserver_service": {
+     "Type": [
+      "notify"
+     ],
+     "NotifyAccess": [
+      "all"
+     ],
+     "TimeoutStartSec": [
+      "120"
+     ],
+     "WatchdogSec": [
+      "30"
+     ],
+     "Restart": [
+      "on-failure"
+     ],
+     "RestartSec": [
+      "5"
+     ],
+     "RestartSteps": [
+      "3"
+     ],
+     "RestartMaxDelaySec": [
+      "40"
+     ],
+     "OOMPolicy": [
+      "continue"
+     ],
+     "ExecStart": [
+      "/bin/sh -c 'grep -v \"^[[:space:]]*#\" \"$HOME/.ost/ostserver.parms\" 2>/dev/null | grep -v \"^[[:space:]]*$\" | xargs -d \"\\n\" /usr/bin/ostserver'"
+     ]
+    }
+   },
+   "depends": {
+    "debian/control": [
+     "ostserver",
+     "ostserver-complete"
+    ],
+    "DebianPackage.cmake": [
+     "COMPLETE",
+     "RUNTIME"
+    ],
+    "RpmPackage.cmake": true,
+    "arch/PKGBUILD": true,
+    "debian install lists": [
+     "ostserver-complete.install",
+     "ostserver.install"
+    ]
+   },
+   "scripts": {
+    "cmake/cpack/postinst": {
+     "lines": 2,
+     "unit_user": [
+      "bench-user"
+     ],
+     "rule_user": [
+      "bench-user"
+     ]
+    },
+    "cmake/cpack/complete/postinst": {
+     "lines": 2,
+     "unit_user": [
+      "bench-user"
+     ],
+     "rule_user": [
+      "bench-user"
+     ]
+    },
+    "cmake/cpack/rpm/post-runtime": {
+     "lines": 2,
+     "unit_user": [
+      "bench-user"
+     ],
+     "rule_user": [
+      "bench-user"
+     ]
+    },
+    "cmake/cpack/rpm/post-complete": {
+     "lines": 2,
+     "unit_user": [
+      "bench-user"
+     ],
+     "rule_user": [
+      "bench-user"
+     ]
+    },
+    "arch/ostserver.install": {
+     "lines": 2,
+     "unit_user": [
+      "bench-user"
+     ],
+     "rule_user": [
+      "bench-user"
+     ]
+    },
+    "arch/ostserver-complete.install": {
+     "lines": 2,
+     "unit_user": [
+      "bench-user"
+     ],
+     "rule_user": [
+      "bench-user"
+     ]
+    }
+   },
+   "removal": {
+    "sequences": {
+     "arch": {
+      "ostserver to ostserver-complete": {
+       "failed": [],
+       "ostserver-indiserver.service.d": {
+        "local.conf": "bench-second"
+       },
+       "ostserver.service.d": {
+        "local.conf": "bench-second"
+       },
+       "user_data": []
+      },
+      "ostserver to ostserver-complete, the installation first": {
+       "failed": [],
+       "ostserver-indiserver.service.d": {
+        "local.conf": "bench-second"
+       },
+       "ostserver.service.d": {
+        "local.conf": "bench-second"
+       },
+       "user_data": []
+      },
+      "ostserver-complete to ostserver": {
+       "failed": [],
+       "ostserver-indiserver.service.d": {
+        "local.conf": "bench-second"
+       },
+       "ostserver.service.d": {
+        "local.conf": "bench-second"
+       },
+       "user_data": []
+      },
+      "ostserver-complete to ostserver, the installation first": {
+       "failed": [],
+       "ostserver-indiserver.service.d": {
+        "local.conf": "bench-second"
+       },
+       "ostserver.service.d": {
+        "local.conf": "bench-second"
+       },
+       "user_data": []
+      },
+      "remove ostserver": {
+       "failed": [],
+       "ostserver-indiserver.service.d": null,
+       "ostserver.service.d": null,
+       "user_data": []
+      },
+      "remove ostserver, a file of the administrator's": {
+       "failed": [],
+       "ostserver-indiserver.service.d": null,
+       "ostserver.service.d": {
+        "override.conf": ""
+       },
+       "user_data": []
+      },
+      "remove ostserver-complete": {
+       "failed": [],
+       "ostserver-indiserver.service.d": null,
+       "ostserver.service.d": null,
+       "user_data": []
+      },
+      "upgrade ostserver": {
+       "failed": [],
+       "ostserver-indiserver.service.d": {
+        "local.conf": "bench-second"
+       },
+       "ostserver.service.d": {
+        "local.conf": "bench-second"
+       },
+       "user_data": []
+      },
+      "upgrade ostserver-complete": {
+       "failed": [],
+       "ostserver-indiserver.service.d": {
+        "local.conf": "bench-second"
+       },
+       "ostserver.service.d": {
+        "local.conf": "bench-second"
+       },
+       "user_data": []
+      }
+     },
+     "cpack-deb": {
+      "ostserver to ostserver-complete, then the purge of ostserver": {
+       "failed": [],
+       "ostserver-indiserver.service.d": {
+        "local.conf": "bench-second"
+       },
+       "ostserver.service.d": {
+        "local.conf": "bench-second"
+       },
+       "user_data": []
+      },
+      "ostserver-complete to ostserver, then the purge of ostserver-complete": {
+       "failed": [],
+       "ostserver-indiserver.service.d": {
+        "local.conf": "bench-second"
+       },
+       "ostserver.service.d": {
+        "local.conf": "bench-second"
+       },
+       "user_data": []
+      },
+      "purge ostserver": {
+       "failed": [],
+       "ostserver-indiserver.service.d": null,
+       "ostserver.service.d": null,
+       "user_data": []
+      },
+      "purge ostserver, a file of the administrator's": {
+       "failed": [],
+       "ostserver-indiserver.service.d": null,
+       "ostserver.service.d": {
+        "override.conf": ""
+       },
+       "user_data": []
+      },
+      "purge ostserver-complete": {
+       "failed": [],
+       "ostserver-indiserver.service.d": null,
+       "ostserver.service.d": null,
+       "user_data": []
+      },
+      "remove ostserver": {
+       "failed": [],
+       "ostserver-indiserver.service.d": {
+        "local.conf": "bench-first"
+       },
+       "ostserver.service.d": {
+        "local.conf": "bench-first"
+       },
+       "user_data": []
+      },
+      "remove ostserver-complete": {
+       "failed": [],
+       "ostserver-indiserver.service.d": {
+        "local.conf": "bench-first"
+       },
+       "ostserver.service.d": {
+        "local.conf": "bench-first"
+       },
+       "user_data": []
+      },
+      "upgrade ostserver": {
+       "failed": [],
+       "ostserver-indiserver.service.d": {
+        "local.conf": "bench-second"
+       },
+       "ostserver.service.d": {
+        "local.conf": "bench-second"
+       },
+       "user_data": []
+      },
+      "upgrade ostserver-complete": {
+       "failed": [],
+       "ostserver-indiserver.service.d": {
+        "local.conf": "bench-second"
+       },
+       "ostserver.service.d": {
+        "local.conf": "bench-second"
+       },
+       "user_data": []
+      }
+     },
+     "cpack-rpm": {
+      "erase ostserver": {
+       "failed": [],
+       "ostserver-indiserver.service.d": null,
+       "ostserver.service.d": null,
+       "user_data": []
+      },
+      "erase ostserver, a file of the administrator's": {
+       "failed": [],
+       "ostserver-indiserver.service.d": null,
+       "ostserver.service.d": {
+        "override.conf": ""
+       },
+       "user_data": []
+      },
+      "erase ostserver-complete": {
+       "failed": [],
+       "ostserver-indiserver.service.d": null,
+       "ostserver.service.d": null,
+       "user_data": []
+      },
+      "ostserver to ostserver-complete": {
+       "failed": [],
+       "ostserver-indiserver.service.d": {
+        "local.conf": "bench-second"
+       },
+       "ostserver.service.d": {
+        "local.conf": "bench-second"
+       },
+       "user_data": []
+      },
+      "ostserver to ostserver-complete, the erasure first": {
+       "failed": [],
+       "ostserver-indiserver.service.d": {
+        "local.conf": "bench-second"
+       },
+       "ostserver.service.d": {
+        "local.conf": "bench-second"
+       },
+       "user_data": []
+      },
+      "ostserver-complete to ostserver": {
+       "failed": [],
+       "ostserver-indiserver.service.d": {
+        "local.conf": "bench-second"
+       },
+       "ostserver.service.d": {
+        "local.conf": "bench-second"
+       },
+       "user_data": []
+      },
+      "ostserver-complete to ostserver, the erasure first": {
+       "failed": [],
+       "ostserver-indiserver.service.d": {
+        "local.conf": "bench-second"
+       },
+       "ostserver.service.d": {
+        "local.conf": "bench-second"
+       },
+       "user_data": []
+      },
+      "upgrade ostserver": {
+       "failed": [],
+       "ostserver-indiserver.service.d": {
+        "local.conf": "bench-second"
+       },
+       "ostserver.service.d": {
+        "local.conf": "bench-second"
+       },
+       "user_data": []
+      },
+      "upgrade ostserver-complete": {
+       "failed": [],
+       "ostserver-indiserver.service.d": {
+        "local.conf": "bench-second"
+       },
+       "ostserver.service.d": {
+        "local.conf": "bench-second"
+       },
+       "user_data": []
+      }
+     },
+     "dh": {
+      "ostserver to ostserver-complete, then the purge of ostserver": {
+       "failed": [],
+       "ostserver-indiserver.service.d": {
+        "local.conf": "bench-second"
+       },
+       "ostserver.service.d": {
+        "local.conf": "bench-second"
+       },
+       "user_data": []
+      },
+      "ostserver-complete to ostserver, then the purge of ostserver-complete": {
+       "failed": [],
+       "ostserver-indiserver.service.d": {
+        "local.conf": "bench-second"
+       },
+       "ostserver.service.d": {
+        "local.conf": "bench-second"
+       },
+       "user_data": []
+      },
+      "purge ostserver": {
+       "failed": [],
+       "ostserver-indiserver.service.d": null,
+       "ostserver.service.d": null,
+       "user_data": []
+      },
+      "purge ostserver, a file of the administrator's": {
+       "failed": [],
+       "ostserver-indiserver.service.d": null,
+       "ostserver.service.d": {
+        "override.conf": ""
+       },
+       "user_data": []
+      },
+      "purge ostserver-complete": {
+       "failed": [],
+       "ostserver-indiserver.service.d": null,
+       "ostserver.service.d": null,
+       "user_data": []
+      },
+      "remove ostserver": {
+       "failed": [],
+       "ostserver-indiserver.service.d": {
+        "local.conf": "bench-first"
+       },
+       "ostserver.service.d": {
+        "local.conf": "bench-first"
+       },
+       "user_data": []
+      },
+      "remove ostserver-complete": {
+       "failed": [],
+       "ostserver-indiserver.service.d": {
+        "local.conf": "bench-first"
+       },
+       "ostserver.service.d": {
+        "local.conf": "bench-first"
+       },
+       "user_data": []
+      },
+      "upgrade ostserver": {
+       "failed": [],
+       "ostserver-indiserver.service.d": {
+        "local.conf": "bench-second"
+       },
+       "ostserver.service.d": {
+        "local.conf": "bench-second"
+       },
+       "user_data": []
+      },
+      "upgrade ostserver-complete": {
+       "failed": [],
+       "ostserver-indiserver.service.d": {
+        "local.conf": "bench-second"
+       },
+       "ostserver.service.d": {
+        "local.conf": "bench-second"
+       },
+       "user_data": []
+      }
+     }
+    },
+    "wiring": {
+     "DebianPackage.cmake": {
+      "COMPLETE": {
+       "postinst": "cmake/cpack/complete/postinst",
+       "postrm": "cmake/cpack/postrm",
+       "prerm": "cmake/cpack/complete/prerm"
+      },
+      "RUNTIME": {
+       "postinst": "cmake/cpack/postinst",
+       "postrm": "cmake/cpack/postrm",
+       "prerm": "cmake/cpack/prerm"
+      }
+     },
+     "RpmPackage.cmake": {
+      "COMPLETE": {
+       "post": "cmake/cpack/rpm/post-complete",
+       "postun": "cmake/cpack/rpm/postun",
+       "preun": "cmake/cpack/rpm/preun-complete"
+      },
+      "RUNTIME": {
+       "post": "cmake/cpack/rpm/post-runtime",
+       "postun": "cmake/cpack/rpm/postun"
+      }
+     },
+     "arch/PKGBUILD": {
+      "ostserver": {
+       "post_install": "arch/ostserver.install",
+       "post_remove": "arch/ostserver.install",
+       "post_upgrade": "arch/ostserver.install"
+      },
+      "ostserver-complete": {
+       "post_install": "arch/ostserver-complete.install",
+       "post_remove": "arch/ostserver-complete.install",
+       "post_upgrade": "arch/ostserver-complete.install",
+       "pre_remove": "arch/ostserver-complete.install"
+      }
+     },
+     "debian/rules": {
+      "ostserver": {
+       "postinst": "cmake/cpack/postinst",
+       "postrm": "cmake/cpack/postrm"
+      },
+      "ostserver-complete": {
+       "postinst": "cmake/cpack/complete/postinst",
+       "postrm": "cmake/cpack/postrm",
+       "prerm": "cmake/cpack/complete/prerm"
+      }
+     }
+    }
+   }
+  }
+ },
+ "notify": {
+  "what": "ostserver started by ostserver.service's own ExecStart= line under a NOTIFY_SOCKET the bench reads, its start held by a library whose probe hangs (L5.4's bound, 30 s), WATCHDOG_USEC watchdog_usec, the test hook OST_TEST_HOLD_LOOP_MS at hold_ms (after, for); then an MR; then ostserver started as every part starts it, without NOTIFY_SOCKET (ost_bench.py, notify())",
+  "watchdog_usec": 3000000,
+  "hold_ms": [
+   6000,
+   6000
+  ],
+  "within_s": 90,
+  "held_s": 25,
+  "ready_margin_s": 5,
+  "observe_s": 6,
+  "dump_after_mr_s": 2,
+  "judged": [
+   "start",
+   "beats",
+   "mr",
+   "sender",
+   "without"
+  ],
+  "start": {
+   "answered": true,
+   "ready_once": true,
+   "held": true,
+   "ready_not_before_answer": true
+  },
+  "beats": {
+   "period_ms": 750,
+   "never_faster": true,
+   "within_deadline": true,
+   "none_while_held": true,
+   "again_after": true
+  },
+  "mr": {
+   "held": true,
+   "answers_meanwhile": true,
+   "beats_kept": true,
+   "published": true
+  },
+  "sender": {
+   "messages": [
+    "READY=1",
+    "WATCHDOG=1"
+   ],
+   "from_ostserver": true,
+   "not_the_main_process": true,
+   "children_watched": true,
+   "children_inherit": []
+  },
+  "without": {
+   "sent": 0,
+   "logged": 0
+  }
+ },
+ "conformance": {
+  "reference": "monitor",
+  "known": {
+   "allsky": {
+    "dump": {
+     "seen": "\\.value: no `ms` \\(integer\\)$",
+     "what": "an element `time` whose `usems` is false has a value without `ms`: the page gives a time's value as {\"hh\", \"mm\", \"ss\", \"ms\"}, `usems` saying only whether the milliseconds are displayed (documentation/content/dev/dev-client/structure.en.md:274-275); the core's dumper writes `ms` only when `usems` is true (libs/utils/elementjsondumper.cpp:356, OST's 573dafa1, in the base)"
+    }
+   },
+   "dummy": {
+    "dump": {
+     "seen": "\\.value: no `ms` \\(integer\\)$",
+     "what": "an element `time` whose `usems` is false has a value without `ms`: the page gives a time's value as {\"hh\", \"mm\", \"ss\", \"ms\"}, `usems` saying only whether the milliseconds are displayed (documentation/content/dev/dev-client/structure.en.md:274-275); the core's dumper writes `ms` only when `usems` is true (libs/utils/elementjsondumper.cpp:356, OST's 573dafa1, in the base)"
+    }
+   },
+   "navigator": {
+    "dump": {
+     "seen": "\\.value: no `ms` \\(integer\\)$",
+     "what": "an element `time` whose `usems` is false has a value without `ms`: the page gives a time's value as {\"hh\", \"mm\", \"ss\", \"ms\"}, `usems` saying only whether the milliseconds are displayed (documentation/content/dev/dev-client/structure.en.md:274-275); the core's dumper writes `ms` only when `usems` is true (libs/utils/elementjsondumper.cpp:356, OST's 573dafa1, in the base)"
+    }
+   },
+   "parkmanager": {
+    "dump": {
+     "seen": "\\.value: no `ms` \\(integer\\)$",
+     "what": "an element `time` whose `usems` is false has a value without `ms`: the page gives a time's value as {\"hh\", \"mm\", \"ss\", \"ms\"}, `usems` saying only whether the milliseconds are displayed (documentation/content/dev/dev-client/structure.en.md:274-275); the core's dumper writes `ms` only when `usems` is true (libs/utils/elementjsondumper.cpp:356, OST's 573dafa1, in the base)"
+    }
+   }
+  }
+ }
+}

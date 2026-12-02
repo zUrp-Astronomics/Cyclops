@@ -1,0 +1,18 @@
+<?xml version="1.0" standalone='no'?>
+<!DOCTYPE service-group SYSTEM "avahi-service.dtd">
+<!--
+  SOURCE: cyclops — 4_Firmware/image/br2-external/board/zero2w/overlay/etc/avahi/services/http.service
+  AUTHOR: engineer
+  DATE: 2026-10-15
+  STATUS: active
+
+  Announces cyclops-bench's http server over mDNS/DNS-SD (_http._tcp, port 80), beside the
+  host name cyclops-bench.local that avahi-daemon publishes by itself.
+-->
+<service-group>
+  <name replace-wildcards="yes">Cyclops measurement on %h</name>
+  <service>
+    <type>_http._tcp</type>
+    <port>80</port>
+  </service>
+</service-group>

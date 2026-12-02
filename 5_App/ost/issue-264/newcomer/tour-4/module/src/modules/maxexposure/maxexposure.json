@@ -1,0 +1,27 @@
+{
+"globallov": {
+},
+"p": {
+    "telescope": {
+        "devcat": "Control", "group": "", "order": "010",
+        "label": "Telescope", "permission": 2,
+        "e": {
+            "focallength": { "type": "float", "label": "Focal length (mm)", "order": "01", "directedit": true, "value": 0 }
+        }
+    },
+    "actions": {
+        "devcat": "Control", "group": "", "order": "020",
+        "label": "Actions", "permission": 2, "rule": 1,
+        "e": {
+            "compute": { "type": "bool", "label": "Compute", "order": "01", "directedit": true, "value": false }
+        }
+    },
+    "result": {
+        "devcat": "Control", "group": "", "order": "030",
+        "label": "Result", "permission": 0,
+        "e": {
+            "maxexposure": { "type": "float", "label": "Longest exposure (s), 0 = no result", "order": "01", "value": 0, "format": "%.2f" }
+        }
+    }
+}
+}

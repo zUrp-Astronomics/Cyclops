@@ -1,0 +1,141 @@
+From 34ff00d85c9226b220266f4b6bca96e4ff2bd03b Mon Sep 17 00:00:00 2001
+From: gehelem <gilles@joag.fr>
+Date: Sat, 10 Oct 2026 16:09:16 +0200
+Subject: [PATCH] Forward an isolated module's own logs to the central log/WS
+ log panel
+
+Same gap as otherModuleEvent (issue #235's fix, previous commit):
+Datastore::logSignal (emitted by logInfo()/logWarning()/logError()/
+logCritical()/logDebug()) was never connected for an isolated module -
+nothing listened to it in the worker process, and Controller never
+heard about it either. ModuleWorker now relays each emission to
+Controller, which connects it straight to Logger::onLog and
+WShandler::onLog - identical signatures to the in-process path, no
+lambda needed.
+
+Confirmed live by Gilles.
+
+Rebased on 2579a243 without change.
+
+Changelog: fixed
+---
+ src/controller.cpp         |  6 ++++++
+ src/moduleprocessproxy.cpp |  9 +++++++++
+ src/moduleprocessproxy.h   |  6 ++++++
+ src/moduleworker.cpp       | 13 +++++++++++++
+ src/moduleworker.h         | 10 ++++++----
+ 5 files changed, 40 insertions(+), 4 deletions(-)
+
+diff --git a/src/controller.cpp b/src/controller.cpp
+index 22b4402d..fdbc0e4f 100644
+--- a/src/controller.cpp
++++ b/src/controller.cpp
+@@ -360,6 +360,12 @@ bool Controller::loadModule(QString lib, QString label, QString profile)
+         // Basemodule, it's the exact same OST::ExtEvent either way.
+         connect(proxy, &ModuleProcessProxy::interModuleRequest, this, &Controller::onInterModuleRequest);
+ 
++        // Same two connections an in-process module's own logSignal gets
++        // a few lines below (non-isolated path) - identical signatures,
++        // no lambda needed, straight signal->slot like the original.
++        connect(proxy, &ModuleProcessProxy::logMessage, mLogger, &OST::Logger::onLog);
++        connect(proxy, &ModuleProcessProxy::logMessage, wshandler, &WShandler::onLog);
++
+         // Issue #235 - same signal an in-process module's own
+         // onOtherModuleEvent slot connects to (further down this same
+         // function): every otherModuleEvent broadcast, regardless of
+diff --git a/src/moduleprocessproxy.cpp b/src/moduleprocessproxy.cpp
+index 62ed304b..1a6781f1 100644
+--- a/src/moduleprocessproxy.cpp
++++ b/src/moduleprocessproxy.cpp
+@@ -97,6 +97,15 @@ void ModuleProcessProxy::handleIncomingLine(const QByteArray &line)
+         return;
+     }
+ 
++    if (obj["cmd"].toString() == "log")
++    {
++        QVariantList args;
++        for (const QJsonValue &v : obj["args"].toArray()) args << v.toVariant();
++        emit logMessage(static_cast<OST::LogLevel>(obj["level"].toInt()), obj["message"].toString(),
++                        args, obj["context"].toString());
++        return;
++    }
++
+     if (obj["cmd"].toString() == "interModuleRequest")
+     {
+         // Same field shape as sendExternalEvent()'s own outgoing
+diff --git a/src/moduleprocessproxy.h b/src/moduleprocessproxy.h
+index a0faf2c5..e2198ff5 100644
+--- a/src/moduleprocessproxy.h
++++ b/src/moduleprocessproxy.h
+@@ -85,6 +85,12 @@ class ModuleProcessProxy : public QObject
+         // onInterModuleRequest(), same slot, same signature, no special
+         // casing needed on the receiving end.
+         void interModuleRequest(OST::ExtEvent event);
++        // This module's own logInfo()/logWarning()/etc. - connect
++        // straight to OST::Logger::onLog/WShandler::onLog, same signature,
++        // same as an in-process module's own direct connect() to both
++        // (controller.cpp's loadModule()).
++        void logMessage(OST::LogLevel level, const QString &message,
++                        const QVariantList &args, const QString &context);
+ 
+     private slots:
+         void onNewConnection();
+diff --git a/src/moduleworker.cpp b/src/moduleworker.cpp
+index fc7d375f..c35d291a 100644
+--- a/src/moduleworker.cpp
++++ b/src/moduleworker.cpp
+@@ -69,6 +69,7 @@ bool ModuleWorker::start()
+ 
+     connect(_mod, &Basemodule::moduleEvent, this, &ModuleWorker::onModuleEvent);
+     connect(_mod, &Basemodule::interModuleRequest, this, &ModuleWorker::onInterModuleRequest);
++    connect(_mod, &Basemodule::logSignal, this, &ModuleWorker::onLogSignal);
+ 
+     _socket = new QLocalSocket(this);
+     connect(_socket, &QLocalSocket::connected, this, &ModuleWorker::onConnected);
+@@ -267,6 +268,18 @@ void ModuleWorker::onInterModuleRequest(OST::ExtEvent event)
+     sendEnvelope(obj);
+ }
+ 
++void ModuleWorker::onLogSignal(OST::LogLevel level, const QString &message,
++                               const QVariantList &args, const QString &context)
++{
++    QJsonObject obj;
++    obj["cmd"] = "log";
++    obj["level"] = static_cast<int>(level);
++    obj["message"] = message;
++    obj["args"] = QJsonArray::fromVariantList(args);
++    obj["context"] = context;
++    sendEnvelope(obj);
++}
++
+ void ModuleWorker::sendRegistration()
+ {
+     QJsonObject obj;
+diff --git a/src/moduleworker.h b/src/moduleworker.h
+index 922b7222..39ebb67b 100644
+--- a/src/moduleworker.h
++++ b/src/moduleworker.h
+@@ -45,10 +45,6 @@
+  * own giveMeADevice("gps", ...)) - harmless overhead an INDI server is
+  * designed to handle, not something this module actually needs.
+  *
+- * Logging from an isolated module's own logInfo()/logWarning()/etc. does
+- * not reach the central log/WS log panel yet - out of scope for this
+- * pass, a separate, still-open gap.
+- *
+  * Framing: newline-delimited JSON on the QLocalSocket in both
+  * directions - QJsonDocument::toJson(Compact) never embeds a raw '\n',
+  * so splitting the receive buffer on it is safe and needs no separate
+@@ -80,6 +76,12 @@ class ModuleWorker : public QObject
+         // - relayed to Controller so it can route it to whatever module
+         // was actually targeted, in-process or isolated.
+         void onInterModuleRequest(OST::ExtEvent event);
++        // This module's own logInfo()/logWarning()/etc. (Datastore::
++        // logSignal, libs/datastore.h) - relayed to Controller so it
++        // reaches the central log and every connected client, same as an
++        // in-process module's direct connect() to Logger/WShandler does.
++        void onLogSignal(OST::LogLevel level, const QString &message,
++                          const QVariantList &args, const QString &context);
+ 
+     private:
+         void sendEnvelope(const QJsonObject &obj);

@@ -1,0 +1,199 @@
+From 026f828471c0aea624a4767a281a47c8f14ac9e7 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Thu, 12 Nov 2026 06:09:16 +0100
+Subject: [PATCH 1/9] stacker: detect the alignment stars as astroalign does
+
+Problem: with alignment on (SEP), the stacker drops every frame of a dense
+or nebulous field: m42-sample 0/20 aligned (inliers 5 for 6 required),
+star 0/20 (2-5), while m101-2s aligns 20/20 (IMX533, 3008 x 3008, RGGB).
+
+Root cause: SepFrameAligner::detectStars() asks stellarsolver for 50
+objects (initialKeep), and stellarsolver cuts on OVAL SIZE before any
+sort by brightness (internalextractorsolver.cpp:626-636; one partition
+under Qt 6, stellarsolver.cpp:334-340): the 10 kept are the brightest of
+the 50 biggest blobs. On m42 and star, 3 of them are saturated and 2-5
+are extended or fragments of one object (Trapezium, a bright star split
+by deblending), whose centroids move from frame to frame. stellarsolver
+also skips its saturation filter on float data (:809-821).
+
+Fix: detectStars() runs astroalign 2.6.2's _find_sources, the detection
+ALS aligns with: sep_background (64 x 64 tiles, 3 x 3 filter), threshold
+5 x globalrms, sep_extract with minarea 5 and SEP's defaults (3 x 3
+kernel, deblend 32 / 0.005, clean), sorted by flux, the maxStars first,
+no photometry. SEP is the copy embedded in libs/stellarsolver, compiled
+into the stacker (stellarsolver builds it with hidden visibility):
+libs/stellarsolver and the extraction other modules use are untouched.
+
+Verification (linbench, i7-7700HQ, 2 frames/s x 10 s, 21 frames, alignment
+SEP): aligned m42 17/21 (stock 1/21), m101 21/21 (21/21), star 1/21
+(1/21); stack rate held 2.0-2.5 frames/s (stock 2.0), RSS 0.92 GB. The
+full extraction alternative (no initialKeep) aligns m42 too but holds
+0.5-1.0 frames/s: photometry costs ~0.86 ms per object (C3: 927 ms on
+m42's 1080 objects). star needs the point match (next patch).
+---
+ CMakeLists.txt           |   9 +++
+ libs/sepframealigner.cpp | 116 +++++++++++++++++++++++----------------
+ 2 files changed, 79 insertions(+), 46 deletions(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 25e85b1..212f69b 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -613,6 +613,15 @@ add_library(oststacker SHARED
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/framealigner.cpp
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/sepframealigner.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/sepframealigner.cpp
++    # SEP itself, for the stacker's star detection (astroalign's _find_sources):
++    # stellarsolver builds it with hidden visibility, so it is not reachable there.
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/stellarsolver/stellarsolver/sep/analyse.cpp
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/stellarsolver/stellarsolver/sep/background.cpp
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/stellarsolver/stellarsolver/sep/convolve.cpp
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/stellarsolver/stellarsolver/sep/deblend.cpp
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/stellarsolver/stellarsolver/sep/extract.cpp
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/stellarsolver/stellarsolver/sep/lutz.cpp
++    ${CMAKE_CURRENT_SOURCE_DIR}/libs/stellarsolver/stellarsolver/sep/util.cpp
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/opencvframealigner.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/libs/opencvframealigner.cpp
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/modules/stacker/saveworker.h
+diff --git a/libs/sepframealigner.cpp b/libs/sepframealigner.cpp
+index d5d98bb..6fed65a 100644
+--- a/libs/sepframealigner.cpp
++++ b/libs/sepframealigner.cpp
+@@ -1,4 +1,6 @@
+ #include "sepframealigner.h"
++#include "stellarsolver/sep/extract.h"
++#include "stellarsolver/sep/sep.h"
+ #include <fitsio.h>
+ #include <QEventLoop>
+ #include <QTimer>
+@@ -206,59 +208,81 @@ bool matchTriangles(const QList<FITSImage::Star> &frameStars, const QList<FITSIm
+ 
+ QList<FITSImage::Star> SepFrameAligner::detectStars(const cv::Mat &image, int maxStars) const
+ {
+-    // ResetSolver() on the full-resolution buffer, no pre-scaling of
+-    // our own - same as focus/guider/inspector/sequencer, proven to
+-    // work on real camera frames already. The Parameters tuning below
+-    // (initialKeep) is the normal, sanctioned customization path -
+-    // same mechanism Focus::buildStarDetectionParameters() already
+-    // uses - not a second-guess of the call itself.
+-    FITSImage::Statistic stats;
+-    stats.width = uint16_t(image.cols);
+-    stats.height = uint16_t(image.rows);
+-    stats.channels = 1;
+-    stats.ndim = 2;
+-    stats.samples_per_channel = uint32_t(image.cols) * uint32_t(image.rows);
+-    stats.bytesPerPixel = sizeof(float);
+-    stats.dataType = TFLOAT;
+-
+-    Solver solver;
+-    solver.ResetSolver(stats, image.data);
++    // astroalign's _find_sources (2.6.2), the detection ALS aligns with:
++    //   bkg = sep.Background(image)                     -> 64x64 tiles, 3x3 filter, fthresh 0
++    //   thresh = 5 * bkg.globalrms                       -> detection_sigma = 5
++    //   sep.extract(image - bkg.back(), thresh, minarea=5)
++    //       defaults: 3x3 kernel [[1,2,1],[2,4,2],[1,2,1]] (matched == conv without an
++    //       error array), deblend_nthresh 32, deblend_cont 0.005, clean, clean_param 1
++    //   sorted by flux, descending; the first max_control_points kept; no photometry.
++    // It replaces solver.FindStars(), which kept the 50 detections with the biggest
++    // ovals before any brightness sort (stellarsolver internalextractorsolver.cpp:
++    // 626-636; one partition under Qt 6, stellarsolver.cpp:334-340) and ran HFR on them.
++    // Deliberate differences: the mono proxy of the frame (FrameAligner::toMono) is the
++    // image, as before; maxStars (10) stays the count kept, the triangle matching of
++    // this backend being sized for it.
++    using namespace SEP;
++    cv::Mat data;
++    image.convertTo(data, CV_32F);
++    if (!data.isContinuous())
++    {
++        data = data.clone();
++    }
+ 
+-    // Same ResetSolver()/FindStars(stellarSolverProfiles[0]) base as
+-    // focus/guider/inspector/sequencer, but with Parameters::initialKeep
+-    // capped - same customization mechanism Focus::
+-    // buildStarDetectionParameters() already uses for its own detection
+-    // tuning. initialKeep (default: effectively unlimited) is what
+-    // StellarSolver's own extraction loop uses to cap how many sources
+-    // get full per-star processing (HFR, deblending) - unlike keepNum,
+-    // which only truncates the list afterwards, once that work is
+-    // already done. We only ever keep maxStars of them anyway; a
+-    // generous 5x margin leaves room for the odd spurious detection
+-    // without asking SEP to fully characterize every one of the
+-    // (possibly hundreds of) fainter sources a real deep frame has.
+-    Parameters params = solver.stellarSolverProfiles[0];
+-    params.initialKeep = maxStars * 5;
++    sep_image im = {data.data, nullptr, nullptr, nullptr, SEP_TFLOAT, 0, 0, 0,
++                    data.cols, data.rows, data.cols, data.rows, 0.0, SEP_NOISE_NONE, 1.0, 0.0
++                   };
++    sep_bkg *bkg = nullptr;
++    QList<FITSImage::Star> stars;
++    if (sep_background(&im, 64, 64, 3, 3, 0.0, &bkg) != 0)
++    {
++        return stars;
++    }
++    const float thresh = 5.0f * bkg->globalrms;
++    const int status = sep_bkg_subarray(bkg, im.data, im.dtype);
++    sep_bkg_free(bkg);
++    if (status != 0)
++    {
++        return stars;
++    }
+ 
+-    // FindStars() is async; this nested loop just blocks the calling
+-    // (align+stack worker) thread until the signal fires, same idea as
+-    // any synchronous wrapper over a Qt async API. The timeout is a
+-    // safety net only - ssReadySEP() fires successSEP unconditionally,
+-    // even with zero stars found, so this shouldn't normally trigger.
+-    QEventLoop loop;
+-    QObject::connect(&solver, &Solver::successSEP, &loop, &QEventLoop::quit);
+-    QTimer::singleShot(10000, &loop, &QEventLoop::quit);
+-    solver.FindStars(params);
+-    loop.exec();
++    float kernel[9] = {1, 2, 1, 2, 4, 2, 1, 2, 1};
++    sep_catalog *catalog = nullptr;
++    Extract extractor;
++    if (extractor.sep_extract(&im, thresh, SEP_THRESH_ABS, 5, kernel, 3, 3, SEP_FILTER_CONV,
++                              32, 0.005, 1, 1.0, &catalog) != 0 || catalog == nullptr)
++    {
++        if (catalog)
++        {
++            Extract::sep_catalog_free(catalog);
++        }
++        return stars;
++    }
+ 
+-    QList<FITSImage::Star> stars = solver.stars;
+-    std::sort(stars.begin(), stars.end(), [](const FITSImage::Star & a, const FITSImage::Star & b)
++    std::vector<int> order(catalog->nobj);
++    for (int i = 0; i < catalog->nobj; ++i)
++    {
++        order[i] = i;
++    }
++    std::sort(order.begin(), order.end(), [catalog](int a, int b)
+     {
+-        return a.flux > b.flux;
++        return catalog->flux[a] > catalog->flux[b];
+     });
+-    if (stars.size() > maxStars)
++    const int keep = std::min(int(order.size()), maxStars);
++    for (int k = 0; k < keep; ++k)
+     {
+-        stars = stars.mid(0, maxStars);
++        const int i = order[k];
++        FITSImage::Star star;
++        star.x = float(catalog->x[i]);
++        star.y = float(catalog->y[i]);
++        star.flux = catalog->flux[i];
++        star.peak = catalog->peak[i];
++        star.a = catalog->a[i];
++        star.b = catalog->b[i];
++        star.theta = catalog->theta[i];
++        stars.append(star);
+     }
++    Extract::sep_catalog_free(catalog);
+     return stars;
+ }
+ 
+-- 
+2.53.0
+

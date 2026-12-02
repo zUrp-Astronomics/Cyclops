@@ -1,0 +1,237 @@
+From 58a51f78221e6f6b84844bbba30b3bd1a24d83a0 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Sun, 8 Nov 2026 21:46:05 +0100
+Subject: [PATCH] modules: say whether they report their state, and log why one
+ cannot rest
+
+Problem: a module that reads the other modules' events or that does not say
+when it works cannot be stopped when it looks idle: the first would miss what
+it listens to, the second gives no way to tell a pause from work.
+
+Fix: Basemodule::declareReportsItsState(), called by the modules whose
+setStateEvent() tells when they work; the worker's registration carries it.
+Marked on demand, a module that listens or does not report is logged and runs
+as usual.
+
+Verification: OST's bench, part ondemand: the monitor and the stacker
+marked run on, and the log says why (ondemand.will_not_rest).
+
+Rebased on 2579a243: the module the base added, dofassistant
+(71099784), says when it works by setStateEvent(): it declares it too.
+
+Lot: L17
+Depends on: L10.3 10-module-event-relay/03-events-only-to-listeners.patch (the worker's registration, where a module says what it listens to)
+Depends on: L17.2 17-workers-on-demand/02-on-demand-mark.patch (the mark)
+---
+ libs/basemodule.cpp                       | 8 ++++++++
+ libs/basemodule.h                         | 7 +++++++
+ src/controller.cpp                        | 6 ++++++
+ src/moduleprocessproxy.cpp                | 1 +
+ src/moduleprocessproxy.h                  | 6 ++++++
+ src/modules/allsky/allsky.cpp             | 1 +
+ src/modules/dofassistant/dofassistant.cpp | 1 +
+ src/modules/focus/focus.cpp               | 1 +
+ src/modules/guider/guider.cpp             | 1 +
+ src/modules/inspector/inspector.cpp       | 1 +
+ src/modules/navigator/navigator.cpp       | 1 +
+ src/modules/polar/polar.cpp               | 1 +
+ src/moduleworker.cpp                      | 2 ++
+ 13 files changed, 37 insertions(+)
+
+diff --git a/libs/basemodule.cpp b/libs/basemodule.cpp
+index 25235de7..385a3fb5 100644
+--- a/libs/basemodule.cpp
++++ b/libs/basemodule.cpp
+@@ -420,6 +420,14 @@ bool Basemodule::listensToOtherModules() const
+ {
+     return mListensToOtherModules;
+ }
++void Basemodule::declareReportsItsState()
++{
++    mReportsItsState = true;
++}
++bool Basemodule::reportsItsState() const
++{
++    return mReportsItsState;
++}
+ QString Basemodule::getHelpContent(QString language)
+ {
+     QString f = ":" + getClassName() + "." + language + ".md";
+diff --git a/libs/basemodule.h b/libs/basemodule.h
+index d5d8e41a..2777ef48 100644
+--- a/libs/basemodule.h
++++ b/libs/basemodule.h
+@@ -66,6 +66,12 @@ class Basemodule : public DBManager
+          */
+         void listenToOtherModules();
+         bool listensToOtherModules() const;
++        // Whether the module says when it works, through setStateEvent(): what
++        // lets the controller stop an on-demand module that does nothing
++        // (Basemodule::isBusy()). The modules that do declare it, in their
++        // constructor; a module that says nothing is never stopped.
++        void declareReportsItsState();
++        bool reportsItsState() const;
+ 
+         virtual void onAfterInit(void);
+ 
+@@ -75,6 +81,7 @@ class Basemodule : public DBManager
+         QVariantMap mAvailableProfiles;
+         QSet<QString> mFamilies;
+         bool mListensToOtherModules = false;
++        bool mReportsItsState = false;
+         QString mWebroot;
+         int     mMinFreePercent = 10;
+         QString mModuleName;
+diff --git a/src/controller.cpp b/src/controller.cpp
+index 3ec190ca..a43f2c63 100644
+--- a/src/controller.cpp
++++ b/src/controller.cpp
+@@ -342,6 +342,12 @@ bool Controller::loadModule(QString lib, QString label, QString profile, bool on
+ 
+         connect(proxy, &ModuleProcessProxy::registered, this, [this, proxy, lowerlib, name]()
+         {
++            if (proxy->onDemand() && !proxy->canRest())
++            {
++                logInfo("Module %1 is marked on demand but will not rest: %2", {name,
++                           proxy->listensToOtherModules() ? "it listens to the other modules, whose events it would miss"
++                           : "it does not say when it works (no setStateEvent)"});
++            }
+             // Same loadedModules-*/loadedFamilies-* bookkeeping as the
+             // in-process path below (lines ~303-338 of this same
+             // function) - fed from the worker's own registration report
+diff --git a/src/moduleprocessproxy.cpp b/src/moduleprocessproxy.cpp
+index 4ad94622..56d4b2b0 100644
+--- a/src/moduleprocessproxy.cpp
++++ b/src/moduleprocessproxy.cpp
+@@ -130,6 +130,7 @@ void ModuleProcessProxy::handleIncomingLine(const QByteArray &line)
+         _families.clear();
+         for (const QJsonValue &v : obj["families"].toArray()) _families << v.toString();
+         _listensToOtherModules = obj["listens"].toBool();
++        _reportsItsState = obj["reports"].toBool();
+         _registered = true;
+         emit registered();
+         return;
+diff --git a/src/moduleprocessproxy.h b/src/moduleprocessproxy.h
+index ea5b83a1..7ab2484e 100644
+--- a/src/moduleprocessproxy.h
++++ b/src/moduleprocessproxy.h
+@@ -84,6 +84,11 @@ class ModuleProcessProxy : public QObject
+         // « on demand ».
+         bool onDemand() const { return _onDemand; }
+         void setOnDemand(bool onDemand) { _onDemand = onDemand; }
++        // Whether it can rest: its module says when it works and reads no other
++        // module's event, which it would miss while it is absent. False until
++        // the worker has registered.
++        bool reportsItsState() const { return _reportsItsState; }
++        bool canRest() const { return _reportsItsState && !_listensToOtherModules; }
+         // Asks the worker to exit cleanly (graceful "cmd":"terminate"
+         // message, same socket); falls back to QProcess::terminate()/
+         // kill() after a short grace period if it doesn't.
+@@ -143,6 +148,7 @@ class ModuleProcessProxy : public QObject
+         QProcess *_process = nullptr;
+         QLocalServer *_server = nullptr;
+         bool _listensToOtherModules = false;
++        bool _reportsItsState = false;
+         QLocalSocket *_socket = nullptr;
+         QByteArray _recvBuffer;
+         QString _className;
+diff --git a/src/modules/allsky/allsky.cpp b/src/modules/allsky/allsky.cpp
+index 0f9970b7..001eaa40 100644
+--- a/src/modules/allsky/allsky.cpp
++++ b/src/modules/allsky/allsky.cpp
+@@ -20,6 +20,7 @@ Allsky::Allsky(QString name, QString label, QString profile, QVariantMap availab
+     giveMeAnActions();
+ 
+     loadOstPropertiesFromFile(":allsky.json");
++    declareReportsItsState(); // its setStateEvent() says when it works
+     setMetadata("thisGithash", QString::fromStdString(Version::GIT_SHA1));
+     setMetadata("thisGitdate", QString::fromStdString(Version::GIT_DATE));
+     setMetadata("thisGitmessage", QString::fromStdString(Version::GIT_COMMIT_SUBJECT));
+diff --git a/src/modules/dofassistant/dofassistant.cpp b/src/modules/dofassistant/dofassistant.cpp
+index 363eecc6..28946039 100644
+--- a/src/modules/dofassistant/dofassistant.cpp
++++ b/src/modules/dofassistant/dofassistant.cpp
+@@ -16,6 +16,7 @@ Dofassistant::Dofassistant(QString name, QString label, QString profile, QVarian
+ {
+     Q_INIT_RESOURCE(dofassistant);
+     loadOstPropertiesFromFile(":dofassistant.json");
++    declareReportsItsState(); // its setStateEvent() says when it works
+ 
+     setMetadata("thisGithash", QString::fromStdString(Version::GIT_SHA1));
+     setMetadata("thisGitdate", QString::fromStdString(Version::GIT_DATE));
+diff --git a/src/modules/focus/focus.cpp b/src/modules/focus/focus.cpp
+index b2bddd8d..4b941b9a 100644
+--- a/src/modules/focus/focus.cpp
++++ b/src/modules/focus/focus.cpp
+@@ -22,6 +22,7 @@ Focus::Focus(QString name, QString label, QString profile, QVariantMap available
+     Q_INIT_RESOURCE(focus);
+ 
+     loadOstPropertiesFromFile(":focus.json");
++    declareReportsItsState(); // its setStateEvent() says when it works
+ 
+     setMetadata("thisGithash", QString::fromStdString(Version::GIT_SHA1));
+     setMetadata("thisGitdate", QString::fromStdString(Version::GIT_DATE));
+diff --git a/src/modules/guider/guider.cpp b/src/modules/guider/guider.cpp
+index e9bf428e..db5fcbbf 100644
+--- a/src/modules/guider/guider.cpp
++++ b/src/modules/guider/guider.cpp
+@@ -75,6 +75,7 @@ Guider::Guider(QString name, QString label, QString profile, QVariantMap availab
+ {
+     // Load property definitions from guider.json
+     loadOstPropertiesFromFile(":guider.json");
++    declareReportsItsState(); // its setStateEvent() says when it works
+ 
+     // Set module metadata
+     setMetadata("thisGithash", QString::fromStdString(Version::GIT_SHA1));
+diff --git a/src/modules/inspector/inspector.cpp b/src/modules/inspector/inspector.cpp
+index c695a64e..f093eac4 100644
+--- a/src/modules/inspector/inspector.cpp
++++ b/src/modules/inspector/inspector.cpp
+@@ -59,6 +59,7 @@ Inspector::Inspector(QString name, QString label, QString profile, QVariantMap a
+ 
+ {
+     loadOstPropertiesFromFile(":inspector.json");
++    declareReportsItsState(); // its setStateEvent() says when it works
+     setMetadata("thisGithash", QString::fromStdString(Version::GIT_SHA1));
+     setMetadata("thisGitdate", QString::fromStdString(Version::GIT_DATE));
+     setMetadata("thisGitmessage", QString::fromStdString(Version::GIT_COMMIT_SUBJECT));
+diff --git a/src/modules/navigator/navigator.cpp b/src/modules/navigator/navigator.cpp
+index 567784eb..7a2fe4b5 100644
+--- a/src/modules/navigator/navigator.cpp
++++ b/src/modules/navigator/navigator.cpp
+@@ -38,6 +38,7 @@ Navigator::Navigator(QString name, QString label, QString profile, QVariantMap a
+ {
+ 
+     loadOstPropertiesFromFile(":navigator.json");
++    declareReportsItsState(); // its setStateEvent() says when it works
+ 
+     setMetadata("thisGithash", QString::fromStdString(Version::GIT_SHA1));
+     setMetadata("thisGitdate", QString::fromStdString(Version::GIT_DATE));
+diff --git a/src/modules/polar/polar.cpp b/src/modules/polar/polar.cpp
+index a2357944..dc309a15 100644
+--- a/src/modules/polar/polar.cpp
++++ b/src/modules/polar/polar.cpp
+@@ -16,6 +16,7 @@ Polar::Polar(QString name, QString label, QString profile, QVariantMap available
+ 
+     giveMeAnActions();
+     loadOstPropertiesFromFile(":polar.json");
++    declareReportsItsState(); // its setStateEvent() says when it works
+ 
+     setMetadata("thisGithash", QString::fromStdString(Version::GIT_SHA1));
+     setMetadata("thisGitdate", QString::fromStdString(Version::GIT_DATE));
+diff --git a/src/moduleworker.cpp b/src/moduleworker.cpp
+index 89f42c6c..a0a008ac 100644
+--- a/src/moduleworker.cpp
++++ b/src/moduleworker.cpp
+@@ -342,6 +342,8 @@ void ModuleWorker::sendRegistration()
+     // Whether the module reads the other modules' events: the controller
+     // relays them to this worker only then.
+     obj["listens"] = _mod->listensToOtherModules();
++    // Whether it says when it works: the controller stops it only then.
++    obj["reports"] = _mod->reportsItsState();
+     sendEnvelope(obj);
+ }
+ 
+-- 
+2.53.0
+

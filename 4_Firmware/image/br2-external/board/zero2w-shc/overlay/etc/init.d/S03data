@@ -1,0 +1,189 @@
+#!/bin/sh
+# The data partition of the hand controller's image (#404): mounts it on /data at every start and,
+# at the first start, creates it — an ext4 filesystem labelled cyclops-data, on a primary partition
+# that takes all the card's space after the system's partitions. Its size is the card's, not the
+# image's: the image ends with the root filesystem (512 MB), and what follows on the card is free.
+# The root filesystem keeps its own room: /data full takes nothing from it.
+#
+# The card is the disk that holds the root filesystem (root=/dev/<disk>p<n> on the kernel's command
+# line, /dev/mmcblk0p2 on the Pi); the data partition is the next one, p<n+1>. At each start:
+# - /data already mounted: nothing;
+# - p<n+1> exists and is labelled cyclops-data: checked (e2fsck -p) and mounted on /data;
+# - p<n+1> exists, is not, and its creation by this script was under way (PENDING, written before
+#   the partition and removed once its filesystem is made: a power cut in between): formatted and
+#   mounted;
+# - p<n+1> exists and is anything else, or the table has no room for it, or the room after the
+#   system is under MIN_MB: nothing is created or touched, /data stays the root filesystem's
+#   directory, and the journal says why;
+# - else (the first start on a card larger than the image): the partition is written from the
+#   first 4 MiB boundary after the root's partition to the card's end (sfdisk --append), the
+#   kernel told (partx --add: the card is in use, the whole table cannot be read again), the
+#   filesystem made (mkfs.ext4, no reserved blocks: the system's room is its own partition), and
+#   mounted.
+# Never fatal: whatever happens is logged — console, and syslog under the tag `data` — and the boot
+# goes on. After syslogd (S01), before everything that writes in /data.
+
+DATA_DIR=/data
+LABEL=cyclops-data
+MIN_MB=64
+ALIGN_SECTORS=8192
+PENDING=/var/lib/cyclops-data/pending
+
+log() {
+	echo "S03data: $*"
+	logger -t data -- "$*" 2>/dev/null || true
+}
+
+is_mounted() {
+	grep -q "^[^ ]* $DATA_DIR " /proc/mounts
+}
+
+label_of() {
+	dumpe2fs -h "$1" 2>/dev/null | sed -n 's/^Filesystem volume name:[[:space:]]*//p'
+}
+
+mount_data() { # $1: the device; $2: fresh (just made: no check)
+	dev="$1"
+	if [ "${2:-}" != fresh ]; then
+		e2fsck -p "$dev" >/tmp/S03data.fsck 2>&1
+		status=$?
+		if [ "$status" -ge 4 ]; then
+			log "e2fsck -p $dev: status $status: $(tr '\n' ' ' </tmp/S03data.fsck | cut -c1-300)"
+		fi
+		rm -f /tmp/S03data.fsck
+	fi
+	mkdir -p "$DATA_DIR"
+	if ! out="$(mount -t ext4 -o noatime "$dev" "$DATA_DIR" 2>&1)"; then
+		log "FAIL: mount $dev on $DATA_DIR: $out; $DATA_DIR stays on the system's filesystem"
+		return 1
+	fi
+	log "$dev ($LABEL) mounted on $DATA_DIR: $(df -k "$DATA_DIR" | awk 'NR == 2 { printf "%d MiB, %d MiB free", $2 / 1024, $4 / 1024 }')"
+}
+
+make_fs() {
+	dev="$1"
+	if ! out="$(mkfs.ext4 -q -F -L "$LABEL" -m 0 "$dev" 2>&1)"; then
+		log "FAIL: mkfs.ext4 $dev: $out"
+		return 1
+	fi
+	rm -f "$PENDING"
+	sync
+	log "$dev formatted: ext4, label $LABEL"
+}
+
+start() {
+	if is_mounted; then
+		log "$DATA_DIR already mounted"
+		return 0
+	fi
+	root=""
+	for arg in $(cat /proc/cmdline); do
+		case "$arg" in root=*) root="${arg#root=}" ;; esac
+	done
+	part="${root#/dev/}"
+	disk="${part%p*}"
+	num="${part##*p}"
+	case "$root:$num" in
+	/dev/*p*:[0-9] | /dev/*p*:[0-9][0-9]) ;;
+	*)
+		log "no data partition: the root '$root' is not /dev/<disk>p<n>; $DATA_DIR stays on the system's filesystem"
+		return 0
+		;;
+	esac
+	sys="/sys/class/block"
+	if [ ! -e "$sys/$disk/size" ] || [ ! -e "$sys/$part/start" ]; then
+		log "no data partition: $disk or $part not in $sys; $DATA_DIR stays on the system's filesystem"
+		return 0
+	fi
+	data_num=$((num + 1))
+	data="${disk}p$data_num"
+
+	if [ -e "$sys/$data" ]; then
+		label="$(label_of "/dev/$data")"
+		if [ "$label" = "$LABEL" ]; then
+			mount_data "/dev/$data"
+			return 0
+		fi
+		if [ -f "$PENDING" ] && [ "$(cat "$PENDING")" = "$disk $(cat "$sys/$data/start")" ]; then
+			log "/dev/$data: its creation was interrupted (no filesystem yet): formatting it"
+			make_fs "/dev/$data" && mount_data "/dev/$data" fresh
+			return 0
+		fi
+		log "no data partition: /dev/$data exists and is not Cyclops's (label '${label:-none}'): left as it is; $DATA_DIR stays on the system's filesystem"
+		return 0
+	fi
+
+	disk_sectors="$(cat "$sys/$disk/size")"
+	root_end=$(($(cat "$sys/$part/start") + $(cat "$sys/$part/size")))
+	start_sector=$(((root_end + ALIGN_SECTORS - 1) / ALIGN_SECTORS * ALIGN_SECTORS))
+	free_mb=$(((disk_sectors - start_sector) / 2048))
+	[ "$disk_sectors" -gt "$start_sector" ] || free_mb=0
+	if [ "$free_mb" -lt "$MIN_MB" ]; then
+		log "no data partition: $free_mb MiB free on /dev/$disk after the system, under $MIN_MB MiB; $DATA_DIR stays on the system's filesystem"
+		return 0
+	fi
+	dump="$(sfdisk --dump "/dev/$disk" 2>&1)" || {
+		log "no data partition: sfdisk --dump /dev/$disk: $dump; $DATA_DIR stays on the system's filesystem"
+		return 0
+	}
+	if ! echo "$dump" | grep -q '^label: dos$'; then
+		log "no data partition: /dev/$disk's table is not an MBR (dos): left as it is; $DATA_DIR stays on the system's filesystem"
+		return 0
+	fi
+	others="$(echo "$dump" | grep -c '^/dev/' || true)"
+	if [ "$others" -ne "$num" ]; then
+		log "no data partition: /dev/$disk has $others partitions, the system's are $num: left as it is; $DATA_DIR stays on the system's filesystem"
+		return 0
+	fi
+
+	log "first start: creating /dev/$data, from sector $start_sector to the end of /dev/$disk ($free_mb MiB)"
+	mkdir -p "${PENDING%/*}"
+	echo "$disk $start_sector" >"$PENDING"
+	sync
+	if ! out="$(echo "start=$start_sector, type=83" | sfdisk --append --no-reread --no-tell-kernel -q "/dev/$disk" 2>&1)"; then
+		rm -f "$PENDING"
+		log "FAIL: sfdisk --append /dev/$disk: $out; $DATA_DIR stays on the system's filesystem"
+		return 0
+	fi
+	sync
+	if ! out="$(partx --add --nr "$data_num" "/dev/$disk" 2>&1)"; then
+		log "FAIL: partx --add /dev/$data: $out; the partition is written: it is formatted and mounted at the next start"
+		return 0
+	fi
+	waited=0
+	while [ ! -b "/dev/$data" ]; do
+		if [ "$waited" -ge 10 ]; then
+			log "FAIL: /dev/$data did not appear; the partition is written: it is formatted and mounted at the next start"
+			return 0
+		fi
+		sleep 1
+		waited=$((waited + 1))
+	done
+	if [ "$(cat "$sys/$data/start" 2>/dev/null)" != "$start_sector" ]; then
+		log "FAIL: /dev/$data starts at sector $(cat "$sys/$data/start" 2>/dev/null), not $start_sector: not formatted"
+		return 0
+	fi
+	make_fs "/dev/$data" && mount_data "/dev/$data" fresh && log "created: /dev/$data, $(($(cat "$sys/$data/size") / 2048)) MiB, the card's space after the system"
+	return 0
+}
+
+stop() {
+	if is_mounted; then
+		sync
+		umount "$DATA_DIR" && log "$DATA_DIR unmounted"
+	fi
+	return 0
+}
+
+case "$1" in
+start) start ;;
+stop) stop ;;
+restart | reload)
+	stop
+	start
+	;;
+*)
+	echo "Usage: $0 {start|stop|restart}"
+	exit 1
+	;;
+esac

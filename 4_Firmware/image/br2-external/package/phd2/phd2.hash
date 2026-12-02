@@ -1,0 +1,10 @@
+# SOURCE: cyclops — 4_Firmware/image/br2-external/package/phd2/phd2.hash
+# AUTHOR: engineer
+# DATE: 2026-10-18 (#195)
+# STATUS: active
+# Measured on GitHub's archive of the tag v2.6.14 (2026-10-18), fetched as Buildroot's github
+# helper fetches it. The tag names the commit 03374a8385f4f3a26c00858ffddbe94ce43f447f (PHD2_COMMIT
+# in phd2.mk), which ci/image-phd2.sh checks on github.com before the build.
+sha256  e5fdf91c9ba85589de0e3801af1c51a09b619fe7a10a2e46a5e9e3fb315cf336  phd2-2.6.14.tar.gz
+# Licence file
+sha256  8a47ad20498c6669e2224a80426601c1cf39362aa93489e98e96af67ac750590  LICENSE.txt

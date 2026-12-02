@@ -1,0 +1,227 @@
+From 7044047691cec6896165bd6e970d67db2af7bacf Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Fri, 6 Nov 2026 10:51:14 +0100
+Subject: [PATCH] front: load Chart.js with what draws a chart
+
+Problem: every page asks for Chart.js and its error-bars plugin, 212 KB, though
+only the focus, guider and monitor screens and the image histogram use them.
+
+Root cause: both are <script> elements in the head of index.html, in an imposed
+order, for globals read at each use.
+
+Fix: js/chart-libs.js adds them as scripts in that order, once, on demand. The
+three screens wait for them at their load, before their conditional
+registrations. imagelayer.js, reached from the shell, asks for them when a
+histogram has values and is on screen; if they do not load it says so in place
+of the chart, where it used to hide the histogram in silence without
+window.Chart, and asks again with the next values.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository),
+tests/front_proof.py in a headless Chromium: the libraries are asked for once
+with those screens and not with the sequencer's, the V-curve, the guider's
+curves, the monitor's graph and the histogram of a real shot of the inspector
+draw, and with Chart.js refused the histogram's oracle finds nothing and the panel
+says it could not be loaded (trial run 4555). Without this patch the criterion
+8 fails, the libraries being there before any chart (trial run 4555). Proved on
+the base, stacked with the series, and at every position.
+
+Rebased on 2579a243: the same lines, their context moved (front/js/templates/focus.js, the import of buildFocusControlsPanel of a9d427ce beside its own, kept first).
+
+Lot: L15
+Depends on: none
+---
+ front/index.html              | 11 ----------
+ front/js/chart-libs.js        | 27 +++++++++++++++++++++++++
+ front/js/i18n.js              |  1 +
+ front/js/imagelayer.js        | 38 +++++++++++++++++++++++++++++++++--
+ front/js/templates/focus.js   |  4 ++++
+ front/js/templates/guider.js  |  4 ++++
+ front/js/templates/monitor.js |  4 ++++
+ 7 files changed, 76 insertions(+), 13 deletions(-)
+ create mode 100644 front/js/chart-libs.js
+
+diff --git a/front/index.html b/front/index.html
+index 6c36cb6d..bf1fb4f1 100644
+--- a/front/index.html
++++ b/front/index.html
+@@ -11,17 +11,6 @@
+ <link rel="stylesheet" href="css/base.css">
+ <link rel="stylesheet" href="css/components.css">
+ <link rel="stylesheet" href="css/panels.css">
+-<!-- Vendored (no CDN), like ostnoctua's own lib/chart.min.js — only the
+-     guider template's dedicated drift/guiding charts use it (Gilles,
+-     2026-09-27: "tu as deja fait strictement la meme chose dans
+-     ostnoctua"); the generic renderer's own graph properties keep the
+-     dependency-free canvas renderer in js/chart.js. -->
+-<script src="lib/chart.min.js"></script>
+-<!-- Error-bar series type for the focus template's own V-curve chart
+-     (Gilles, 2026-10-03: "regarde le graphique de rooster, avec la courbe
+-     de regression et les barres d'erreur") - registers against the same
+-     global `Chart` chart.min.js above just set, must load after it. -->
+-<script src="lib/chart-error-bars.min.js"></script>
+ </head>
+ <body>
+   <!-- One flat container: #canvas fills it edge to edge, #modbar, #quicknav
+diff --git a/front/js/chart-libs.js b/front/js/chart-libs.js
+new file mode 100644
+index 00000000..f5a22357
+--- /dev/null
++++ b/front/js/chart-libs.js
+@@ -0,0 +1,27 @@
++// chart-libs.js — Chart.js and its error-bars plugin, asked for with what draws
++// a chart: the focus, guider and monitor screens and imagelayer.js's histogram.
++// Both are classic scripts that set a global (`Chart`, then `ChartErrorBars`,
++// which registers against the first: the order matters), so they are <script>
++// elements in that order, added once. A script that fails is forgotten, and the
++// next call adds it again. js/chart.js is another thing: the generic renderer's
++// own canvas graph, without any library.
++
++function addScript(file) {
++  return new Promise((resolve, reject) => {
++    const script = document.createElement("script");
++    script.src = new URL(`../lib/${file}`, import.meta.url).href;
++    script.async = false;
++    script.onload = () => resolve();
++    script.onerror = () => { script.remove(); reject(new Error(`chart-libs: ${file} failed to load`)); };
++    document.head.appendChild(script);
++  });
++}
++
++let pending = null;
++export function loadChartLibs() {
++  if (!pending) {
++    pending = addScript("chart.min.js").then(() => addScript("chart-error-bars.min.js"));
++    pending.catch(() => { pending = null; });
++  }
++  return pending;
++}
+diff --git a/front/js/i18n.js b/front/js/i18n.js
+index 72b751f2..527a544b 100644
+--- a/front/js/i18n.js
++++ b/front/js/i18n.js
+@@ -141,6 +141,7 @@ const STRINGS = {
+   "imagelayer.imageStats": { en: "Image stats", fr: "Statistiques de l'image", de: "Bildstatistik", it: "Statistiche immagine", es: "Estadísticas de la imagen" },
+   "imagelayer.stats": { en: "Stats", fr: "Stats", de: "Statistik", it: "Statistiche", es: "Estadísticas" },
+   "imagelayer.histogram": { en: "Histogram", fr: "Histogramme", de: "Histogramm", it: "Istogramma", es: "Histograma" },
++  "imagelayer.histogramUnavailable": { en: "The histogram could not be loaded: it is asked for again with the next image.", fr: "L'histogramme n'a pas pu être chargé : il est redemandé avec la prochaine image.", de: "Das Histogramm konnte nicht geladen werden: Es wird mit dem nächsten Bild erneut angefordert.", it: "Non è stato possibile caricare l'istogramma: viene richiesto di nuovo con la prossima immagine.", es: "No se pudo cargar el histograma: se vuelve a pedir con la próxima imagen." },
+   "imagelayer.channelR": { en: "R", fr: "R", de: "R", it: "R", es: "R" },
+   "imagelayer.channelG": { en: "G", fr: "V", de: "G", it: "V", es: "V" },
+   "imagelayer.channelB": { en: "B", fr: "B", de: "B", it: "B", es: "A" },
+diff --git a/front/js/imagelayer.js b/front/js/imagelayer.js
+index c11db79a..6439c1a9 100644
+--- a/front/js/imagelayer.js
++++ b/front/js/imagelayer.js
+@@ -27,6 +27,7 @@ import { el, icon, buildTabs } from "./dom.js";
+ import { imageStatsLine } from "./render.js";
+ import { mediaUrl as buildMediaUrl } from "../core/index.js";
+ import { t } from "./i18n.js";
++import { loadChartLibs } from "./chart-libs.js";
+ 
+ if (window.Chart && window.Chart.registerables) {
+   try { window.Chart.register(...window.Chart.registerables); } catch (e) { /* already done */ }
+@@ -364,14 +365,42 @@ function renderImageStatsTable(v) {
+   return wrap;
+ }
+ 
++// Chart.js isn't in the shell: it is asked for when a histogram has values AND
++// is on screen (this panel is collapsed by default, and its tab is the second),
++// which a ResizeObserver sees. A library that doesn't load says so in place of
++// the chart, and is asked for again with the next values.
++function drawHistogramOnceShown(v, canvas, chartRef) {
++  chartRef.latest = v;
++  if (chartRef.waiting) return;
++  chartRef.waiting = new ResizeObserver(() => {
++    const wrap = canvas.parentElement;
++    if (!wrap.offsetWidth) return;
++    chartRef.waiting.disconnect();
++    loadChartLibs().then(() => {
++      chartRef.waiting = null;
++      if (chartRef.note) { chartRef.note.remove(); chartRef.note = null; }
++      if (!chartRef.disposed) updateImageHistogram(chartRef.latest, canvas, chartRef);
++    }, (e) => {
++      console.error("[imagelayer] histogram", e);
++      chartRef.waiting = null;
++      if (!chartRef.note && !chartRef.disposed) {
++        chartRef.note = el("div", { class: "muted small", text: t("imagelayer.histogramUnavailable") });
++        wrap.appendChild(chartRef.note);
++      }
++    });
++  });
++  chartRef.waiting.observe(canvas.parentElement);
++}
++
+ function updateImageHistogram(v, canvas, chartRef) {
+   const h = v.histogram;
+-  if (!window.Chart || !h || !h.length) {
++  if (!h || !h.length) {
+     if (chartRef.chart) { chartRef.chart.destroy(); chartRef.chart = null; }
+     canvas.parentElement.classList.add("hidden");
+     return;
+   }
+   canvas.parentElement.classList.remove("hidden");
++  if (!window.Chart) { drawHistogramOnceShown(v, canvas, chartRef); return; }
+   const bins = h[0].length;
+   const labels = Array.from({ length: bins }, (_, i) => String(i));
+   const flat = (arr) => arr.map((b) => (Array.isArray(b) ? b[0] : b));
+@@ -431,7 +460,12 @@ export function buildImageStatsHistogramPanel(client, moduleName, propName, elNa
+     updateImageHistogram(v, canvas, chartRef);
+   });
+ 
+-  wrap._dispose = () => { unsub(); if (chartRef.chart) { chartRef.chart.destroy(); chartRef.chart = null; } };
++  wrap._dispose = () => {
++    unsub();
++    chartRef.disposed = true;
++    if (chartRef.waiting) chartRef.waiting.disconnect();
++    if (chartRef.chart) { chartRef.chart.destroy(); chartRef.chart = null; }
++  };
+   return wrap;
+ }
+ 
+diff --git a/front/js/templates/focus.js b/front/js/templates/focus.js
+index f029416a..49bb4f8c 100644
+--- a/front/js/templates/focus.js
++++ b/front/js/templates/focus.js
+@@ -50,6 +50,10 @@ import { el } from "../dom.js";
+ import * as Panels from "../panels.js";
+ import { t } from "../i18n.js";
+ import { buildFocusControlsPanel } from "../focuscontrolpanel.js";
++import { loadChartLibs } from "../chart-libs.js";
++
++// Before the registrations below, which only register what is already there.
++await loadChartLibs();
+ 
+ if (window.Chart && window.Chart.registerables) {
+   try { window.Chart.register(...window.Chart.registerables); } catch (e) { /* already done */ }
+diff --git a/front/js/templates/guider.js b/front/js/templates/guider.js
+index e6f5a36d..6cba30e5 100644
+--- a/front/js/templates/guider.js
++++ b/front/js/templates/guider.js
+@@ -46,6 +46,10 @@ import { addImageBlock } from "../imagelayer.js";
+ import { el, statusDot } from "../dom.js";
+ import * as Panels from "../panels.js";
+ import { t } from "../i18n.js";
++import { loadChartLibs } from "../chart-libs.js";
++
++// Before the registrations below, which only register what is already there.
++await loadChartLibs();
+ 
+ if (window.Chart && window.Chart.registerables) {
+   try { window.Chart.register(...window.Chart.registerables); } catch (e) { /* already done */ }
+diff --git a/front/js/templates/monitor.js b/front/js/templates/monitor.js
+index c727667a..56f7bea8 100644
+--- a/front/js/templates/monitor.js
++++ b/front/js/templates/monitor.js
+@@ -40,6 +40,10 @@
+ import { buildScaffoldTemplate } from "./scaffold.js";
+ import { el } from "../dom.js";
+ import { t } from "../i18n.js";
++import { loadChartLibs } from "../chart-libs.js";
++
++// Before the registrations below, which only register what is already there.
++await loadChartLibs();
+ 
+ if (window.Chart && window.Chart.registerables) {
+   try { window.Chart.register(...window.Chart.registerables); } catch (e) { /* already done */ }
+-- 
+2.53.0
+

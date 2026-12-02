@@ -1,0 +1,129 @@
+# SOURCE: cyclops — 4_Firmware/fake-mount/upstream-manifest.txt
+# AUTHOR: engineer
+# DATE: 2026-10-15 (dbf2e36, 1.6.12: 2026-10-18, #205; TeenAstro's patches 0004 and 0005: 2026-10-23, #329)
+# STATUS: active
+#
+# Every file of upstream/, with the git blob id it has upstream: TeenAstro,
+# https://github.com/charleslemaire0/TeenAstro, branch Release_1.6, commit
+# dbf2e369a547dfb0f01c22679fc95dddc1e78a20 (firmware 1.6.12). The lines are those of
+# `git ls-tree -r dbf2e36 -- <path>`, without the mode and the type. A copied file has this id,
+# unless a patch of patches/ changes it: it is then the upstream file plus the patch.
+# A file that is not upstream's but that a patch of patches/ creates has the name of that patch in
+# place of a blob id: it is exactly what the patch creates.
+# Checked by 4_Firmware/ci/fake-mount-upstream.sh, offline: these ids are the trusted values, with
+# the blobs of the patched files kept in upstream-blobs/. Refreshed from a tree of TeenAstro at
+# dbf2e36, the workshop's copy ref/teenastro/Release_1.6_dbf2e36/, by
+# `bash 4_Firmware/ci/fake-mount-upstream.sh refresh <TREE>` (no change expected).
+a7ae98ab9fb40c00991af352b1254fd4d18d0978  LICENSE
+c839e2f9095f6cb2bec52d27eeac7df8d06abbff  TeenAstroMainUnit/.gitignore
+96eda782f4c4062bdbb4952fbba7dc5651dc3654  TeenAstroMainUnit/Application.cpp
+13d9bb74f443d94097b6d007ad6f3bd6eb2e3d1b  TeenAstroMainUnit/Application.h
+3d73eedb876fea8910ac13f2c6908fc693401481  TeenAstroMainUnit/Axis.hpp
+8ca6ba5ccdb8deead83587069ecc0915949b5e71  TeenAstroMainUnit/AxisEncoder.hpp
+e6d075438ca17f44a1d8a21715174011433cb50c  TeenAstroMainUnit/Command.cpp
+772bfe20c3ce65bf2ad745288f10c2263eb6b784  TeenAstroMainUnit/Command.h
+184bf0eeafa39bd01ecaac9cc897f945f3614f44  TeenAstroMainUnit/CommandConstants.h
+ce3f045f5e66daa618d39bc27afec443ea3cc310  TeenAstroMainUnit/CommandGlobals.h
+3b5246550e4615d3581e89b732547183f100787c  TeenAstroMainUnit/CommandHelpers.h
+095bd3203ddeee1ae1e6376ae2065c174989a191  TeenAstroMainUnit/CommandSerial.cpp
+e3bd53fb359a93064b4d2d330f0722a1ff8e2a8d  TeenAstroMainUnit/Command_A.cpp
+6fa6b826e95c0996e8d927c7b9893ff7cf7a1e63  TeenAstroMainUnit/Command_ACK.cpp
+af32c54bfd8ea914849b446843495a720f85df9c  TeenAstroMainUnit/Command_B.cpp
+00f4dc4ea60e3282941611503634b35f2175372a  TeenAstroMainUnit/Command_C.cpp
+84a7bc1d10271df72f42000541687832ac3b9cec  TeenAstroMainUnit/Command_D.cpp
+81e373f7d89cd5f7987f44aa0541a5c764f64678  TeenAstroMainUnit/Command_E.cpp
+2c87f07f24ab49ba46a5b670b4474694a8f10d22  TeenAstroMainUnit/Command_Focuser.cpp
+8084c0315a8a339f6f09536689675f8fc386b5cf  TeenAstroMainUnit/Command_G.cpp
+fd5b2b303a7c192f60e4870952dab55c1c9d8284  TeenAstroMainUnit/Command_GNSS.cpp
+d4596b6423867a8e3b283e028e688efe37fc61d2  TeenAstroMainUnit/Command_GX.cpp
+e153771bd7ca8b63eadc20690bbd1c4095bd6307  TeenAstroMainUnit/Command_M.cpp
+14258c36abe312f2972a3a277b045f46510dad62  TeenAstroMainUnit/Command_Q.cpp
+e8291f28b1543d5026e43432b5c94abec3cf443c  TeenAstroMainUnit/Command_R.cpp
+2dbbe99d5cea4bc61211f47b9d33c052b41cc06e  TeenAstroMainUnit/Command_S.cpp
+6ba0194e783166fe04e48d10bb347d2dabdf609f  TeenAstroMainUnit/Command_SX.cpp
+04bfcea9598bf37d1ee81334f0bf02b0a1ff2581  TeenAstroMainUnit/Command_T.cpp
+1b99c3bc3dec4709ff5e3a6ebf6ace4a77e97532  TeenAstroMainUnit/Command_U.cpp
+778ecd3333c92a7d738f381cab7830708b0d7665  TeenAstroMainUnit/Command_W.cpp
+d70fb1308f08e04d228d4110fbf11cbb8f12ee5a  TeenAstroMainUnit/Command_dollar.cpp
+770448a3c8b4c0c918746f13faf2daff388f46d0  TeenAstroMainUnit/Command_h.cpp
+1d39145bdc8b89927eee095a98c2ef616e2debe6  TeenAstroMainUnit/Command_others.cpp
+82ddc3780d3e7fdd7afd4673f2e7eba7a5a9f634  TeenAstroMainUnit/Commands.md
+f5f6e51453d0e8182aad22b31f86807f6d59cd4e  TeenAstroMainUnit/Config.Mount.Template.h
+eb109cc1a0244fb36b34f5f53ed2382a0340df21  TeenAstroMainUnit/Config.Mount.Universal.h
+bc92a349020571fab31baeda4e89e49f5b986170  TeenAstroMainUnit/Config.Mount.ZH-1.h
+07146a2c6df9edb509b18b92810861b277df36a6  TeenAstroMainUnit/Config.Mount.ZM-1.h
+7497819125e86778fce75cc5036a3bf0d6b3a81a  TeenAstroMainUnit/Config.Mount.validator.h
+f178609cacfedd8f8423aef4da2c18cfbccb4b87  TeenAstroMainUnit/Config.TeenAstro.h
+49a7d1bbaf31acfed21250ab67ed5655f68b51f6  TeenAstroMainUnit/EEPROM.cpp
+e8d86c1cf5d4a6c3e3b9e03530738d14096526a5  TeenAstroMainUnit/EEPROM_address.h
+a564867d95c6d17756fcb7bafbe54aa13ec9c93c  TeenAstroMainUnit/EmuDbgGoto_log.h
+fe9e853e9ef6bb17bbfe8145e26879ea877f1720  TeenAstroMainUnit/FirmwareDef.h
+9b21b2c45b8ff47b33fe8f3676e242e51ccee046  TeenAstroMainUnit/MainUnit.h
+622372e682a4d4a6243a3c6e6ff1be987d7c4962  TeenAstroMainUnit/MainUnitDecl.h
+11ab251bab2cdd42d85d8ce1fdb2d712f24ea631  TeenAstroMainUnit/Makefile
+9629d74122c98608fcf52331480c23fa29849f05  TeenAstroMainUnit/Mount.cpp
+4bac61fec81826c990d9e6df257e92930fe5a34d  TeenAstroMainUnit/Mount.h
+ded2927ad4bc721f53b784731b95a18b89c61c5b  TeenAstroMainUnit/MountAlignment.h
+3edc8418d14e121943cb3906af0226474b4c705b  TeenAstroMainUnit/MountAxes.cpp
+e6eab00fe76c5a094175f3318b76c9c6b2678916  TeenAstroMainUnit/MountAxes.h
+aa3ecb2ec5fecc3e0597c88d40476dc726e4250a  TeenAstroMainUnit/MountAxisLimitManager.cpp
+5a1403e5a767208a226cfb0fc30c52cd94ea480e  TeenAstroMainUnit/MountAxisLimitManager.h
+b46f95b883ddc29ca0aba12fabf22f6e618c8e87  TeenAstroMainUnit/MountErrors.h
+de17c8c7b0086f637412baab1922a1607b504dd8  TeenAstroMainUnit/MountGotoSync.cpp
+f25736e7f0277c33d866753afd2f7ed47d697396  TeenAstroMainUnit/MountGuiding.cpp
+3d121f3d86e18f354c633edc9b1b440a3a675c66  TeenAstroMainUnit/MountGuiding.h
+f22fcb06b230c0063b18078bc1e4209e1922b602  TeenAstroMainUnit/MountIdentity.h
+6a9ee50028ffbd4a3a1a09516b4d181a234f4e3a  TeenAstroMainUnit/MountLimits.cpp
+9aa3257f8b46e94e2dcb27eee9c9a567132ef39a  TeenAstroMainUnit/MountLimits.h
+8f67a7e33b59f8863bc12226ed4222f4b6fb1433  TeenAstroMainUnit/MountMove.cpp
+c4f693afd94a9411b7338f60f3906a55abbbee4d  TeenAstroMainUnit/MountMoveTo.cpp
+48e70545227f49072b100c49a470a44ea729cff0  TeenAstroMainUnit/MountParkHome.h
+e879ea6a5f1513c04a0448420af8643b88217798  TeenAstroMainUnit/MountParkHomeController.cpp
+38b3a60ea9ef6409e46ce21c608648121a1c57c4  TeenAstroMainUnit/MountParkHomeController.h
+fa707abd95b28415b07fa6bc116a442b74ffe3f9  TeenAstroMainUnit/MountQueriesTracking.cpp
+0ab09d0eef812d91dd9cfd0b19ddad7d93017df2  TeenAstroMainUnit/MountST4.cpp
+4453f28173820d0060f282378d97e58b6dd90562  TeenAstroMainUnit/MountST4.h
+0004-tracking-offset-lease.patch  TeenAstroMainUnit/MountTrackingLease.cpp
+0004-tracking-offset-lease.patch  TeenAstroMainUnit/MountTrackingLease.h
+e557ae6fe0ef142d1f306bb8c33bf6c472970cba  TeenAstroMainUnit/MountTargetCurrent.h
+8937d7f8cbe9f0566400f59095381a3b15c4c723  TeenAstroMainUnit/MountTracking.h
+f507548b71f7bfc15d553de352896ed6dba7aa08  TeenAstroMainUnit/MountTypes.h
+0a7e0b3e3309d14e3e6cfde1afc28185b143a5f7  TeenAstroMainUnit/Pins.TeenAstro.h
+048e006c455a1d198fdd52a91e72442ac5389ec7  TeenAstroMainUnit/PushTo.cpp
+7e193bbf4bfe6323631497c39011b8e97b6898a6  TeenAstroMainUnit/README.md
+e57346dbc2467785928f6c615e52cef997222bba  TeenAstroMainUnit/Refraction.hpp
+8cea50a990850742a8cc83075dbf13e12c015200  TeenAstroMainUnit/Site.hpp
+269ce3a60863421fc9b9e903aa9b13333e038c7c  TeenAstroMainUnit/TeenAstroMainUnit.cpp
+51794c7cc6ac60c294926bd69b4a4ffebf40c819  TeenAstroMainUnit/TelTimer.hpp
+e53742215c1c133b6eba421b40edd45b76aff928  TeenAstroMainUnit/Timer.cpp
+01ddf2940f9649dbee3fa6206b8548c0ef22139a  TeenAstroMainUnit/ValueToString.cpp
+f5c685d04d1a6e652a1e2162235c534cfac0f6a1  TeenAstroMainUnit/ValueToString.h
+2230d9f6df5bb25d334044566d9bee114d5827e3  TeenAstroMainUnit/XEEPROM.hpp
+60f91e1b02fa819c63f4272ffcfdf56c88c0c2a3  TeenAstroMainUnit/license.txt
+9f49b3109277f266124bc7e9a4da28b158392de8  TeenAstroMainUnit/platformio.ini
+9e3c1deb0f38eeeb206f6e3c97a259f18956694d  TeenAstroMainUnit/rename_mu.py
+88c70fd87f1ca066df5d2c86a230d143fab5fc30  TeenAstroMainUnit/timerLoop.hpp
+ec2b9323435c0b940cbb3492ce317da63838f5c0  libraries/TeenAstoCustomizations/TeenAstoCustomizations.h
+222758ba0151be6474827a9dd3f177e22271b559  libraries/TeenAstroCommandDef/src/CommandCodec.cpp
+770a361809371468b75ce5bb58968d3bdd9f203c  libraries/TeenAstroCommandDef/src/CommandCodec.h
+962884789fcf2087b75d4d4a57be6a4070863daf  libraries/TeenAstroCommandDef/src/CommandEnums.h
+b0bbdf044dacf9da0653ad4aa33ad839f7180395  libraries/TeenAstroCommandDef/src/CommandMeta.h
+c3dbfc7e419f12e0b95fc7bb9e499e9c42ccbdfd  libraries/TeenAstroCommandDef/src/CommandReplyLength.h
+66498f417121cc9851f5ba28f936564dbbb1855d  libraries/TeenAstroCoord/TeenAstroCoord.hpp
+f4854f29e40999f4bb00a66f5b758d0a69979aff  libraries/TeenAstroCoord/TeenAstroCoord_EQ.cpp
+321a51149fbc4a9b5155e15bb288c44feb4e0adc  libraries/TeenAstroCoord/TeenAstroCoord_EQ.hpp
+8dc5c17fec613223c88df897b93e806fca2c86e7  libraries/TeenAstroCoord/TeenAstroCoord_HO.cpp
+18e94fcb2deb5f82984898d02118f5bf82c25efb  libraries/TeenAstroCoord/TeenAstroCoord_HO.hpp
+7b9ed8ac6edc8b8673d8650f0602c7ab4f16db9e  libraries/TeenAstroCoord/TeenAstroCoord_IN.cpp
+1030753684fae9aa8acb435e23fdb53bb12f4237  libraries/TeenAstroCoord/TeenAstroCoord_IN.hpp
+109e7b4a615407080ece932bf2797349e3eb00f7  libraries/TeenAstroCoord/TeenAstroCoord_LO.cpp
+c59635b310a9adb34333f2a4eb1035dd3f9f9fc0  libraries/TeenAstroCoord/TeenAstroCoord_LO.hpp
+d813ab9fec0594f9c8c4bda658cb24e0a08e47ff  libraries/TeenAstroCoordConv/TeenAstroCoordConv.cpp
+83c74662b15d8709400d55c0566249afc0d6fecb  libraries/TeenAstroCoordConv/TeenAstroCoordConv.hpp
+86409cc1cc5eb7562ed76c9799a57983af6fd2b7  libraries/TeenAstroLA3/TeenAstroHeadModel.hpp
+765046c7dec5bc4c71feeecbafb03637fc1f2f2c  libraries/TeenAstroLA3/TeenAstroLA3.cpp
+d1316e71922427de3a6f8e17eaf29bb277e886a4  libraries/TeenAstroLA3/TeenAstroLA3.hpp
+3fcc0c506f57abd90b74d20e4f7373b8fed25e5c  libraries/TeenAstroMath/src/TeenAstroMath.cpp
+05f6973c6d7d2a24879383ecb51f1e23d7de44d7  libraries/TeenAstroMath/src/TeenAstroMath.h
+2e8e1090d3a6bbf2be265acd3a127160f04f050b  libraries/TeenAstroStepper/TeenAstroStepper.h
+79dab84f8954dacfe3cafbaeded004ee81d8d571  libraries/svd3/svd3.h

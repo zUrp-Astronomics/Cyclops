@@ -1,0 +1,246 @@
+From 26d964eaec9eaeb1f8b63c7d7c5664623b3c42e4 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Sun, 1 Nov 2026 10:33:53 +0100
+Subject: [PATCH] planner: stop in error when a slave fails or goes silent
+
+Problem: a planner waits on its slaves without a delay and without
+hearing their failures. Once a line's target is visible, it waits for its
+navigator's goto to end Ok ("ready"), then for its sequencer's sequence to
+end Ok. A goto that ends in error (the mount gone, the solve failed), a
+sequence that ends in error, or a slave whose process died - under process
+isolation, a module's worker can die alone - leave the planner on its line
+for ever: "Slewing" or "Shooting", and the night with it.
+
+Root cause: onOtherModuleEvent() reads only the Ok/"ready" signals of the
+navigator and the sequencer (and the sequencer's duration answer); their
+Error signals are not read, and nothing bounds the waits.
+
+Fix: a slave's Error signal, while the planner waits for it, stops the
+planner in error; so does a slave that has sent nothing for
+slaves.slavetimeout seconds (900 s by default: the navigator's longest
+silent step is its plate solve, which StellarSolver's default profile, the
+navigator's, bounds at 600 s of CPU, after an exposure; the sequencer sends
+its elapsed time every second; 0 waits for ever). Stopping in error marks
+the line "Failed: <why>", asks both slaves to abort, as a stop does, sets
+the planner's state to Error with the cause, and logs it. It starts
+nothing again by itself.
+
+Verification: Cyclops's OST bench (part plandelays: OST's simulator demo
+d1, every module in a worker of its own, slavetimeout 20 s), a planning
+of one line. The mount's driver killed before the start: the navigator's
+goto ends in error and the planner stops in error, navigatorerror,
+within 12 s. A camera alert during the sequence: the planner stops in
+error 0.1 s after the sequencer, sequenceerror. The sequencer's worker
+killed during "Shooting": the planner stops in error 19.3 s after the
+kill, slavetimeout. Each time its line says "Failed: " and why. Without
+the patch the planner is still on its line 60 s later in all three
+cases, and the expectations plandelays.goto_failed, sequence_error and
+sequencer_killed fail (Cyclops trial runs 3523 and 3535, jobs green and
+red-l64). The default, 900 s, is read in the dump (masters.delays).
+Proved stacked on the series, alone on the base, and at every position
+of the series.
+
+Rebased on 2579a243 without change.
+
+Lot: L6
+Depends on: none
+---
+ src/modules/planner/planner.cpp  | 81 ++++++++++++++++++++++++++++++++
+ src/modules/planner/planner.h    | 12 +++++
+ src/modules/planner/planner.json |  9 ++++
+ 3 files changed, 102 insertions(+)
+
+diff --git a/src/modules/planner/planner.cpp b/src/modules/planner/planner.cpp
+index f059c775..f1d90940 100644
+--- a/src/modules/planner/planner.cpp
++++ b/src/modules/planner/planner.cpp
+@@ -54,6 +54,14 @@ void Planner::initProperties()
+     // start/stop elements added by hand right here; now one call, shared
+     // with any other module that wants the same "start/stop" recipe.
+     defineMeAsPlanner();
++
++    // A slave the planner waits for (the sequencer's duration answer, the
++    // navigator's goto, the sequence) may die or freeze: without a delay the
++    // planner would wait on its line for ever. One timer, armed when a wait
++    // starts and again at each event of the slave waited for.
++    mSlaveTimer = new QTimer(this);
++    mSlaveTimer->setSingleShot(true);
++    connect(mSlaveTimer, &QTimer::timeout, this, &Planner::onSlaveTimeout);
+ }
+ 
+ void Planner::onExternalEvent(OST::ExtEvent event)
+@@ -404,6 +412,62 @@ void Planner::onOperationComplete()
+     setStateEvent(OST::Ok, "ready", "done", "planning completed");
+ }
+ 
++QString Planner::waitedSlave()
++{
++    if (mWaitingNavigator)
++        return getString("slaves", "navigatormodule");
++    if (mWaitingSequence || mWaitingDuration)
++        return getString("slaves", "sequencemodule");
++    return QString();
++}
++
++void Planner::armSlaveTimer()
++{
++    int seconds = getInt("slaves", "slavetimeout");
++    if (seconds > 0)
++        mSlaveTimer->start(seconds * 1000);
++    else
++        mSlaveTimer->stop();
++}
++
++void Planner::onSlaveTimeout()
++{
++    if (!mIsRunning || waitedSlave().isEmpty())
++        return;
++    QString waiting = mWaitingNavigator ? "its goto" : mWaitingSequence ? "the sequence" : "the sequence's duration";
++    failPlanner("slavetimeout", QString("nothing from %1 within %2 s while waiting for %3")
++                .arg(waitedSlave(), QString::number(mSlaveTimer->interval() / 1000), waiting));
++}
++
++// A slave failed or went silent: the planner stops in error, says why on its
++// line, and asks its slaves to stop - it starts nothing again by itself.
++void Planner::failPlanner(const QString &event, const QString &reason)
++{
++    mSlaveTimer->stop();
++    logError("Planner stopped in error: %1", {reason});
++    mIsRunning = false;
++    mWaitingSequence = false;
++    mWaitingNavigator = false;
++    mWaitingDuration = false;
++
++    if (mCurrentLine >= 0 && mCurrentLine < getProperty("liveplanning")->getGrid().count())
++    {
++        getProperty("liveplanning")->fetchLine(mCurrentLine);
++        getEltPrg("liveplanning", "progress")->setDynLabel("Failed: " + reason, false);
++        getEltLight("liveplanning", "status")->setValue(OST::Error, false);
++        getProperty("liveplanning")->updateLine(mCurrentLine);
++    }
++    otherModuleSetValue(getString("slaves", "sequencemodule"), "actions", "abortsequence", true);
++    otherModuleSetValue(getString("slaves", "navigatormodule"), "actions", "abortnavigator", true);
++    writeLivePlanningStats();
++
++    getEltBool("actions", "start")->setValue(false, true);
++    getProperty("devices")->enable();
++    getEltPrg("progress", "global")->setDynLabel("Error", true);
++    getProperty("actions")->setState(OST::Error, true);
++    setStateEvent(OST::Error, "error", event, reason);
++}
++
+ void Planner::sequenceComplete()
+ {
+     mWaitingSequence = false;
+@@ -458,6 +522,7 @@ void Planner::navigatorComplete()
+     otherModuleSetValue( getString("slaves", "sequencemodule"), "actions", "startsequence", true);
+ 
+     mWaitingSequence = true;
++    armSlaveTimer();
+ 
+ }
+ void Planner::startLine()
+@@ -479,6 +544,7 @@ void Planner::startLine()
+     mWaitingSequence  = false;
+     mWaitingNavigator = false;
+     mWaitingDuration   = true;
++    armSlaveTimer();
+ 
+     // Ask the sequencer how long the requested profile would theoretically take,
+     // so the visibility check covers the whole sequence, not just this instant.
+@@ -497,6 +563,7 @@ void Planner::proceedToSlew()
+ 
+     mWaitingSequence = false;
+     mWaitingNavigator = true;
++    armSlaveTimer();
+ 
+     otherModuleRequestPropertyDump(getString("slaves", "navigatormodule"), "actions");
+ 
+@@ -621,6 +688,10 @@ void Planner::onOtherModuleEvent(OST::EvType ev, QString mod, QString prp, QStri
+ {
+     if (mod != getString("slaves", "navigatormodule") && mod != getString("slaves", "sequencemodule") ) return;
+ 
++    // The slave waited for is alive: its delay starts again.
++    if (mIsRunning && mod == waitedSlave())
++        armSlaveTimer();
++
+     //logDebug("Planner::onOtherModuleEvent2 mod=%1 ev=%2 prop=%3 elt=%4 data=%5", {mod, OST::EvToString(ev), prp, elt, data});
+ 
+     if (mod == getString("slaves", "sequencemodule") && ev == OST::EvType::qa && mWaitingDuration)
+@@ -657,6 +728,11 @@ void Planner::onOtherModuleEvent(OST::EvType ev, QString mod, QString prp, QStri
+             navigatorComplete();
+             return;
+         }
++        if (OST::IntToState(s) == OST::Error)
++        {
++            failPlanner("navigatorerror", QString("navigator %1 ended its goto in error (%2)").arg(mod, ed));
++            return;
++        }
+     }
+ 
+     // Report sequence progress
+@@ -685,6 +761,11 @@ void Planner::onOtherModuleEvent(OST::EvType ev, QString mod, QString prp, QStri
+             sequenceComplete();
+             return;
+         }
++        if (OST::IntToState(s) == OST::Error)
++        {
++            failPlanner("sequenceerror", QString("sequencer %1 ended the sequence in error (%2)").arg(mod, ed));
++            return;
++        }
+     }
+ 
+ }
+diff --git a/src/modules/planner/planner.h b/src/modules/planner/planner.h
+index 34a90ad9..4cc677f7 100644
+--- a/src/modules/planner/planner.h
++++ b/src/modules/planner/planner.h
+@@ -2,6 +2,7 @@
+ #define PLANNER_H
+ 
+ #include <indimodule.h>
++#include <QTimer>
+ 
+ /**
+  * @brief PLanner module -
+@@ -104,6 +105,17 @@ class Planner : public IndiModule
+          */
+         void advanceToNextLine();
+ 
++        /**
++         * @brief The delay of the planner's waits on its slaves: the slave
++         * waited for, the timer armed again, its expiry, and the stop in error
++         * when a slave failed or went silent
++         */
++        QString waitedSlave();
++        void armSlaveTimer();
++        void onSlaveTimeout();
++        void failPlanner(const QString &event, const QString &reason);
++        QTimer *mSlaveTimer = nullptr;
++
+ 
+         // Example internal state variables
+         bool mIsRunning = false;
+diff --git a/src/modules/planner/planner.json b/src/modules/planner/planner.json
+index 33d84824..638eea7d 100644
+--- a/src/modules/planner/planner.json
++++ b/src/modules/planner/planner.json
+@@ -36,6 +36,15 @@
+           "order": 2,
+           "hint": "Name of the sequencer module INSTANCE to use"
+       },
++      "slavetimeout": {
++          "type": "int",
++          "label": "Slave silence timeout (s, 0=none)",
++          "autoupdate": true,
++          "directedit": true,
++          "value": 900,
++          "order": 3,
++          "hint": "The planner stops in error when the slave it waits for (the sequencer's duration answer, the navigator's goto, the sequence) has sent nothing for this many seconds; 0 waits for ever"
++      },
+       "navigatormodule": {
+           "type": "string",
+           "label": "Navigator instance",
+-- 
+2.53.0
+

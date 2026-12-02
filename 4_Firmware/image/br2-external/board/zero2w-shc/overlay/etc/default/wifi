@@ -1,0 +1,9 @@
+# The wifi of the hand controller's image, read by /etc/init.d/S41wifi at every start. One mode at
+# a time:
+# - ap (the default): the Pi is its own access point — the network of /etc/hostapd.conf (SSID
+#   la_campagne, WPA2), the Pi at AP_ADDRESS/24, a DHCP for the others (.10 to .100 of that network);
+# - client: the Pi joins the network of /etc/wpa_supplicant.conf, which you write
+#   (4_Firmware/image/README.md, "Back to the wifi as a client").
+# Change it, then reboot (or /etc/init.d/S41wifi restart).
+WIFI_MODE=ap
+AP_ADDRESS=192.168.4.1

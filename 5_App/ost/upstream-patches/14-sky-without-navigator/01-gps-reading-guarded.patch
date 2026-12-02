@@ -1,0 +1,63 @@
+From fbdba1d30be7f1491481eb93e04a8bc5cc6ec60b Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Mon, 9 Nov 2026 06:11:56 +0100
+Subject: [PATCH] globaldatastore: guard the GPS reading against a device that
+ is gone
+
+Problem: the GlobalDatastore's getGPSData(), reached from the Locations
+grid's refresh icon, reads GEOGRAPHIC_COORD's widgets without looking at
+what it got: on a GPS that is not there, or a driver that does not send
+every widget, it dereferences null, in the controller's own process.
+
+Root cause: findWidgetByName() returns null on a missing widget, and on
+an invalid property.
+
+Fix: read the widgets guarded, as navigator.cpp does for the same
+property, and log a warning instead.
+
+Verification: part `position` of the bench, `gps_location_of_an_absent_gps_alive`:
+ostserver alive after the icon on a GPS absent from indiserver. Without this patch ostserver falls on the icon (the proof's own `No
+INumber 'ELEV' in .`, then the client's `the server closed the
+connection`, trial run 4672).
+
+Rebased on 2579a243 without change.
+
+Lot: L14
+Depends on: none
+---
+ src/globaldatastore.cpp | 17 ++++++++++++++---
+ 1 file changed, 14 insertions(+), 3 deletions(-)
+
+diff --git a/src/globaldatastore.cpp b/src/globaldatastore.cpp
+index d8c6f3a0..25c4e08f 100644
+--- a/src/globaldatastore.cpp
++++ b/src/globaldatastore.cpp
+@@ -72,11 +72,22 @@ void GlobalDatastore::getGPSData(void)
+ 
+     // Update GPS Coords
+     INDI::PropertyNumber pn = getDevice(gpsDevice.toStdString().c_str()).getProperty("GEOGRAPHIC_COORD", INDI_NUMBER);
++    // Nothing is known of a GPS that is gone, or that does not send every
++    // widget: findWidgetByName() gives null then, and this runs in the
++    // controller.
++    auto *alt = pn.isValid() ? pn.findWidgetByName("ELEV") : nullptr;
++    auto *lat = pn.isValid() ? pn.findWidgetByName("LAT") : nullptr;
++    auto *lon = pn.isValid() ? pn.findWidgetByName("LONG") : nullptr;
++    if (!alt || !lat || !lon)
++    {
++        logWarning("GPS %1: no GEOGRAPHIC_COORD to read", {gpsDevice});
++        return;
++    }
+     QString name = "GPS - " + QDateTime::currentDateTime().toString("[yyyy-MM-dd]");
+ 
+     getEltString("locations", "name")->setValue(name, false);
+-    getEltFloat("locations", "alt")->setValue(pn.findWidgetByName("ELEV")->value, false);
+-    getEltFloat("locations", "lat")->setValue(pn.findWidgetByName("LAT")->value, false);
+-    getEltFloat("locations", "lon")->setValue(pn.findWidgetByName("LONG")->value, true);
++    getEltFloat("locations", "alt")->setValue(alt->value, false);
++    getEltFloat("locations", "lat")->setValue(lat->value, false);
++    getEltFloat("locations", "lon")->setValue(lon->value, true);
+ 
+ }
+-- 
+2.53.0
+

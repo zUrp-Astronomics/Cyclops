@@ -1,0 +1,144 @@
+From 513c4562530192125ca825977a46d900ff05d119 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Mon, 2 Nov 2026 15:40:35 +0100
+Subject: [PATCH] cmake: put zeroconf behind an option, on by default
+
+Problem: ostserver cannot be built without avahi: its zeroconf
+announcement, which OST's Android application looks for, is compiled and
+linked unconditionally, and every OST process loads avahi's client
+libraries, on targets that have no use for the announcement too.
+
+Root cause: CMakeLists.txt finds avahi with REQUIRED and compiles
+QtZeroConf into ostserver; Controller always holds a QZeroConf and starts
+the announcement (startPublish()).
+
+Fix: a CMake option, OST_ZEROCONF, on by default. On, nothing changes. Off,
+avahi is neither looked for nor linked, QtZeroConf is not compiled, and
+Controller holds no QZeroConf: startPublish() announces nothing.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository), with a
+system D-Bus and avahi-daemon in the container (trial run 3944). The
+option on (the default), avahi-browse sees _ostserver_ws._tcp on port 9624
+with its record "OstServer=Observatoire Sans Tete", as without this patch.
+Off, ostserver builds, starts and answers on its port, maps neither
+libavahi-client nor libavahi-common (M6 bare: 95 libraries against 97),
+and avahi-browse sees nothing; without this patch, the option off changes
+nothing (the announcement made, avahi mapped). The expectation
+nominal.libraries says the default: every OST process maps
+libavahi-client. Proved on the base, stacked with the series, and at every
+position.
+
+Rebased on 2579a243 without change.
+
+Lot: L11
+Depends on: none
+---
+ CMakeLists.txt     | 35 ++++++++++++++++++++++-------------
+ src/controller.cpp |  2 ++
+ src/controller.h   |  4 ++++
+ 3 files changed, 28 insertions(+), 13 deletions(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index b32b40dd..2c602e93 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -59,10 +59,15 @@ set(STELLARSOLVER_LIBRARIES stellarsolver)
+ # fails ("cannot find library libstellarsolver6.so.2", confirmed 2026-10-08).
+ install(TARGETS stellarsolver LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT Runtime)
+ install(TARGETS stellarsolver LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT Complete)
+-find_library(avahi-client-lib avahi-client REQUIRED)
+-find_library(avahi-common-lib avahi-common REQUIRED)
+-find_path(avahi-client-includes avahi-client/client.h REQUIRED)
+-find_path(avahi-common-includes avahi-common/defs.h REQUIRED)
++# ostserver announces itself on the local network by zeroconf (QtZeroConf, over avahi), which
++# OST's Android application looks for. Off, ostserver neither announces itself nor links avahi.
++option(OST_ZEROCONF "Announce ostserver on the local network by zeroconf (QtZeroConf, avahi)" ON)
++if(OST_ZEROCONF)
++    find_library(avahi-client-lib avahi-client REQUIRED)
++    find_library(avahi-common-lib avahi-common REQUIRED)
++    find_path(avahi-client-includes avahi-client/client.h REQUIRED)
++    find_path(avahi-common-includes avahi-common/defs.h REQUIRED)
++endif()
+ 
+ 
+ 
+@@ -153,14 +158,20 @@ add_executable(ostserver
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/version.hh
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/resources.qrc
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/translations/translations.qrc
+-    ${CMAKE_CURRENT_SOURCE_DIR}/QtZeroConf/qzeroconfservice.h
+-    ${CMAKE_CURRENT_SOURCE_DIR}/QtZeroConf/qzeroconfglobal.h
+-    ${CMAKE_CURRENT_SOURCE_DIR}/QtZeroConf/qzeroconf.h
+-    ${CMAKE_CURRENT_SOURCE_DIR}/QtZeroConf/qzeroconfservice.cpp
+-    ${CMAKE_CURRENT_SOURCE_DIR}/QtZeroConf/avahi-qt/qt-watch_p.h
+-    ${CMAKE_CURRENT_SOURCE_DIR}/QtZeroConf/avahi-qt/qt-watch.cpp
+-    ${CMAKE_CURRENT_SOURCE_DIR}/QtZeroConf/avahiclient.cpp
+ )
++if(OST_ZEROCONF)
++    target_sources(ostserver PRIVATE
++        ${CMAKE_CURRENT_SOURCE_DIR}/QtZeroConf/qzeroconfservice.h
++        ${CMAKE_CURRENT_SOURCE_DIR}/QtZeroConf/qzeroconfglobal.h
++        ${CMAKE_CURRENT_SOURCE_DIR}/QtZeroConf/qzeroconf.h
++        ${CMAKE_CURRENT_SOURCE_DIR}/QtZeroConf/qzeroconfservice.cpp
++        ${CMAKE_CURRENT_SOURCE_DIR}/QtZeroConf/avahi-qt/qt-watch_p.h
++        ${CMAKE_CURRENT_SOURCE_DIR}/QtZeroConf/avahi-qt/qt-watch.cpp
++        ${CMAKE_CURRENT_SOURCE_DIR}/QtZeroConf/avahiclient.cpp
++    )
++    target_link_libraries(ostserver ${avahi-client-lib} ${avahi-common-lib})
++    target_compile_definitions(ostserver PRIVATE OST_ZEROCONF)
++endif()
+ target_link_libraries(ostserver
+     ostindimodule
+     Qt${QT_VERSION_MAJOR}::Gui
+@@ -171,8 +182,6 @@ target_link_libraries(ostserver
+     Qt${QT_VERSION_MAJOR}::Sql
+     Qt${QT_VERSION_MAJOR}::Network
+     Qt${QT_VERSION_MAJOR}::Xml
+-    ${avahi-client-lib}
+-    ${avahi-common-lib}
+     Threads::Threads
+     z
+ )
+diff --git a/src/controller.cpp b/src/controller.cpp
+index 2d9b2362..6978b56c 100644
+--- a/src/controller.cpp
++++ b/src/controller.cpp
+@@ -1787,9 +1787,11 @@ void Controller::processIndiError()
+ 
+ void Controller::startPublish()
+ {
++#ifdef OST_ZEROCONF
+     zeroConf.clearServiceTxtRecords();
+     zeroConf.addServiceTxtRecord("OstServer", "Observatoire Sans Tete");
+     zeroConf.startServicePublish(QHostInfo::localHostName().toUtf8(), "_ostserver_ws._tcp", "local", 9624);
++#endif
+ }
+ void Controller::startIndi(void)
+ {
+diff --git a/src/controller.h b/src/controller.h
+index 0c719c7b..b1a0d8d8 100644
+--- a/src/controller.h
++++ b/src/controller.h
+@@ -7,7 +7,9 @@
+ #include <QtSql/QSqlDatabase>
+ #include <QtSql/QSqlQuery>
+ //#include <QtSql/QSqlError>
++#ifdef OST_ZEROCONF
+ #include "qzeroconf.h"
++#endif
+ //#include "maincontrol.h"
+ #include "wshandler.h"
+ #include "logger.h"
+@@ -123,7 +125,9 @@ class Controller : public QObject
+         QProcess    *_process     = nullptr;
+         QProcess    *_indiProcess = nullptr;
+         pid_t        _indiPid     = 0;
++#ifdef OST_ZEROCONF
+         QZeroConf zeroConf;
++#endif
+         QFileSystemWatcher mFileWatcher;
+         QStringList mFilesList;
+         QStringList mFoldersList;
+-- 
+2.53.0
+

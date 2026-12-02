@@ -1,0 +1,45 @@
+#!/bin/sh
+# SOURCE: cyclops — 4_Firmware/image/br2-external/board/zero2w-shc/overlay/etc/init.d/S50lx200
+# AUTHOR: engineer
+# DATE: 2026-10-17 (#131)
+# STATUS: active
+#
+# Starts the LX200 server of the apps at boot (the trial E-3: 4_Firmware/lx200/, on a simulated
+# position, no mount behind): /usr/lib/cyclops-lx200/lx200-run in the background, which runs
+# /usr/bin/cyclops-lx200 with the arguments of /etc/default/cyclops-lx200, its journal to syslog
+# (tags `cyclops-lx200` and `lx200-run`), and starts it again whenever it ends. It listens on
+# 4030 and 9999, on every interface; it speaks to no serial port and knows no mount. After the
+# wifi (S41) and NTP (S49): it does not need them to listen, but the apps reach it through the
+# first, and its time comes from the second. Stopping it stops the supervisor, then the server:
+# the ports are free, for the spy (`cyclops-lx200-spy --listen 0.0.0.0:9999 …`, image/README.md).
+
+PIDFILE=/var/run/lx200-run.pid
+PROGRAM=cyclops-lx200
+
+start() {
+	printf 'Starting the LX200 server: '
+	start-stop-daemon -S -q -b -m -p "$PIDFILE" -x /usr/lib/cyclops-lx200/lx200-run &&
+		echo OK || echo FAIL
+}
+
+stop() {
+	printf 'Stopping the LX200 server: '
+	start-stop-daemon -K -q -p "$PIDFILE"
+	rm -f "$PIDFILE"
+	killall "$PROGRAM" 2>/dev/null
+	echo OK
+}
+
+case "$1" in
+start) start ;;
+stop) stop ;;
+restart | reload)
+	stop
+	sleep 1
+	start
+	;;
+*)
+	echo "Usage: $0 {start|stop|restart}"
+	exit 1
+	;;
+esac

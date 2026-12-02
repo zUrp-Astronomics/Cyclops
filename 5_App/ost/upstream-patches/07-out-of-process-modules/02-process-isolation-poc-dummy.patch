@@ -1,0 +1,952 @@
+From de0b9eca7e22db864e15ed086bc1758cb96d3773 Mon Sep 17 00:00:00 2001
+From: gehelem <gilles@joag.fr>
+Date: Sat, 10 Oct 2026 12:12:48 +0200
+Subject: [PATCH] Process isolation POC for "dummy" (issue #234, step 1)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+First implementation of notes/NOTES-backend-module-process-isolation-
+design.md (local notes repo) - scoped to module type "dummy" only
+(Controller::isModuleTypeIsolated(), a whitelist, not a global switch),
+per the plan agreed with Gilles: lifecycle (load/kill/crash-detection)
++ property-update routing only, inter-module "slave" calls (#235) and
+GlobalDatastore access stay out of scope for this first pass.
+
+New: ModuleWorker (moduleworker.h/.cpp) - runs inside a separate
+"ostserver --module-worker-..." process (same binary, new worker-mode
+branch in ost.cpp), loads the module library exactly like
+Controller::loadModule() does in-process, bridges it to Controller over
+a QLocalSocket. ModuleProcessProxy (moduleprocessproxy.h/.cpp) - the
+Controller-side counterpart, one per isolated module: owns the
+QProcess/QLocalServer, caches the module's last full dump (for DU),
+detects a crash via QProcess::finished() and notifies Controller
+without touching anything else.
+
+Controller::loadModule()/onExternalEvent() (MK case + the generic
+targeted-event dispatch + its own "unknown module" pre-check)/
+getModulesDump() each get a parallel isolated-module branch alongside
+their existing in-process one, not a rewrite of either.
+
+Known, deliberate gaps in this first pass (see design note + inline
+comments for why): no GlobalDatastore access from an isolated module,
+no log forwarding to the central log/WS log panel, no
+otherModuleEvent rebroadcast to sibling modules (the "qa" mechanism),
+no auto-restart after a crash (crashed() is the single extensibility
+point a future restart policy would hook into, per Gilles' own
+"prévois-le" - not implemented yet).
+
+Untested beyond syntax-level review - I can't build this project
+(Gilles builds/runs it himself). Expect compiler errors on the first
+real build; this is a new subsystem, not a small diff.
+
+Rebased on 2579a243 without change.
+On e2f899ba: two conflicts, in CMakeLists.txt and
+src/controller.h, where the base adds IndiBusClient at the very places
+this commit adds the worker's and the proxy's sources to ostserver and
+includes moduleprocessproxy.h (13d54d53, "Rework INDI driver/device
+tracking around a persistent event-driven bus client"). Resolved by
+keeping both, the base's lines first. The base has no
+Controller::~Controller() (c5853936, "Replace the INDI bus watcher with
+a plain systemwatch check"), and controller.h does not declare it; this
+commit added isModuleTypeIsolated() and broadcastIsolatedModuleRemoved()
+right after that empty destructor: they are added at the same place,
+after the constructor, without the destructor. The lines this commit
+adds are unchanged.
+---
+ CMakeLists.txt             |   4 +
+ src/controller.cpp         | 166 ++++++++++++++++++++++++++++++++-
+ src/controller.h           |  13 +++
+ src/moduleprocessproxy.cpp | 164 +++++++++++++++++++++++++++++++++
+ src/moduleprocessproxy.h   |  94 +++++++++++++++++++
+ src/moduleworker.cpp       | 182 +++++++++++++++++++++++++++++++++++++
+ src/moduleworker.h         |  79 ++++++++++++++++
+ src/ost.cpp                |  41 +++++++++
+ 8 files changed, 742 insertions(+), 1 deletion(-)
+ create mode 100644 src/moduleprocessproxy.cpp
+ create mode 100644 src/moduleprocessproxy.h
+ create mode 100644 src/moduleworker.cpp
+ create mode 100644 src/moduleworker.h
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index b2850ad4..36656d83 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -127,6 +127,10 @@ add_executable(ostserver
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/controller.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/indibusclient.cpp
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/indibusclient.h
++    ${CMAKE_CURRENT_SOURCE_DIR}/src/moduleworker.cpp
++    ${CMAKE_CURRENT_SOURCE_DIR}/src/moduleworker.h
++    ${CMAKE_CURRENT_SOURCE_DIR}/src/moduleprocessproxy.cpp
++    ${CMAKE_CURRENT_SOURCE_DIR}/src/moduleprocessproxy.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/globaldatastore.cpp
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/globaldatastore.h
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/globaldatastore.qrc
+diff --git a/src/controller.cpp b/src/controller.cpp
+index f82efe0f..8640bc00 100644
+--- a/src/controller.cpp
++++ b/src/controller.cpp
+@@ -259,6 +259,30 @@ Controller::Controller(const QString &webroot, const QString &dbpath,
+ }
+ 
+ 
++// Whitelist, not a global switch - issue #234 step 1 is a POC scoped to
++// "dummy" only (see notes/NOTES-backend-module-process-isolation-design.md,
++// local notes repo, "Déploiement par étapes"). Extend this list once the
++// POC is confirmed working end to end against a real crash.
++bool Controller::isModuleTypeIsolated(const QString &lowerlib) const
++{
++    return lowerlib == "dummy";
++}
++
++// Exact same empty-object shape ModuleJsonDumper() produces for an
++// in-process module's own "dm" event (modulejsondumper.cpp - none of its
++// branches match evt==dm, so it falls through to an empty QJsonObject) -
++// an isolated module's worker process is in no position to emit this
++// itself (it's exiting), so Controller builds it directly instead of
++// relying on the worker's own moduleEvent(dm, ...) the way
++// ~Basemodule()'s destructor does for an in-process module.
++void Controller::broadcastIsolatedModuleRemoved(const QString &name)
++{
++    QJsonObject o, s;
++    o[name] = QJsonObject();
++    s[OST::EvToString(OST::EvType::dm)] = o;
++    wshandler->sendJsonMessage(s);
++}
++
+ bool Controller::loadModule(QString lib, QString label, QString profile)
+ {
+     QString name = label;
+@@ -273,8 +297,101 @@ bool Controller::loadModule(QString lib, QString label, QString profile)
+             return false;
+         }
+     }
++    // mods above only sees in-process modules - an isolated one (issue
++    // #234) is never a QObject child of this Controller, needs its own
++    // duplicate-name check.
++    if (mIsolatedModules.contains(name))
++    {
++        logError("Module %1 already loaded - can't load twice", {name});
++        return false;
++    }
+ 
+     QString lowerlib = lib.toLower();
++
++    if (isModuleTypeIsolated(lowerlib))
++    {
++        auto *proxy = new ModuleProcessProxy(QCoreApplication::applicationFilePath(), lib, name, label, profile,
++                                             _webroot, _dbpath, mMinFreePercent, this);
++        mIsolatedModules[name] = proxy;
++
++        connect(proxy, &ModuleProcessProxy::registered, this, [this, proxy, lowerlib, name]()
++        {
++            // Same loadedModules-*/loadedFamilies-* bookkeeping as the
++            // in-process path below (lines ~303-338 of this same
++            // function) - fed from the worker's own registration report
++            // instead of a live getFamilies() call, keep both in sync by
++            // hand if either changes.
++            QString lovname = "loadedModules-" + lowerlib;
++            if (!mControllerLovs.contains(lovname))
++            {
++                OST::LovString* ls = new OST::LovString(lovname);
++                createControllerLov(lovname, ls);
++            }
++            OST::LovString* ls = static_cast<OST::LovString*>(mControllerLovs[lovname]);
++            if (!ls->contains(name)) ls->lovAdd(name, name);
++
++            for (const QString &family : proxy->families())
++            {
++                QString flovname = "loadedFamilies-" + family;
++                if (!mControllerLovs.contains(flovname))
++                {
++                    OST::LovString* fls = new OST::LovString(flovname);
++                    createControllerLov(flovname, fls);
++                }
++                OST::LovString* fls = static_cast<OST::LovString*>(mControllerLovs[flovname]);
++                if (!fls->contains(name)) fls->lovAdd(name, name);
++            }
++        });
++
++        connect(proxy, &ModuleProcessProxy::moduleEventEnvelope, this, [this](QJsonObject envelope)
++        {
++            wshandler->sendJsonMessage(envelope["clientJson"].toObject());
++            // Same profiles-LOV refresh Controller::onModuleEvent() does
++            // for an in-process "fs" event - the only piece of that
++            // function's own internal bookkeeping this first pass
++            // replicates. NOT replicated yet: the otherModuleEvent
++            // rebroadcast to sibling modules (the "qa" inter-module query
++            // mechanism) - a known, documented gap for this POC, see
++            // moduleprocessproxy.h's own header comment.
++            if (envelope["evt"].toString() == OST::EvToString(OST::EvType::fs))
++            {
++                QVariantMap r;
++                dbmanager->getDbProfiles(r);
++                updateControllerData("profiles", r);
++                updateProfilesLovs(r);
++            }
++        });
++
++        connect(proxy, &ModuleProcessProxy::crashed, this, [this](QString crashedName, int exitCode)
++        {
++            logError("Module %1 crashed (isolated worker process, exit code %2) - removed, every other module and every client connection kept running", {crashedName, QString::number(exitCode)});
++            ModuleProcessProxy *p = mIsolatedModules.take(crashedName);
++            QString lowerclass = p ? p->className().toLower() : QString();
++            if (!lowerclass.isEmpty())
++            {
++                QString lovname = "loadedModules-" + lowerclass;
++                if (mControllerLovs.contains(lovname))
++                {
++                    OST::LovString* ls = static_cast<OST::LovString*>(mControllerLovs[lovname]);
++                    if (ls->contains(crashedName)) ls->lovDel(crashedName);
++                }
++                for (const QString &family : p->families())
++                {
++                    QString flovname = "loadedFamilies-" + family;
++                    if (mControllerLovs.contains(flovname))
++                    {
++                        OST::LovString* fls = static_cast<OST::LovString*>(mControllerLovs[flovname]);
++                        if (fls->contains(crashedName)) fls->lovDel(crashedName);
++                    }
++                }
++            }
++            broadcastIsolatedModuleRemoved(crashedName);
++            if (p) p->deleteLater();
++        });
++
++        return true;
++    }
++
+     QLibrary library("libost" + lowerlib);
+     if (!library.load())
+     {
+@@ -756,13 +873,40 @@ void Controller::onExternalEvent(OST::ExtEvent event)
+         }
+         case OST::ExtEvType::MK:
+         {
+-            QList<Basemodule *> mods = findChildren<Basemodule *>(QString(), Qt::FindChildrenRecursively);
+             QString n =  event.data["name"].toString();
+             if (n == mGlobalDatastore->getModuleName())
+             {
+                 logError("GlobalDatastore cannot be killed", {});
+                 return;
+             }
++            if (mIsolatedModules.contains(n))
++            {
++                // Issue #234 step 1 - same LOV cleanup as the in-process
++                // path below, just reading the proxy's own cached
++                // className()/families() (see this class's
++                // moduleEventEnvelope/registered handling in
++                // loadModule()) instead of a live pointer.
++                ModuleProcessProxy *p = mIsolatedModules.take(n);
++                QString lovname = "loadedModules-" + p->className().toLower();
++                if (mControllerLovs.contains(lovname))
++                {
++                    OST::LovString* ls = static_cast<OST::LovString*>(mControllerLovs[lovname]);
++                    if (ls->contains(n)) ls->lovDel(n);
++                }
++                for (const QString &family : p->families())
++                {
++                    QString flovname = "loadedFamilies-" + family;
++                    if (mControllerLovs.contains(flovname))
++                    {
++                        OST::LovString* fls = static_cast<OST::LovString*>(mControllerLovs[flovname]);
++                        if (fls->contains(n)) fls->lovDel(n);
++                    }
++                }
++                p->requestTerminate(); // self-deletes once the process actually exits, see ModuleProcessProxy::onProcessFinished()
++                broadcastIsolatedModuleRemoved(n);
++                return;
++            }
++            QList<Basemodule *> mods = findChildren<Basemodule *>(QString(), Qt::FindChildrenRecursively);
+             for (Basemodule *m : mods)
+             {
+                 if (m->getModuleName() == n)
+@@ -988,6 +1132,9 @@ void Controller::onExternalEvent(OST::ExtEvent event)
+             {
+                 if (m->getModuleName() == event.data["m"].toObject().begin().key()) r = true;
+             }
++            // mods above only sees in-process modules - an isolated one
++            // (issue #234) is never a QObject child of this Controller.
++            if (mIsolatedModules.contains(event.data["m"].toObject().begin().key())) r = true;
+             if (!r)
+             {
+                 logError("Controller::onExternalEvent - unknown module - %1", {event.data["m"].toObject().begin().key()});
+@@ -1061,6 +1208,12 @@ void Controller::onExternalEvent(OST::ExtEvent event)
+     }
+ 
+     /* checks ok : dispatch event only to targeted module */
++    event.mod = mod; // not otherwise set on this path - ModuleWorker needs it to rebuild the same ExtEvent on its side
++    if (mIsolatedModules.contains(mod))
++    {
++        mIsolatedModules[mod]->sendExternalEvent(event);
++        return;
++    }
+     QList<Basemodule *> moduleinstances = findChildren<Basemodule *>(QString(), Qt::FindChildrenRecursively);
+     for (Basemodule *moduleinstance : moduleinstances)
+     {
+@@ -2460,6 +2613,17 @@ QJsonObject Controller::getModulesDump(QString clientgrant, QString clientLangua
+     {
+         modules[module->getModuleName()] = OST::ModuleJsonDumper(OST::EvType::aa, QVariant(), nullptr, nullptr, nullptr, module);
+     }
++    // Issue #234 step 1 - an isolated module is never a QObject child of
++    // this Controller, so it's invisible to the loop above. Its last
++    // reported full dump (cached from the worker's own "aa" envelope,
++    // see moduleprocessproxy.h) stands in for the live-pointer read.
++    // Not present at all until the worker's first registration
++    // round-trip completes - briefly missing from a DU requested in that
++    // narrow window, same as any module still starting up.
++    for (auto it = mIsolatedModules.constBegin(); it != mIsolatedModules.constEnd(); ++it)
++    {
++        if (!it.value()->fullDump().isUndefined()) modules[it.key()] = it.value()->fullDump();
++    }
+ 
+     dump["m"] = modules;
+     dump["files"] = files;
+diff --git a/src/controller.h b/src/controller.h
+index 6f4ddb09..0c719c7b 100644
+--- a/src/controller.h
++++ b/src/controller.h
+@@ -14,6 +14,7 @@
+ #include "translatemanager.h"
+ #include "globaldatastore.h"
+ #include "indibusclient.h"
++#include "moduleprocessproxy.h"
+ #include <lovbase.h>
+ #include <QSet>
+ 
+@@ -146,6 +147,18 @@ class Controller : public QObject
+         QMap<QString, OST::LovBase*> mControllerLovs;
+         GlobalDatastore* mGlobalDatastore = nullptr;
+ 
++        // Issue #234 step 1 (see notes/NOTES-backend-module-process-
++        // isolation-design.md, local notes repo) - modules of a type
++        // listed in isModuleTypeIsolated() run in their own
++        // "ostserver --module-worker-..." process instead of being
++        // QLibrary-loaded in-process, so a crash in one of them no
++        // longer takes the whole server down. Keyed by instance name,
++        // same key as the in-process modules living as this Controller's
++        // own QObject children.
++        QMap<QString, ModuleProcessProxy*> mIsolatedModules;
++        bool isModuleTypeIsolated(const QString &lowerlib) const;
++        void broadcastIsolatedModuleRemoved(const QString &name);
++
+         bool loadModule(QString lib, QString label, QString profile);
+         void loadConf(const QString &pConf);
+         void saveConf(const QString &pConf);
+diff --git a/src/moduleprocessproxy.cpp b/src/moduleprocessproxy.cpp
+new file mode 100644
+index 00000000..d2d9ac00
+--- /dev/null
++++ b/src/moduleprocessproxy.cpp
+@@ -0,0 +1,164 @@
++#include "moduleprocessproxy.h"
++#include <QJsonDocument>
++#include <QUuid>
++#include <QTimer>
++#include <QDebug>
++
++ModuleProcessProxy::ModuleProcessProxy(const QString &executablePath, const QString &lib, const QString &name,
++                                       const QString &label, const QString &profile, const QString &webroot,
++                                       const QString &dbPath, int minFreePercent, QObject *parent)
++    : QObject(parent), _executablePath(executablePath), _lib(lib), _name(name), _label(label),
++      _profile(profile), _webroot(webroot), _dbPath(dbPath), _minFreePercent(minFreePercent)
++{
++    // UUID-based: unique per instance, no stale-socket-file collision
++    // risk worth guarding against (unlike a name derived from pid/module
++    // name, which a crashed-and-respawned worker could in principle
++    // collide with).
++    // WithoutBraces, not Id128 (Qt 6.3+ only) - this project's exact Qt6
++    // minor version isn't pinned here, safer to stick to the form
++    // available since Qt5. The dashes it keeps don't matter for a
++    // QLocalServer name (not a literal filesystem path component on
++    // every platform).
++    _socketName = "ostmoduleworker-" + QUuid::createUuid().toString(QUuid::WithoutBraces);
++
++    _server = new QLocalServer(this);
++    QLocalServer::removeServer(_socketName);
++    if (!_server->listen(_socketName))
++    {
++        qCritical() << "ModuleProcessProxy: QLocalServer::listen failed for" << _name << _server->errorString();
++        return;
++    }
++    connect(_server, &QLocalServer::newConnection, this, &ModuleProcessProxy::onNewConnection);
++
++    _process = new QProcess(this);
++    connect(_process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
++            this, &ModuleProcessProxy::onProcessFinished);
++    // Isolated module's own stdout/stderr: left attached to this
++    // process's own (same as every other QProcess already spawned by
++    // Controller, e.g. the embedded indiserver) - shows up interleaved
++    // in ostserver's own log/journal, prefixed by nothing special yet.
++    // Good enough for this first pass; a future pass could capture and
++    // tag it per module if that turns out to matter in practice.
++    QStringList args;
++    args << ("--module-worker-lib=" + _lib)
++         << ("--module-worker-name=" + _name)
++         << ("--module-worker-label=" + _label)
++         << ("--module-worker-profile=" + _profile)
++         << ("--module-worker-socket=" + _socketName)
++         << ("--webroot=" + _webroot)
++         << ("--dbpath=" + _dbPath)
++         << ("--minfree=" + QString::number(_minFreePercent));
++    _process->start(_executablePath, args);
++}
++
++bool ModuleProcessProxy::isRunning() const
++{
++    return _process && _process->state() != QProcess::NotRunning;
++}
++
++void ModuleProcessProxy::onNewConnection()
++{
++    _socket = _server->nextPendingConnection();
++    connect(_socket, &QLocalSocket::readyRead, this, &ModuleProcessProxy::onSocketReadyRead);
++    // Only ever one worker per proxy - stop listening once it's connected.
++    _server->close();
++}
++
++void ModuleProcessProxy::onSocketReadyRead()
++{
++    _recvBuffer += _socket->readAll();
++    int idx;
++    while ((idx = _recvBuffer.indexOf('\n')) >= 0)
++    {
++        QByteArray line = _recvBuffer.left(idx);
++        _recvBuffer.remove(0, idx + 1);
++        if (!line.isEmpty()) handleIncomingLine(line);
++    }
++}
++
++void ModuleProcessProxy::handleIncomingLine(const QByteArray &line)
++{
++    QJsonParseError err;
++    QJsonDocument doc = QJsonDocument::fromJson(line, &err);
++    if (err.error != QJsonParseError::NoError || !doc.isObject())
++    {
++        qWarning() << "ModuleProcessProxy: malformed message from worker" << _name << err.errorString();
++        return;
++    }
++    QJsonObject obj = doc.object();
++
++    if (obj["evt"].toString() == "register")
++    {
++        _className = obj["className"].toString();
++        _families.clear();
++        for (const QJsonValue &v : obj["families"].toArray()) _families << v.toString();
++        _registered = true;
++        emit registered();
++        return;
++    }
++
++    if (obj.contains("dump")) _fullDump = obj["dump"];
++    emit moduleEventEnvelope(obj);
++}
++
++void ModuleProcessProxy::sendExternalEvent(const OST::ExtEvent &event)
++{
++    if (!_socket || _socket->state() != QLocalSocket::ConnectedState) return;
++    QJsonObject obj;
++    obj["ev"] = OST::ExtEvToString(event.ev);
++    obj["mod"] = event.mod;
++    obj["prpkey"] = event.prpkey;
++    obj["eltkey"] = event.eltkey;
++    obj["lovkey"] = event.lovkey;
++    obj["line"] = event.line;
++    obj["data"] = event.data;
++    QByteArray bytes = QJsonDocument(obj).toJson(QJsonDocument::Compact);
++    bytes += '\n';
++    _socket->write(bytes);
++}
++
++void ModuleProcessProxy::requestTerminate()
++{
++    _terminateRequested = true;
++    if (_socket && _socket->state() == QLocalSocket::ConnectedState)
++    {
++        QJsonObject obj;
++        obj["cmd"] = "terminate";
++        QByteArray bytes = QJsonDocument(obj).toJson(QJsonDocument::Compact);
++        bytes += '\n';
++        _socket->write(bytes);
++    }
++    // Grace period for the worker to exit on its own request above;
++    // QProcess::terminate() (SIGTERM) as a fallback if it's still
++    // running after that - same two-step pattern already used for the
++    // embedded indiserver elsewhere in this file's sibling
++    // (controller.cpp's startIndi()/stopIndi()).
++    QTimer::singleShot(2000, this, [this]()
++    {
++        if (isRunning()) _process->terminate();
++    });
++}
++
++void ModuleProcessProxy::onProcessFinished(int exitCode, QProcess::ExitStatus exitStatus)
++{
++    // A clean exit this proxy itself asked for (requestTerminate()) is
++    // not a crash - don't fire crashed() for it, Controller already
++    // knows (it's the one that called requestTerminate()) and has
++    // already removed this proxy from its own bookkeeping by now. Self-
++    // delete here rather than make every caller of requestTerminate()
++    // juggle the lifetime of a QProcess that might still be finishing up.
++    if (_terminateRequested)
++    {
++        deleteLater();
++        return;
++    }
++    // Not registered yet means the worker never got as far as loading
++    // its module at all (bad library, bad args) - still worth surfacing
++    // as a crash so Controller cleans up/logs it, same handling either
++    // way from Controller's side.
++    Q_UNUSED(exitStatus);
++    emit crashed(_name, exitCode);
++    // No restart attempted here - see this class's header comment and
++    // the design note's own "auto-restart ... pas activé dans cette
++    // étape" for why this stays a one-shot notification for now.
++}
+diff --git a/src/moduleprocessproxy.h b/src/moduleprocessproxy.h
+new file mode 100644
+index 00000000..ad67a04d
+--- /dev/null
++++ b/src/moduleprocessproxy.h
+@@ -0,0 +1,94 @@
++#ifndef MODULEPROCESSPROXY_h_
++#define MODULEPROCESSPROXY_h_
++#include <QObject>
++#include <QProcess>
++#include <QLocalServer>
++#include <QLocalSocket>
++#include <QJsonObject>
++#include "model/element/common.h"
++
++/*!
++ * Controller-side counterpart of ModuleWorker (issue #234, step 1 - see
++ * notes/NOTES-backend-module-process-isolation-design.md, local notes
++ * repo, for the full design). One instance per isolated module: owns the
++ * QProcess running it and the QLocalServer/QLocalSocket bridging to it.
++ *
++ * Controller treats this as the single entry point for everything it
++ * would otherwise do directly on a live Basemodule* for an in-process
++ * module: routing a client's OST::ExtEvent to it, reading its current
++ * full state for a DU dump, asking it to shut down, and finding out when
++ * it crashed. See controller.cpp's own loadModule()/onExternalEvent()
++ * for exactly which in-process codepaths each of these replaces.
++ */
++class ModuleProcessProxy : public QObject
++{
++        Q_OBJECT
++    public:
++        // Starts the worker process immediately. isRunning() reflects
++        // whether the initial QProcess::start() itself succeeded -
++        // doesn't wait for the worker to actually connect back (see the
++        // registered() signal for that).
++        ModuleProcessProxy(const QString &executablePath, const QString &lib, const QString &name,
++                           const QString &label, const QString &profile, const QString &webroot,
++                           const QString &dbPath, int minFreePercent, QObject *parent = nullptr);
++
++        bool isRunning() const;
++        QString moduleName() const { return _name; }
++        QString className() const { return _className; }
++        QStringList families() const { return _families; }
++        // Last full ("aa") dump reported by the worker - what
++        // Controller::getModulesDump() uses for this module instead of
++        // reading a live pointer. Null QJsonValue until the worker's
++        // first registration round-trip completes.
++        QJsonValue fullDump() const { return _fullDump; }
++
++        void sendExternalEvent(const OST::ExtEvent &event);
++        // Asks the worker to exit cleanly (graceful "cmd":"terminate"
++        // message, same socket); falls back to QProcess::terminate()/
++        // kill() after a short grace period if it doesn't.
++        void requestTerminate();
++
++    signals:
++        // Fires for every event envelope the worker reports once
++        // registration (see below) has completed - Controller relays
++        // clientJson to WShandler and does the same profiles/LOV
++        // bookkeeping Controller::onModuleEvent() does for an in-process
++        // module (see that function's own comment for what's NOT
++        // replicated yet in this first pass: the otherModuleEvent
++        // rebroadcast to sibling modules).
++        void moduleEventEnvelope(QJsonObject envelope);
++        // The worker's own "register" message arrived - className()/
++        // families() are valid from this point on. Controller does the
++        // same loadedModules-*/loadedFamilies-* LOV bookkeeping
++        // loadModule() does in-process, right after this fires.
++        void registered();
++        // QProcess::finished() with a crash/non-zero exit AFTER
++        // registration completed (a clean requestTerminate()-initiated
++        // exit does not emit this). The sole entry point for a future
++        // restart policy - see this class's own .cpp for why it's kept
++        // this narrow on purpose (design note: "auto-restart ... pas
++        // activé dans cette étape, mais prévu dans la structure").
++        void crashed(QString moduleName, int exitCode);
++
++    private slots:
++        void onNewConnection();
++        void onSocketReadyRead();
++        void onProcessFinished(int exitCode, QProcess::ExitStatus exitStatus);
++
++    private:
++        void handleIncomingLine(const QByteArray &line);
++
++        QString _executablePath, _lib, _name, _label, _profile, _webroot, _dbPath;
++        int _minFreePercent;
++        QString _socketName;
++        QProcess *_process = nullptr;
++        QLocalServer *_server = nullptr;
++        QLocalSocket *_socket = nullptr;
++        QByteArray _recvBuffer;
++        QString _className;
++        QStringList _families;
++        QJsonValue _fullDump;
++        bool _registered = false;
++        bool _terminateRequested = false;
++};
++#endif
+diff --git a/src/moduleworker.cpp b/src/moduleworker.cpp
+new file mode 100644
+index 00000000..c9ca8a5a
+--- /dev/null
++++ b/src/moduleworker.cpp
+@@ -0,0 +1,182 @@
++#include "moduleworker.h"
++#include <QLibrary>
++#include <QJsonDocument>
++#include <QJsonArray>
++#include <QCoreApplication>
++#include <QDebug>
++#include "modulejsondumper.h"
++
++ModuleWorker::ModuleWorker(const QString &lib, const QString &name, const QString &label,
++                           const QString &profile, const QString &webroot, const QString &dbPath,
++                           int minFreePercent, const QVariantMap &availableModuleLibs,
++                           const QString &socketPath, QObject *parent)
++    : QObject(parent), _lib(lib), _name(name), _label(label), _profile(profile),
++      _webroot(webroot), _dbPath(dbPath), _minFreePercent(minFreePercent),
++      _availableModuleLibs(availableModuleLibs), _socketPath(socketPath)
++{
++}
++
++bool ModuleWorker::start()
++{
++    // Same load sequence as Controller::loadModule() (controller.cpp) -
++    // deliberately not refactored into a shared helper for this first
++    // pass, to keep the in-process path completely untouched while this
++    // one is being proven out. Keep the two in sync by hand if either
++    // changes until/unless they get merged for real.
++    QString lowerlib = _lib.toLower();
++    QLibrary library("libost" + lowerlib);
++    if (!library.load())
++    {
++        qCritical() << "ModuleWorker: failed to load library" << ("libost" + lowerlib) << library.errorString();
++        return false;
++    }
++    typedef Basemodule *(*CreateModule)(QString, QString, QString, QVariantMap);
++    CreateModule createmodule = (CreateModule)library.resolve("initialize");
++    if (!createmodule)
++    {
++        qCritical() << "ModuleWorker: could not resolve 'initialize' in" << lowerlib;
++        return false;
++    }
++    _mod = createmodule(_name, _label, _profile, _availableModuleLibs);
++    if (!_mod)
++    {
++        qCritical() << "ModuleWorker: could not instantiate module from" << lowerlib;
++        return false;
++    }
++    _mod->setParent(this);
++    _mod->setWebroot(_webroot);
++    _mod->setMinFreePercent(_minFreePercent);
++    // setGlobalDatastore() deliberately NOT called here - see this
++    // class's own header comment. Equipment/device resolution on an
++    // isolated module is a known gap in this first pass.
++    _mod->setObjectName(_name);
++    _mod->dbInit(_dbPath, _name);
++    _mod->loadProfile(_profile);
++    _mod->updateProfilesLov();
++
++    connect(_mod, &Basemodule::moduleEvent, this, &ModuleWorker::onModuleEvent);
++
++    _socket = new QLocalSocket(this);
++    connect(_socket, &QLocalSocket::connected, this, &ModuleWorker::onConnected);
++    connect(_socket, &QLocalSocket::readyRead, this, &ModuleWorker::onReadyRead);
++    connect(_socket, &QLocalSocket::disconnected, this, &ModuleWorker::onDisconnected);
++    _socket->connectToServer(_socketPath);
++
++    _mod->onAfterInit();
++    return true;
++}
++
++void ModuleWorker::onConnected()
++{
++    sendRegistration();
++    sendFullDump();
++}
++
++void ModuleWorker::onDisconnected()
++{
++    // Controller closed the connection (shutting down, or dropped this
++    // module) - nothing left to isolate for, exit cleanly. The whole
++    // process exiting reclaims the module's memory regardless of
++    // whether killMe() was ever called - sidesteps issue #233 for any
++    // module isolated this way, not just this one's own crash-test path.
++    QCoreApplication::quit();
++}
++
++void ModuleWorker::onReadyRead()
++{
++    _recvBuffer += _socket->readAll();
++    int idx;
++    while ((idx = _recvBuffer.indexOf('\n')) >= 0)
++    {
++        QByteArray line = _recvBuffer.left(idx);
++        _recvBuffer.remove(0, idx + 1);
++        if (!line.isEmpty()) handleIncomingLine(line);
++    }
++}
++
++void ModuleWorker::handleIncomingLine(const QByteArray &line)
++{
++    QJsonParseError err;
++    QJsonDocument doc = QJsonDocument::fromJson(line, &err);
++    if (err.error != QJsonParseError::NoError || !doc.isObject())
++    {
++        qWarning() << "ModuleWorker: malformed message from Controller, ignored:" << err.errorString();
++        return;
++    }
++    QJsonObject obj = doc.object();
++
++    if (obj["cmd"].toString() == "terminate")
++    {
++        // See onDisconnected()'s own comment: a plain process exit is
++        // enough, no need to go through killMe() (and its known leak,
++        // issue #233 - moot here, the whole process is about to go away).
++        QCoreApplication::quit();
++        return;
++    }
++
++    if (!obj.contains("ev")) return; // not an ExtEvent - ignore unknown messages rather than crash on one
++    OST::ExtEvent event;
++    event.ev = OST::StrToExtEvent(obj["ev"].toString());
++    event.mod = obj["mod"].toString();
++    event.prpkey = obj["prpkey"].toString();
++    event.eltkey = obj["eltkey"].toString();
++    event.lovkey = obj["lovkey"].toString();
++    event.line = obj["line"].toInt();
++    event.data = obj["data"].toObject();
++    _mod->onExternalEventRoot(event);
++}
++
++void ModuleWorker::onModuleEvent(OST::EvType evt, QVariant data, OST::ElementBase *elt,
++                                 OST::PropertyBase *prp, OST::LovBase *lov, Basemodule *mod)
++{
++    QJsonObject envelope;
++    envelope["evt"] = OST::EvToString(evt);
++    envelope["module"] = _name;
++    envelope["prop"] = prp ? prp->key() : QString();
++    envelope["elt"] = elt ? elt->key() : QString();
++    envelope["line"] = (evt == OST::EvType::gu) ? data.toInt() : 0;
++    // Exactly what WShandler::onModuleEvent (wshandler.cpp) would have
++    // sent to every connected client for an in-process module - built
++    // here, in this process, because this is the one place the live
++    // elt/prp/lov/mod pointers this call needs are actually valid.
++    // Controller only relays it, never reconstructs it.
++    QJsonValue m = OST::ModuleJsonDumper(evt, data, elt, prp, lov, mod);
++    // Bare dumper result, unwrapped - Controller::getModulesDump() (an
++    // "aa" envelope only) caches exactly this, same shape it would read
++    // from a live Basemodule* for an in-process module. clientJson below
++    // is the wrapped, ready-to-broadcast version for everything else.
++    if (evt == OST::EvType::aa) envelope["dump"] = m;
++    QJsonObject wire;
++    QJsonObject inner;
++    if (evt != OST::EvType::dm) inner[mod->getModuleName()] = m;
++    else inner[data.toString()] = m;
++    wire[OST::EvToString(evt)] = inner;
++    envelope["clientJson"] = wire;
++    sendEnvelope(envelope);
++}
++
++void ModuleWorker::sendRegistration()
++{
++    QJsonObject obj;
++    obj["evt"] = "register";
++    obj["module"] = _name;
++    obj["className"] = _mod->getClassName();
++    obj["lib"] = _lib;
++    QJsonArray families;
++    for (const QString &f : _mod->getFamilies()) families.append(f);
++    obj["families"] = families;
++    sendEnvelope(obj);
++}
++
++void ModuleWorker::sendFullDump()
++{
++    onModuleEvent(OST::EvType::aa, QVariant(), nullptr, nullptr, nullptr, _mod);
++}
++
++void ModuleWorker::sendEnvelope(const QJsonObject &obj)
++{
++    if (!_socket || _socket->state() != QLocalSocket::ConnectedState) return;
++    QByteArray bytes = QJsonDocument(obj).toJson(QJsonDocument::Compact);
++    bytes += '\n';
++    _socket->write(bytes);
++}
+diff --git a/src/moduleworker.h b/src/moduleworker.h
+new file mode 100644
+index 00000000..4bab9fb6
+--- /dev/null
++++ b/src/moduleworker.h
+@@ -0,0 +1,79 @@
++#ifndef MODULEWORKER_h_
++#define MODULEWORKER_h_
++#include <QObject>
++#include <QLocalSocket>
++#include <QVariantMap>
++#include <QJsonObject>
++#include "basemodule.h"
++
++/*!
++ * Worker-process side of module process isolation (issue #234, step 1 -
++ * see notes/NOTES-backend-module-process-isolation-design.md in the
++ * local notes repo for the full design and wire protocol, not
++ * duplicated here).
++ *
++ * Runs inside a separate `ostserver --module-worker=<lib>:<name>:<label>`
++ * process (see ost.cpp's own worker-mode branch) - loads exactly one
++ * module library the same way Controller::loadModule() does in-process
++ * (same QLibrary + "initialize" entry point), then bridges it to the
++ * real Controller process over a QLocalSocket:
++ * - every OST::ExtEvent Controller forwards (a client action targeting
++ *   this module) is dispatched locally via the module's own
++ *   onExternalEventRoot(), unchanged;
++ * - every Basemodule::moduleEvent the module emits is serialized here
++ *   (reusing OST::ModuleJsonDumper, the exact function
++ *   WShandler::onModuleEvent already calls for an in-process module) and
++ *   sent to Controller as a ready-to-broadcast JSON envelope - Controller
++ *   does not need to reconstruct anything, it only relays.
++ *
++ * Deliberately scoped to this one POC path: setGlobalDatastore() is NOT
++ * called here (GlobalDatastore itself stays in-process, not isolated -
++ * design note's own decision). A module whose runtime behaviour actually
++ * reads GlobalDatastore (equipment/device resolution) will not have that
++ * data available yet in this first pass - a known, flagged gap, not
++ * silently swallowed. Logging from an isolated module's own
++ * logInfo()/logWarning()/etc. also does not reach the central log/WS log
++ * panel yet (same reason: out of scope for this first pass).
++ *
++ * Framing: newline-delimited JSON on the QLocalSocket in both
++ * directions - QJsonDocument::toJson(Compact) never embeds a raw '\n',
++ * so splitting the receive buffer on it is safe and needs no separate
++ * length prefix.
++ */
++class ModuleWorker : public QObject
++{
++        Q_OBJECT
++    public:
++        ModuleWorker(const QString &lib, const QString &name, const QString &label,
++                     const QString &profile, const QString &webroot, const QString &dbPath,
++                     int minFreePercent, const QVariantMap &availableModuleLibs,
++                     const QString &socketPath, QObject *parent = nullptr);
++
++        // Loads the library, instantiates the module, connects to
++        // Controller. Returns false (and logs to stderr - no logger
++        // wired yet at this point) on any failure; caller (ost.cpp) exits
++        // the process with a non-zero status in that case.
++        bool start();
++
++    private slots:
++        void onConnected();
++        void onReadyRead();
++        void onDisconnected();
++        void onModuleEvent(OST::EvType evt, QVariant data, OST::ElementBase *elt,
++                            OST::PropertyBase *prp, OST::LovBase *lov, Basemodule *mod);
++
++    private:
++        void sendEnvelope(const QJsonObject &obj);
++        void sendRegistration();
++        void sendFullDump();
++        void handleIncomingLine(const QByteArray &line);
++
++        QString _lib, _name, _label, _profile, _webroot, _dbPath;
++        int _minFreePercent;
++        QVariantMap _availableModuleLibs;
++        QString _socketPath;
++        QLocalSocket *_socket = nullptr;
++        Basemodule *_mod = nullptr;
++        QByteArray _recvBuffer;
++};
++#endif
+diff --git a/src/ost.cpp b/src/ost.cpp
+index bb3ec7e5..30968096 100644
+--- a/src/ost.cpp
++++ b/src/ost.cpp
+@@ -1,6 +1,7 @@
+ #include <QGuiApplication>
+ #include <QFile>
+ #include "controller.h"
++#include "moduleworker.h"
+ #include "version.cc"
+ #include "model/element/common.h"
+ 
+@@ -67,6 +68,18 @@ int main(int argc, char *argv[])
+     QCommandLineOption minFreePercentOption("minfree", "Minimum free disk space before skipping image write (%, 0-99)", "minfree");
+     minFreePercentOption.setDefaultValue("10");
+ 
++    // Issue #234 step 1 (process isolation for modules, see
++    // notes/NOTES-backend-module-process-isolation-design.md in the
++    // local notes repo) - internal, not meant to be typed by hand:
++    // Controller (ModuleProcessProxy, controller.cpp) relaunches this
++    // same binary with these set instead of spawning a separate
++    // executable. Presence of --module-worker-socket is what selects
++    // worker mode below, past the normal argument parsing.
++    QCommandLineOption moduleWorkerLibOption("module-worker-lib", "Internal (issue #234): module library to load in worker mode", "module-worker-lib");
++    QCommandLineOption moduleWorkerNameOption("module-worker-name", "Internal (issue #234): module instance name in worker mode", "module-worker-name");
++    QCommandLineOption moduleWorkerLabelOption("module-worker-label", "Internal (issue #234): module instance label in worker mode", "module-worker-label");
++    QCommandLineOption moduleWorkerProfileOption("module-worker-profile", "Internal (issue #234): module profile in worker mode", "module-worker-profile");
++    QCommandLineOption moduleWorkerSocketOption("module-worker-socket", "Internal (issue #234): QLocalServer name to connect back to in worker mode", "module-worker-socket");
+ 
+     argParser.addOption(webrootOption);
+     argParser.addOption(dbPathOption);
+@@ -85,6 +98,11 @@ int main(int argc, char *argv[])
+     argParser.addOption(setAdminPasswordOption);
+     argParser.addOption(systemWatchIntervalOption);
+     argParser.addOption(minFreePercentOption);
++    argParser.addOption(moduleWorkerLibOption);
++    argParser.addOption(moduleWorkerNameOption);
++    argParser.addOption(moduleWorkerLabelOption);
++    argParser.addOption(moduleWorkerProfileOption);
++    argParser.addOption(moduleWorkerSocketOption);
+     if (!argParser.parse(cliArgs))
+     {
+         fputs(qPrintable(argParser.errorText()), stderr);
+@@ -107,6 +125,29 @@ int main(int argc, char *argv[])
+     qRegisterMetaType<OST::LogLevel>("OST::LogLevel");
+     qRegisterMetaType<OST::EvType>("OST::EvType");
+ 
++    // Issue #234 step 1 - worker mode branches off here, before any of
++    // the normal server startup below (banner logging, Controller
++    // construction, WebSocket/zeroconf setup - none of it applies to a
++    // single isolated module). See moduleworker.h for what this actually
++    // does; QGuiApplication::exec() below is shared with the normal path,
++    // a worker needs the same event loop for its QLocalSocket.
++    if (argParser.isSet(moduleWorkerSocketOption))
++    {
++        ModuleWorker worker(
++            argParser.value(moduleWorkerLibOption),
++            argParser.value(moduleWorkerNameOption),
++            argParser.value(moduleWorkerLabelOption),
++            argParser.value(moduleWorkerProfileOption),
++            argParser.value(webrootOption),
++            argParser.value(dbPathOption),
++            qBound(0, argParser.value(minFreePercentOption).toInt(), 99),
++            QVariantMap(), // _availableModuleLibs - not reproduced in this first pass, see moduleworker.h
++            argParser.value(moduleWorkerSocketOption)
++        );
++        if (!worker.start()) return 1;
++        return QGuiApplication::exec();
++    }
++
+     QString webroot = argParser.value(webrootOption);
+     QString dbPath = argParser.value(dbPathOption);
+     QString libPath = argParser.value(libPathOption);

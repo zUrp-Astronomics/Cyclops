@@ -1,0 +1,328 @@
+From db59189e40b09ba4f65378be38b38315bc39c2b7 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Tue, 24 Nov 2026 14:20:00 +0100
+Subject: [PATCH] controller: rescan the module libraries off the event loop at
+ an MR
+
+Problem: a client's MR (rescan the installed module libraries) probes
+every library, each in a process of its own, and the controller waited
+for each probe on its event loop: nothing else was served meanwhile, up
+to 30 s (OST::Probe::BOUND_MS) for a library whose probe hangs, 30 s more
+per such library. Under systemd's watchdog (the patch L4.8) that is a
+missed beat for a legitimate gesture: systemd would end ostserver for a
+client's MR.
+
+Fix: Controller::checkModules() is three steps, the scan planned on
+ostserver's thread (the libraries found, those the base describes), its
+probes run on any thread (they touch nothing of the controller), the
+result applied on ostserver's thread (the log, the base, the libraries).
+At the start the three run in a row, before the event loop, as before.
+At an MR (rescanModules()) the probes run on a thread of their own, the
+loop serving the clients, the modules and the watchdog meanwhile; once it
+ends, the scan is applied and controllerdata.libraries published, as at
+the end of an MR before. An MR received while a rescan runs is a rescan
+after it, one per MR, as when the loop read it once the scan was over.
+
+What a client sees: before, nothing from ostserver from its MR to the
+libraries' publication; now, the answers to its other messages and the
+events of the modules meanwhile, then the libraries. The log's lines of
+the scan, its libraries found or not read, come together at its end.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository), the part
+notify: an MR with a library whose probe hangs 30 s, ostserver under a
+watchdog of 3 s: the beats go on within it, a client's DU is answered
+during the scan, the libraries published at its end; the part probe as
+before (an MR, two MR in a row: two scans, a library that hangs, crashes
+or speaks another version).
+
+Lot: L4
+Depends on: L5.4 05-core-module-boundary/04-probe-in-a-worker.patch (the probe, OST::Probe::describe(), and checkModules() on it)
+Depends on: L11.8 11-build-and-links/08-image-code-out-of-the-core.patch (libosttools, no module, left out of the scan)
+---
+ src/controller.cpp  | 167 +++++++++++++++++++++++++++++++++++---------
+ src/controller.h    |  13 ++++
+ src/moduleprobe.cpp |   3 +-
+ src/moduleprobe.h   |   6 +-
+ 4 files changed, 151 insertions(+), 38 deletions(-)
+
+diff --git a/src/controller.cpp b/src/controller.cpp
+index 41a9f003..fae351f7 100644
+--- a/src/controller.cpp
++++ b/src/controller.cpp
+@@ -1,5 +1,6 @@
+ #include "controller.h"
+ #include "moduleprobe.h"
++#include <QSharedPointer>
+ #include <QNetworkInterface>
+ #include <QAbstractSocket>
+ #include <QDirIterator>
+@@ -1249,8 +1250,8 @@ void Controller::onExternalEvent(OST::ExtEvent event)
+         }
+         case OST::ExtEvType::MR:
+         {
+-            checkModules(true);
+-            updateControllerData("libraries", _availableModuleLibs);
++            // The libraries published once the rescan ends (rescanModules()).
++            rescanModules();
+             return;
+         }
+         case OST::ExtEvType::FA:
+@@ -1409,19 +1410,57 @@ void Controller::onExternalEvent(OST::ExtEvent event)
+ // in time or speaks another version of the envelope leaves its library
+ // unpublished and unwritten, said as an error; it is read again at the next
+ // start and the next MR.
++//
++// A scan in three steps: planned on ostserver's thread (the libraries found,
++// those the base already describes), probed on any thread (the probes touch
++// nothing of the controller), applied on ostserver's thread (the log, the
++// base, _availableModuleLibs). At the start, the three in a row, before the
++// event loop runs; at an MR, the probes on a thread of their own
++// (rescanModules()), the loop free meanwhile.
++struct Controller::ModuleScan
++{
++    struct Library
++    {
++        int directory = 0;    // its index in directories
++        QString name;         // libostfoo
++        QString path;         // its file, as QFileInfo gives it
++        qint64 size = 0;
++        qint64 mtime = 0;
++        bool known = false;   // described by the base: no probe
++        QVariantMap infos;    // the base's description, when known
++        OST::Probe::Result probe;
++    };
++    QString workerHost;
++    QString ostversion;
++    QVariantMap rows;         // the base's rows when the scan was planned
++    QStringList directories;
++    QList<Library> libraries;
++};
++
++void Controller::probeModuleScan(ModuleScan &scan)
++{
++    for (ModuleScan::Library &library : scan.libraries)
++        if (!library.known) library.probe = OST::Probe::describe(scan.workerHost, library.path);
++}
++
+ void Controller::checkModules(bool pRescan)
+ {
+-    const QString workerHost = QCoreApplication::applicationDirPath() + "/ost-worker";
++    ModuleScan scan;
++    planModuleScan(scan, pRescan);
++    probeModuleScan(scan);
++    applyModuleScan(scan);
++}
++
++void Controller::planModuleScan(ModuleScan &scan, bool pRescan)
++{
++    scan.workerHost = QCoreApplication::applicationDirPath() + "/ost-worker";
+     QVariantMap git = mControllerData["git"].toMap();
+-    QString ostversion = git["Githash"].toString() + " " + git["Gittag"].toString();
+-    QVariantMap known;
+-    dbmanager->getDbModuleLibs(known);
+-    QStringList found;
+-    _availableModuleLibs.clear();
++    scan.ostversion = git["Githash"].toString() + " " + git["Gittag"].toString();
++    dbmanager->getDbModuleLibs(scan.rows);
+ 
+     for(const QString &path : QCoreApplication::libraryPaths())
+     {
+-        mLogger->info("Check available modules in " + path);
++        scan.directories.append(path);
+         QDir directory(path);
+         directory.setFilter(QDir::Files);
+         directory.setNameFilters(QStringList() << "libost*.so");
+@@ -1431,43 +1470,103 @@ void Controller::checkModules(bool pRescan)
+             QFileInfo file(path + "/" + lib);
+             QString tt = lib.replace(".so", "");
+             // libosttools: OST's tools (libs/toolslibrary.h), no module.
+-            if (!((tt == "libostmaincontrol" ) || (tt == "libostbasemodule" ) || (tt == "libostindimodule" )
+-                    || (tt == "libosttools")))
++            if ((tt == "libostmaincontrol" ) || (tt == "libostbasemodule" ) || (tt == "libostindimodule" )
++                    || (tt == "libosttools"))
++                continue;
++            ModuleScan::Library library;
++            library.directory = scan.directories.size() - 1;
++            library.name = tt;
++            library.path = file.filePath();
++            library.size = file.size();
++            library.mtime = file.lastModified().toMSecsSinceEpoch();
++            QVariantMap line = scan.rows.value(library.path).toMap();
++            if (!pRescan && !line.isEmpty() && line["size"].toLongLong() == library.size
++                    && line["mtime"].toLongLong() == library.mtime && line["ostversion"].toString() == scan.ostversion)
+             {
+-                qint64 mtime = file.lastModified().toMSecsSinceEpoch();
+-                QVariantMap line = known.value(file.filePath()).toMap();
+-                if (!pRescan && !line.isEmpty() && line["size"].toLongLong() == file.size()
+-                        && line["mtime"].toLongLong() == mtime && line["ostversion"].toString() == ostversion)
+-                {
+-                    _availableModuleLibs[tt] = line["infos"].toMap();
+-                    found.append(file.filePath());
+-                    mLogger->info("found library " + path + "/" + lib + " (known)") ;
+-                    continue;
+-                }
+-
+-                const OST::Probe::Result probe = OST::Probe::describe(workerHost, file.filePath());
+-                if (!probe.ok)
+-                {
+-                    logError("Module library %1 not read: %2", {file.filePath(), probe.error});
+-                    continue;
+-                }
+-                _availableModuleLibs[tt] = probe.infos;
+-                mLogger->info("found library " + path + "/" + lib + " (probed in " + QString::number(probe.elapsedMs) + " ms)");
+-                dbmanager->setDbModuleLib(file.filePath(), file.size(), mtime, ostversion, probe.infos);
+-                found.append(file.filePath());
+-
++                library.known = true;
++                library.infos = line["infos"].toMap();
+             }
++            scan.libraries.append(library);
++        }
++    }
++}
+ 
++void Controller::applyModuleScan(const ModuleScan &scan)
++{
++    QStringList found;
++    _availableModuleLibs.clear();
+ 
++    for (int d = 0; d < scan.directories.size(); ++d)
++    {
++        const QString &path = scan.directories[d];
++        mLogger->info("Check available modules in " + path);
++        for (const ModuleScan::Library &library : scan.libraries)
++        {
++            if (library.directory != d) continue;
++            if (library.known)
++            {
++                _availableModuleLibs[library.name] = library.infos;
++                found.append(library.path);
++                mLogger->info("found library " + path + "/" + library.name + " (known)") ;
++                continue;
++            }
++            const OST::Probe::Result &probe = library.probe;
++            if (!probe.ok)
++            {
++                logError("Module library %1 not read: %2", {library.path, probe.error});
++                continue;
++            }
++            _availableModuleLibs[library.name] = probe.infos;
++            mLogger->info("found library " + path + "/" + library.name + " (probed in " + QString::number(probe.elapsedMs) + " ms)");
++            dbmanager->setDbModuleLib(library.path, library.size, library.mtime, scan.ostversion, probe.infos);
++            found.append(library.path);
+         }
+     }
+ 
+-    for(QVariantMap::const_iterator iter = known.begin(); iter != known.end(); ++iter)
++    for(QVariantMap::const_iterator iter = scan.rows.begin(); iter != scan.rows.end(); ++iter)
+     {
+         if (!found.contains(iter.key())) dbmanager->deleteDbModuleLib(iter.key());
+     }
+ 
+ }
++
++// An MR: the libraries scanned again, every one probed, its probes on a
++// thread of their own, so that the event loop goes on serving the clients,
++// the modules and systemd's watchdog meanwhile - a probe may take its whole
++// bound, 30 s, and one per library. The libraries are published once the
++// scan is applied, as at the end of the MR before. An MR received while a
++// rescan runs is a rescan after it, one per MR, as when the loop read it
++// once the scan was over.
++void Controller::rescanModules()
++{
++    if (_moduleRescan)
++    {
++        ++_moduleRescansAsked;
++        return;
++    }
++    const QSharedPointer<ModuleScan> scan(new ModuleScan);
++    planModuleScan(*scan, true);
++    _moduleRescan = QThread::create([scan]()
++    {
++        probeModuleScan(*scan);
++    });
++    // Queued to ostserver's thread, where the controller lives; dropped if
++    // the controller is gone. A rescan still running when ostserver ends is
++    // left to the process's end, never destroyed while it runs.
++    connect(_moduleRescan, &QThread::finished, this, [this, scan]()
++    {
++        _moduleRescan->deleteLater();
++        _moduleRescan = nullptr;
++        applyModuleScan(*scan);
++        updateControllerData("libraries", _availableModuleLibs);
++        if (_moduleRescansAsked > 0)
++        {
++            --_moduleRescansAsked;
++            rescanModules();
++        }
++    });
++    _moduleRescan->start();
++}
+ void Controller::checkIndiDrivers(void)
+ {
+     const QString path = "/usr/share/indi";
+diff --git a/src/controller.h b/src/controller.h
+index b19db435..60f29f0d 100644
+--- a/src/controller.h
++++ b/src/controller.h
+@@ -20,6 +20,7 @@
+ #include "moduleprocessproxy.h"
+ #include <lovbase.h>
+ #include <QSet>
++#include <QThread>
+ 
+ // Bare filename (not a path) - resolves relative to the working directory,
+ // exactly like the timestamped log files do (src/ost.cpp's own logFileOption
+@@ -202,6 +203,18 @@ class Controller : public QObject
+         void rememberLastConfiguration(const QString &pConf);
+         void loadIndiConfiguration(const QString &pConf);
+         void checkModules(bool pRescan = false);
++        // A scan of the module libraries: planned and applied on ostserver's
++        // thread (the base, the log, the libraries published), its probes on
++        // the start's thread at the start, on a thread of their own at an MR.
++        struct ModuleScan;
++        void planModuleScan(ModuleScan &scan, bool pRescan);
++        static void probeModuleScan(ModuleScan &scan);
++        void applyModuleScan(const ModuleScan &scan);
++        // An MR's rescan, its probes off the event loop: a client's MR no
++        // longer holds the loop while a probe runs (30 s for one that hangs).
++        void rescanModules();
++        QThread *_moduleRescan = nullptr;  // the rescan running, or null
++        int _moduleRescansAsked = 0;       // the MR received while one runs
+         void checkIndiDrivers(void);
+         void processOutput();
+         void processError();
+diff --git a/src/moduleprobe.cpp b/src/moduleprobe.cpp
+index 45618ca3..08976aa1 100644
+--- a/src/moduleprobe.cpp
++++ b/src/moduleprobe.cpp
+@@ -58,8 +58,7 @@ Result describe(const QString &workerHost, const QString &library)
+         return result;
+     }
+ 
+-    // Blocking, without ostserver's event loop: nothing else is read meanwhile
+-    // (a client's MR among them, read once this scan is over).
++    // Blocking, without an event loop: the caller's thread waits (describe()).
+     QLocalSocket *socket = nullptr;
+     QByteArray buffer;
+     QJsonObject message;
+diff --git a/src/moduleprobe.h b/src/moduleprobe.h
+index 972f6e2f..3d5f357a 100644
+--- a/src/moduleprobe.h
++++ b/src/moduleprobe.h
+@@ -36,8 +36,10 @@ struct Result
+ };
+ 
+ // The description of `library` (a path), read by the worker host
+-// `workerHost`. Blocks until the probe answers, ends, or BOUND_MS pass: no
+-// event of ostserver is processed meanwhile.
++// `workerHost`. Blocks its caller's thread until the probe answers, ends, or
++// BOUND_MS pass, and touches nothing of the controller: at ostserver's start
++// it runs before the event loop does; at an MR, on a thread of the rescan's
++// own (Controller::rescanModules()), the event loop free meanwhile.
+ Result describe(const QString &workerHost, const QString &library);
+ 
+ }
+-- 
+2.53.0
+

@@ -1,0 +1,458 @@
+From 1cb9031ceffa49d591e61ee0ea7f5e6ab5e9257b Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Wed, 18 Nov 2026 15:12:53 +0100
+Subject: [PATCH] packaging: run indiserver in a systemd unit of its own,
+ driven by ostserver
+
+Problem: OST's package installs ostserver.service alone, and its
+ostserver.parms says --indiserver=Y: ostserver starts indiserver as its
+child, and nothing supervises it; an indiserver that dies is started again
+by no one. The package does not depend on indiserver (indi-bin is a
+Build-Depends only), which ostserver needs to run.
+
+Root cause: the package has no unit for indiserver, and nothing that tells
+ostserver to drive one.
+
+Fix: ostserver-indiserver.service runs indiserver as ostserver's user,
+with -r 0 and the FIFO, made again before each start, and restarts it
+whenever it dies (Restart=always). ostserver.service wants it and starts
+after it - wanted, not required: its stop or its restart (YZ, YA, YT) do
+not stop nor restart ostserver - and reads, as it does, the file that
+names the unit and its FIFO (share/ostserver/ostserver-indiserver.env,
+OST_INDI_UNIT, OST_INDI_FIFO): the FIFO's path is defined there only, and
+with it ostserver drives the unit instead of starting indiserver, whatever
+an ostserver.parms kept across an upgrade says (the skeleton no longer
+sets --indiserver). A polkit rule lets ostserver's user start, stop,
+restart and signal that unit, and no other; the scripts that write
+ostserver.service's User= in its drop-in write indiserver's in a drop-in of
+its own and the rule's by sed, on every packaging (Debian, CPack, RPM, Arch), and the scripts that stop
+ostserver at the removal stop indiserver's unit too. The packages depend
+on indiserver (indi-bin on Debian; libindi carries it on RPM and Arch, as
+already required) and on polkit.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository), the part
+package: OST installed by CMake as its packages install it (the
+components Runtime and Complete): indiserver's unit, its environment file
+and the rule are there, the units say what is above, the packages'
+dependencies and scripts too (package.*); without the patch, none of it.
+On a real machine under systemd, the procedure of the lot's README
+(04-systemd/README.md), played on linbench. Proved on the base, L5.4,
+L4.1 and L4.5, and stacked with the series.
+
+Rebased on 2579a243: the base writes ostserver.service's user in a
+drop-in, /etc/systemd/system/ostserver.service.d/local.conf, not by sed on
+the shipped unit (5c23a681): indiserver's unit gets a drop-in of its own,
+the same way; the polkit rule, which has none, is still written by sed.
+The dependencies take the base's zip (7032e649) before indi-bin and
+polkitd.
+
+Lot: L4
+Depends on: L4.5 04-systemd/05-indiserver-unit.patch (ostserver drives the unit OST_INDI_UNIT names)
+---
+ CMakeLists.txt                         | 21 +++++++++++++++++++++
+ arch/PKGBUILD                          |  2 +-
+ arch/ostserver-complete.install        |  8 ++++++++
+ arch/ostserver.install                 |  8 ++++++++
+ cmake/cpack/DebianPackage.cmake        |  8 +++++---
+ cmake/cpack/RpmPackage.cmake           |  4 +++-
+ cmake/cpack/complete/postinst          |  8 ++++++++
+ cmake/cpack/complete/prerm             |  1 +
+ cmake/cpack/ostserver-indiserver.env   |  6 ++++++
+ cmake/cpack/ostserver-indiserver.rules | 14 ++++++++++++++
+ cmake/cpack/ostserver.parms.skel       |  6 ++++--
+ cmake/cpack/postinst                   |  8 ++++++++
+ cmake/cpack/prerm                      |  1 +
+ cmake/cpack/rpm/post-complete          |  8 ++++++++
+ cmake/cpack/rpm/post-runtime           |  8 ++++++++
+ cmake/cpack/rpm/preun-complete         |  1 +
+ debian/control                         |  4 ++--
+ debian/ostserver-complete.install      |  3 +++
+ debian/ostserver.install               |  3 +++
+ ostserver-indiserver.service           | 20 ++++++++++++++++++++
+ ostserver.service                      |  8 +++++++-
+ 21 files changed, 140 insertions(+), 10 deletions(-)
+ create mode 100644 cmake/cpack/ostserver-indiserver.env
+ create mode 100644 cmake/cpack/ostserver-indiserver.rules
+ create mode 100644 ostserver-indiserver.service
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index d0937d19..7dd61e70 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -823,6 +823,27 @@ install(
+     DESTINATION "lib/systemd/system"
+     COMPONENT Complete
+ )
++# indiserver's own unit, which ostserver.service wants and ostserver drives
++# (YA, YZ, YT), the file both units read its name and its FIFO from, and the
++# polkit rule that lets ostserver's user drive that unit alone.
++foreach(_component Runtime Complete)
++    install(
++        FILES "${CMAKE_CURRENT_SOURCE_DIR}/ostserver-indiserver.service"
++        DESTINATION "lib/systemd/system"
++        COMPONENT ${_component}
++    )
++    install(
++        FILES "${CMAKE_CURRENT_SOURCE_DIR}/cmake/cpack/ostserver-indiserver.env"
++        DESTINATION "share/ostserver"
++        COMPONENT ${_component}
++    )
++    install(
++        FILES "${CMAKE_CURRENT_SOURCE_DIR}/cmake/cpack/ostserver-indiserver.rules"
++        DESTINATION "share/polkit-1/rules.d"
++        RENAME "50-ostserver-indiserver.rules"
++        COMPONENT ${_component}
++    )
++endforeach()
+ 
+ # Default ostserver.parms content, shared by both postinst scripts (they
+ # `cp` it instead of each carrying their own copy of the same heredoc -
+diff --git a/arch/PKGBUILD b/arch/PKGBUILD
+index 4662f9f7..7c036326 100644
+--- a/arch/PKGBUILD
++++ b/arch/PKGBUILD
+@@ -55,7 +55,7 @@ makedepends=(
+ _depends_common=(
+     'qt6-base' 'qt6-websockets' 'qt6-scxml'
+     'libnova' 'gsl' 'wcslib' 'cfitsio' 'avahi' 'libsecret' 'opencv' 'libraw'
+-    'libindi'
++    'libindi' 'polkit'
+ )
+ _optdepends_common=(
+     'astrometry.net: plate solving (Navigator/Polar modules)'
+diff --git a/arch/ostserver-complete.install b/arch/ostserver-complete.install
+index 0017ad2b..f89335a8 100644
+--- a/arch/ostserver-complete.install
++++ b/arch/ostserver-complete.install
+@@ -40,6 +40,14 @@ _configure() {
+ User=${INSTALL_USER}
+ WorkingDirectory=${OST_DIR}
+ EOF
++    # indiserver's unit runs as the same user, the only one its polkit rule lets
++    # drive it (YA, YZ, YT): in a drop-in of its own, as ostserver's.
++    mkdir -p /etc/systemd/system/ostserver-indiserver.service.d
++    cat > /etc/systemd/system/ostserver-indiserver.service.d/local.conf << EOF
++[Service]
++User=${INSTALL_USER}
++EOF
++    sed -i "s/subject\.user == \"[^\"]*\"/subject.user == \"${INSTALL_USER}\"/" /usr/share/polkit-1/rules.d/50-ostserver-indiserver.rules
+ 
+     mkdir -p "${OST_DIR}"
+     chown "${INSTALL_USER}" "${OST_DIR}"
+diff --git a/arch/ostserver.install b/arch/ostserver.install
+index 0d74687e..ecb09ad1 100644
+--- a/arch/ostserver.install
++++ b/arch/ostserver.install
+@@ -37,6 +37,14 @@ _configure() {
+ User=${INSTALL_USER}
+ WorkingDirectory=${OST_DIR}
+ EOF
++    # indiserver's unit runs as the same user, the only one its polkit rule lets
++    # drive it (YA, YZ, YT): in a drop-in of its own, as ostserver's.
++    mkdir -p /etc/systemd/system/ostserver-indiserver.service.d
++    cat > /etc/systemd/system/ostserver-indiserver.service.d/local.conf << EOF
++[Service]
++User=${INSTALL_USER}
++EOF
++    sed -i "s/subject\.user == \"[^\"]*\"/subject.user == \"${INSTALL_USER}\"/" /usr/share/polkit-1/rules.d/50-ostserver-indiserver.rules
+ 
+     mkdir -p "${OST_DIR}"
+     chown "${INSTALL_USER}" "${OST_DIR}"
+diff --git a/cmake/cpack/DebianPackage.cmake b/cmake/cpack/DebianPackage.cmake
+index 8f7f3e75..26f05b49 100644
+--- a/cmake/cpack/DebianPackage.cmake
++++ b/cmake/cpack/DebianPackage.cmake
+@@ -140,8 +140,10 @@ set(CPACK_DEBIAN_RUNTIME_PACKAGE_SHLIBDEPS ON)
+ # over D-Bus to publish mDNS discovery - shlibdeps only ever pulls in the
+ # client library package (libavahi-client3), never the separate daemon
+ # package, since nothing links against it directly. zip is invoked as an
+-# external subprocess too, for the webroot export feature.
+-set(CPACK_DEBIAN_RUNTIME_PACKAGE_DEPENDS "libqt6sql6-sqlite, gsc, avahi-daemon, zip")
++# external subprocess too, for the webroot export feature. indi-bin is
++# indiserver, which ostserver-indiserver.service runs, and polkitd what reads
++# the rule that lets ostserver's user drive that unit: neither is linked.
++set(CPACK_DEBIAN_RUNTIME_PACKAGE_DEPENDS "libqt6sql6-sqlite, gsc, avahi-daemon, zip, indi-bin (>= 2.0), polkitd | policykit-1")
+ set(CPACK_DEBIAN_RUNTIME_PACKAGE_CONTROL_EXTRA
+     "${CMAKE_CURRENT_LIST_DIR}/postinst"
+     "${CMAKE_CURRENT_LIST_DIR}/prerm")
+@@ -186,7 +188,7 @@ set(CPACK_DEBIAN_COMPLETE_PACKAGE_MAINTAINER "gilles <gilles@joag.fr>")
+ set(CPACK_DEBIAN_COMPLETE_DESCRIPTION
+     "Observatoire Sans Tête - all-in-one\n Backend + web UI + nginx, ready to use after a single install")
+ set(CPACK_DEBIAN_COMPLETE_PACKAGE_SHLIBDEPS ON)
+-set(CPACK_DEBIAN_COMPLETE_PACKAGE_DEPENDS "libqt6sql6-sqlite, gsc, nginx, avahi-daemon, zip")
++set(CPACK_DEBIAN_COMPLETE_PACKAGE_DEPENDS "libqt6sql6-sqlite, gsc, nginx, avahi-daemon, zip, indi-bin (>= 2.0), polkitd | policykit-1")
+ set(CPACK_DEBIAN_COMPLETE_PACKAGE_CONFLICTS "ostserver")
+ set(CPACK_DEBIAN_COMPLETE_PACKAGE_REPLACES  "ostserver")
+ set(CPACK_DEBIAN_COMPLETE_PACKAGE_CONTROL_EXTRA
+diff --git a/cmake/cpack/RpmPackage.cmake b/cmake/cpack/RpmPackage.cmake
+index 9c3e49ea..735d40f2 100644
+--- a/cmake/cpack/RpmPackage.cmake
++++ b/cmake/cpack/RpmPackage.cmake
+@@ -36,7 +36,9 @@ set(CPACK_RPM_PACKAGE_RELEASE "${OST_DEBIAN_REVISION}")
+ # the Complete component. avahi is the running service our avahi-client
+ # linkage talks to over D-Bus to publish mDNS discovery - never picked
+ # up automatically either, nothing links against the daemon itself.
+-set(_requires_common "libindi, avahi")
++# libindi also carries indiserver, which ostserver-indiserver.service runs;
++# polkit reads the rule that lets ostserver's user drive that unit.
++set(_requires_common "libindi, avahi, polkit")
+ 
+ # ---------------------------------------------------------------------------
+ # ostserver (Runtime component)
+diff --git a/cmake/cpack/complete/postinst b/cmake/cpack/complete/postinst
+index 1c0bcb07..42014380 100644
+--- a/cmake/cpack/complete/postinst
++++ b/cmake/cpack/complete/postinst
+@@ -42,6 +42,14 @@ case "$1" in
+ User=${INSTALL_USER}
+ WorkingDirectory=${OST_DIR}
+ EOF
++        # indiserver's unit runs as the same user, the only one its polkit rule lets
++        # drive it (YA, YZ, YT): in a drop-in of its own, as ostserver's.
++        mkdir -p /etc/systemd/system/ostserver-indiserver.service.d
++        cat > /etc/systemd/system/ostserver-indiserver.service.d/local.conf << EOF
++[Service]
++User=${INSTALL_USER}
++EOF
++        sed -i "s/subject\.user == \"[^\"]*\"/subject.user == \"${INSTALL_USER}\"/" /usr/share/polkit-1/rules.d/50-ostserver-indiserver.rules
+ 
+         # Create working directory and set ownership
+         mkdir -p "${OST_DIR}"
+diff --git a/cmake/cpack/complete/prerm b/cmake/cpack/complete/prerm
+index 0cd285ee..a7c6eb20 100644
+--- a/cmake/cpack/complete/prerm
++++ b/cmake/cpack/complete/prerm
+@@ -4,6 +4,7 @@ set -e
+ if [ -d /run/systemd/system ]; then
+     systemctl stop ostserver.service || true
+     systemctl disable ostserver.service || true
++    systemctl stop ostserver-indiserver.service || true
+     systemctl daemon-reload
+ fi
+ 
+diff --git a/cmake/cpack/ostserver-indiserver.env b/cmake/cpack/ostserver-indiserver.env
+new file mode 100644
+index 00000000..b9ee4a3a
+--- /dev/null
++++ b/cmake/cpack/ostserver-indiserver.env
+@@ -0,0 +1,6 @@
++# indiserver's systemd unit, for ostserver.service and ostserver-indiserver.service
++# (EnvironmentFile=): the unit ostserver drives (YA, YZ, YT) and the FIFO through
++# which ostserver starts its drivers - one definition for both units. Installed
++# by the package, replaced at each upgrade: not a configuration file.
++OST_INDI_UNIT=ostserver-indiserver.service
++OST_INDI_FIFO=/tmp/ostserverIndiFIFO
+diff --git a/cmake/cpack/ostserver-indiserver.rules b/cmake/cpack/ostserver-indiserver.rules
+new file mode 100644
+index 00000000..828221e3
+--- /dev/null
++++ b/cmake/cpack/ostserver-indiserver.rules
+@@ -0,0 +1,14 @@
++// ostserver's user may start, stop, restart and signal indiserver's unit,
++// and no other unit: ostserver drives it by systemctl (YA, YZ, YT). The
++// package's scripts write that user here, as they write User= of ostserver's
++// two units.
++polkit.addRule(function(action, subject) {
++    if (action.id == "org.freedesktop.systemd1.manage-units" &&
++        action.lookup("unit") == "ostserver-indiserver.service" &&
++        subject.user == "ostserver") {
++        var verb = action.lookup("verb");
++        if (verb == "start" || verb == "stop" || verb == "restart" || verb == "kill") {
++            return polkit.Result.YES;
++        }
++    }
++});
+diff --git a/cmake/cpack/ostserver.parms.skel b/cmake/cpack/ostserver.parms.skel
+index aaea3310..d79479d4 100644
+--- a/cmake/cpack/ostserver.parms.skel
++++ b/cmake/cpack/ostserver.parms.skel
+@@ -5,8 +5,10 @@
+ # Web server media folder (must be writable)
+ --webroot=/var/lib/osterix/media
+ 
+-# Start embedded INDI server (Y/N)
+---indiserver=Y
++# Start embedded INDI server (Y/N) - not applied to the service the package
++# installs: indiserver runs there in its own unit, ostserver-indiserver.service,
++# which ostserver drives (the front's start, stop and kill of indiserver).
++#--indiserver=Y
+ 
+ # Log level: 0=debug, 1=info, 2=warning, 3=error, 4=critical
+ --loglevel=1
+diff --git a/cmake/cpack/postinst b/cmake/cpack/postinst
+index 68c63975..12a35a65 100644
+--- a/cmake/cpack/postinst
++++ b/cmake/cpack/postinst
+@@ -26,6 +26,14 @@ case "$1" in
+ User=${INSTALL_USER}
+ WorkingDirectory=${OST_DIR}
+ EOF
++        # indiserver's unit runs as the same user, the only one its polkit rule lets
++        # drive it (YA, YZ, YT): in a drop-in of its own, as ostserver's.
++        mkdir -p /etc/systemd/system/ostserver-indiserver.service.d
++        cat > /etc/systemd/system/ostserver-indiserver.service.d/local.conf << EOF
++[Service]
++User=${INSTALL_USER}
++EOF
++        sed -i "s/subject\.user == \"[^\"]*\"/subject.user == \"${INSTALL_USER}\"/" /usr/share/polkit-1/rules.d/50-ostserver-indiserver.rules
+ 
+         # Create working directory and set ownership
+         mkdir -p "${OST_DIR}"
+diff --git a/cmake/cpack/prerm b/cmake/cpack/prerm
+index 841c7e69..94c7206d 100644
+--- a/cmake/cpack/prerm
++++ b/cmake/cpack/prerm
+@@ -4,5 +4,6 @@ set -e
+ if [ -d /run/systemd/system ]; then
+     systemctl stop ostserver.service || true
+     systemctl disable ostserver.service || true
++    systemctl stop ostserver-indiserver.service || true
+     systemctl daemon-reload
+ fi
+diff --git a/cmake/cpack/rpm/post-complete b/cmake/cpack/rpm/post-complete
+index 4c32820b..820ad3fc 100644
+--- a/cmake/cpack/rpm/post-complete
++++ b/cmake/cpack/rpm/post-complete
+@@ -23,6 +23,14 @@ cat > /etc/systemd/system/ostserver.service.d/local.conf << EOF
+ User=${INSTALL_USER}
+ WorkingDirectory=${OST_DIR}
+ EOF
++# indiserver's unit runs as the same user, the only one its polkit rule lets
++# drive it (YA, YZ, YT): in a drop-in of its own, as ostserver's.
++mkdir -p /etc/systemd/system/ostserver-indiserver.service.d
++cat > /etc/systemd/system/ostserver-indiserver.service.d/local.conf << EOF
++[Service]
++User=${INSTALL_USER}
++EOF
++sed -i "s/subject\.user == \"[^\"]*\"/subject.user == \"${INSTALL_USER}\"/" /usr/share/polkit-1/rules.d/50-ostserver-indiserver.rules
+ 
+ mkdir -p "${OST_DIR}"
+ chown "${INSTALL_USER}" "${OST_DIR}"
+diff --git a/cmake/cpack/rpm/post-runtime b/cmake/cpack/rpm/post-runtime
+index efb8c7fb..6622e8c1 100644
+--- a/cmake/cpack/rpm/post-runtime
++++ b/cmake/cpack/rpm/post-runtime
+@@ -17,6 +17,14 @@ cat > /etc/systemd/system/ostserver.service.d/local.conf << EOF
+ User=${INSTALL_USER}
+ WorkingDirectory=${OST_DIR}
+ EOF
++# indiserver's unit runs as the same user, the only one its polkit rule lets
++# drive it (YA, YZ, YT): in a drop-in of its own, as ostserver's.
++mkdir -p /etc/systemd/system/ostserver-indiserver.service.d
++cat > /etc/systemd/system/ostserver-indiserver.service.d/local.conf << EOF
++[Service]
++User=${INSTALL_USER}
++EOF
++sed -i "s/subject\.user == \"[^\"]*\"/subject.user == \"${INSTALL_USER}\"/" /usr/share/polkit-1/rules.d/50-ostserver-indiserver.rules
+ 
+ mkdir -p "${OST_DIR}"
+ chown "${INSTALL_USER}" "${OST_DIR}"
+diff --git a/cmake/cpack/rpm/preun-complete b/cmake/cpack/rpm/preun-complete
+index cec7fa61..295da6fe 100644
+--- a/cmake/cpack/rpm/preun-complete
++++ b/cmake/cpack/rpm/preun-complete
+@@ -5,4 +5,5 @@
+ if [ "$1" -eq 0 ]; then
+     systemctl stop ostserver.service 2>/dev/null || true
+     systemctl disable ostserver.service 2>/dev/null || true
++    systemctl stop ostserver-indiserver.service 2>/dev/null || true
+ fi
+diff --git a/debian/control b/debian/control
+index 55163ff4..425ee018 100644
+--- a/debian/control
++++ b/debian/control
+@@ -35,7 +35,7 @@ Rules-Requires-Root: no
+ Package: ostserver
+ Architecture: any
+ Section: science
+-Depends: ${shlibs:Depends}, ${misc:Depends}, libqt6sql6-sqlite, gsc, avahi-daemon, zip
++Depends: ${shlibs:Depends}, ${misc:Depends}, libqt6sql6-sqlite, gsc, avahi-daemon, zip, indi-bin (>= 2.0), polkitd | policykit-1
+ Description: Observatoire Sans Tête
+  Light and headless astrophotography automation tool
+ 
+@@ -54,7 +54,7 @@ Architecture: any
+ Section: science
+ Conflicts: ostserver
+ Replaces: ostserver
+-Depends: ${shlibs:Depends}, ${misc:Depends}, libqt6sql6-sqlite, gsc, nginx, avahi-daemon, zip
++Depends: ${shlibs:Depends}, ${misc:Depends}, libqt6sql6-sqlite, gsc, nginx, avahi-daemon, zip, indi-bin (>= 2.0), polkitd | policykit-1
+ Description: Observatoire Sans Tête - all-in-one
+  Backend + web UI + nginx, ready to use after a single install.
+  .
+diff --git a/debian/ostserver-complete.install b/debian/ostserver-complete.install
+index 755067af..8cc5d9ef 100644
+--- a/debian/ostserver-complete.install
++++ b/debian/ostserver-complete.install
+@@ -19,5 +19,8 @@ usr/lib/libost*.so*
+ # 2026-10-13).
+ usr/lib/*/libstellarsolver6.so*
+ usr/lib/systemd/system/ostserver.service
++usr/lib/systemd/system/ostserver-indiserver.service
++usr/share/ostserver/ostserver-indiserver.env
++usr/share/polkit-1/rules.d/50-ostserver-indiserver.rules
+ usr/share/ostserver/ostserver.parms.skel
+ var/www/pilost/*
+diff --git a/debian/ostserver.install b/debian/ostserver.install
+index 1c1c0eee..bc7b65da 100644
+--- a/debian/ostserver.install
++++ b/debian/ostserver.install
+@@ -29,5 +29,8 @@ usr/lib/libost*.so*
+ # resolves CMAKE_INSTALL_LIBDIR independently and does use it.
+ usr/lib/*/libstellarsolver6.so*
+ usr/lib/systemd/system/ostserver.service
++usr/lib/systemd/system/ostserver-indiserver.service
++usr/share/ostserver/ostserver-indiserver.env
++usr/share/polkit-1/rules.d/50-ostserver-indiserver.rules
+ usr/share/doc/ostserver/changelog.Debian.gz
+ usr/share/ostserver/ostserver.parms.skel
+diff --git a/ostserver-indiserver.service b/ostserver-indiserver.service
+new file mode 100644
+index 00000000..8fe5da0b
+--- /dev/null
++++ b/ostserver-indiserver.service
+@@ -0,0 +1,20 @@
++[Unit]
++Description=OST — indiserver, the INDI server ostserver drives
++After=network.target
++
++[Service]
++# This unit's name and the FIFO through which ostserver starts the drivers,
++# defined once, in the file ostserver.service reads too.
++EnvironmentFile=/usr/share/ostserver/ostserver-indiserver.env
++WorkingDirectory=~
++ExecStartPre=/usr/bin/rm -f ${OST_INDI_FIFO}
++ExecStartPre=/usr/bin/mkfifo ${OST_INDI_FIFO}
++# -r 0: indiserver restarts no driver by itself, OST decides whether a
++# driver stays down (as ostserver started it, controller.cpp).
++ExecStart=/usr/bin/indiserver -f ${OST_INDI_FIFO} -m 1000 -r 0
++Restart=always
++RestartSec=2
++User=ostserver
++
++# No [Install]: started with ostserver.service, which wants it. Its stop or
++# its restart (YZ, YA, YT from ostserver) do not reach ostserver.service.
+diff --git a/ostserver.service b/ostserver.service
+index b48144dd..773f8a43 100644
+--- a/ostserver.service
++++ b/ostserver.service
+@@ -14,10 +14,16 @@
+ # touches and dpkg never overwrites.
+ [Unit]
+ Description=OST — Observatoire Sans Tête
+-After=network.target
++# indiserver runs in its own unit, which ostserver drives: wanted, not
++# required, so that its stop or its restart do not stop or restart ostserver.
++Wants=ostserver-indiserver.service
++After=network.target ostserver-indiserver.service
+ 
+ [Service]
+ Environment=QT_QPA_PLATFORM=offscreen
++# OST_INDI_UNIT and OST_INDI_FIFO: indiserver's unit, which ostserver drives
++# instead of starting indiserver itself, whatever --indiserver says.
++EnvironmentFile=/usr/share/ostserver/ostserver-indiserver.env
+ WorkingDirectory=/home/ostserver/.ost
+ ExecStart=/bin/sh -c 'grep -v "^[[:space:]]*#" "$HOME/.ost/ostserver.parms" 2>/dev/null | grep -v "^[[:space:]]*$" | xargs -d "\n" /usr/bin/ostserver'
+ Restart=on-failure
+-- 
+2.53.0
+

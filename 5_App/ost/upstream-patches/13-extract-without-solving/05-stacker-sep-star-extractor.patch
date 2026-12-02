@@ -1,0 +1,89 @@
+From 0dc0aee5ca889075d4411c64e2c62264cb66d0e7 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Mon, 2 Nov 2026 23:24:16 +0100
+Subject: [PATCH] stacker: detect the alignment's stars on SEP alone
+
+Problem: the stacker's worker loads StellarSolver, astrometry.net's
+engine among it, though the stacker only extracts stars, to align its
+frames.
+
+Root cause: its alignment (SepFrameAligner::detectStars()) extracts the
+frame's stars with a Solver, which links StellarSolver.
+
+Fix: the alignment extracts with a StarExtractor, the same interface and
+parameters, and the stacker links ostextractor instead of ostsolver.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository). The
+part stars compares StarExtractor's stars with StellarSolver's with the
+stacker's parameters (initialKeep 50, the frame as floats): the same
+stars, to the bit (trial run 4023). The expectation links.libraries
+fails without this patch: the stacker's worker maps libstellarsolver6,
+libwcs, libgsl and libQt6Widgets (trial run 4023). The part stacker,
+whose passes stop, crop and raise align frames, stays as its
+expectations say. Proved on the base, stacked with the series, and alone
+on its dependencies.
+
+Rebased on 2579a243 without change.
+
+Lot: L13
+Depends on: L13.2 13-extract-without-solving/02-sep-star-extractor.patch (the extractor)
+---
+ CMakeLists.txt           | 2 +-
+ libs/sepframealigner.cpp | 4 ++--
+ libs/sepframealigner.h   | 4 ++--
+ 3 files changed, 5 insertions(+), 5 deletions(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index dd7b5f34..030c8a89 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -713,7 +713,7 @@ add_library(oststacker SHARED
+ target_include_directories(oststacker PRIVATE ${OpenCV_INCLUDE_DIRS})
+ target_link_libraries(oststacker PRIVATE
+     ostindimodule
+-    ostsolver
++    ostextractor
+     Qt${QT_VERSION_MAJOR}::Core
+     Qt${QT_VERSION_MAJOR}::Concurrent
+     Qt${QT_VERSION_MAJOR}::Widgets
+diff --git a/libs/sepframealigner.cpp b/libs/sepframealigner.cpp
+index d5d98bb6..b05a1ddb 100644
+--- a/libs/sepframealigner.cpp
++++ b/libs/sepframealigner.cpp
+@@ -221,7 +221,7 @@ QList<FITSImage::Star> SepFrameAligner::detectStars(const cv::Mat &image, int ma
+     stats.bytesPerPixel = sizeof(float);
+     stats.dataType = TFLOAT;
+ 
+-    Solver solver;
++    StarExtractor solver;
+     solver.ResetSolver(stats, image.data);
+ 
+     // Same ResetSolver()/FindStars(stellarSolverProfiles[0]) base as
+@@ -245,7 +245,7 @@ QList<FITSImage::Star> SepFrameAligner::detectStars(const cv::Mat &image, int ma
+     // safety net only - ssReadySEP() fires successSEP unconditionally,
+     // even with zero stars found, so this shouldn't normally trigger.
+     QEventLoop loop;
+-    QObject::connect(&solver, &Solver::successSEP, &loop, &QEventLoop::quit);
++    QObject::connect(&solver, &StarExtractor::successSEP, &loop, &QEventLoop::quit);
+     QTimer::singleShot(10000, &loop, &QEventLoop::quit);
+     solver.FindStars(params);
+     loop.exec();
+diff --git a/libs/sepframealigner.h b/libs/sepframealigner.h
+index 0b4d74fb..af0380ec 100644
+--- a/libs/sepframealigner.h
++++ b/libs/sepframealigner.h
+@@ -2,9 +2,9 @@
+ #define SEPFRAMEALIGNER_h_
+ 
+ #include "framealigner.h"
+-#include <solver.h>
++#include <starextractor.h>
+ 
+-// Finds correspondences via SEP star extraction (same Solver class
++// Finds correspondences via SEP star extraction (same StarExtractor class
+ // focus/guider/inspector/sequencer already use for centroids) plus
+ // scale/rotation-invariant triangle matching between the brightest
+ // stars of each frame - the classic astroalign-style approach. See
+-- 
+2.53.0
+

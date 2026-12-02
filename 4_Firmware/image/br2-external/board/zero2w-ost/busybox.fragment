@@ -1,0 +1,7 @@
+# Added to Buildroot's busybox configuration for the product image.
+# ntpd: the Pi Zero 2 W has no real-time clock (/etc/init.d/S49ntp); the image keeps NTP as it had
+# it — the liaison never sets the system's clock.
+# No setpriv applet: `setpriv` is util-linux's (BR2_PACKAGE_UTIL_LINUX_SETPRIV), which changes the
+# user and the groups; BusyBox's, first in PATH (/bin), cannot.
+CONFIG_NTPD=y
+# CONFIG_SETPRIV is not set

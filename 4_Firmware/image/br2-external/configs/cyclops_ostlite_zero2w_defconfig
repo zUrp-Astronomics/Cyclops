@@ -1,0 +1,126 @@
+# The OST-lite measurement image for the Raspberry Pi Zero 2 W, 64-bit, on Buildroot 2026.08 (#499):
+# what OST, with the series on the upstream commit and reduced to two modules, costs on the card,
+# beside Cyclops's camera stack (4_Firmware/image/README.md, "The OST-lite measurement image"). It is
+# a measurement, not the product: the mount's driver, the liaison and the brain are not in it.
+#
+# Same base as the measurement image (cyclops_bench_zero2w_defconfig, derived from Buildroot's
+# raspberrypizero2w_64_defconfig): the same toolchain, kernel, firmware, image layout, wifi, ssh by
+# key only, no serial console. Its board files are the measurement image's (board/zero2w/), but for
+# config.txt (board/zero2w-ostlite/config.txt: the camera, no UART), plus board/zero2w-ostlite/.
+#
+# BusyBox remains the init, no read-only root, no /data (decision 3 of the plan: systemd is
+# measured in phase P1, against this image). One database, imx296-16mm (decision 5). OST: the
+# modules navigator and focus only (decision 1), zeroconf off (decision 6; OST_ZEROCONF), the
+# sky in `deep` as OST has it (decision 2; stars.hip.json out, board/zero2w-ostlite/post-build.sh).
+# ci/build-image.sh checks that every option set here is still set in the resolved .config.
+
+# Architecture and toolchain: Buildroot's Bootlin aarch64 glibc toolchain.
+BR2_aarch64=y
+BR2_TOOLCHAIN_EXTERNAL=y
+BR2_TOOLCHAIN_EXTERNAL_BOOTLIN=y
+BR2_TOOLCHAIN_EXTERNAL_BOOTLIN_AARCH64_GLIBC_STABLE=y
+
+# Build: ccache at Buildroot's default place (~/.buildroot-ccache), kept by the `images` runner.
+BR2_CCACHE=y
+BR2_GLOBAL_PATCH_DIR="board/raspberrypi/patches"
+BR2_DOWNLOAD_FORCE_CHECK_HASHES=y
+
+# System.
+BR2_TARGET_GENERIC_HOSTNAME="cyclops-ostlite"
+BR2_TARGET_GENERIC_ISSUE="Cyclops OST-lite measurement image (Buildroot)"
+# The measurements are kept on the card, in /var/lib/cyclops-ostlite, OST's database and media in
+# /var/lib/ost: the root filesystem is read-write.
+BR2_TARGET_GENERIC_REMOUNT_ROOTFS_RW=y
+BR2_ROOTFS_DEVICE_CREATION_DYNAMIC_MDEV=y
+BR2_TARGET_GENERIC_GETTY_PORT="tty1"
+BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_CYCLOPS_PATH)/board/zero2w/overlay $(BR2_EXTERNAL_CYCLOPS_PATH)/board/zero2w-ostlite/overlay"
+BR2_ROOTFS_POST_BUILD_SCRIPT="$(BR2_EXTERNAL_CYCLOPS_PATH)/board/zero2w/post-build.sh $(BR2_EXTERNAL_CYCLOPS_PATH)/board/zero2w-ostlite/post-build.sh"
+BR2_ROOTFS_POST_IMAGE_SCRIPT="board/raspberrypizero2w-64/post-image.sh"
+# Passed to the post-build scripts: the image's name, its record directory (/etc/cyclops-ostlite/).
+BR2_ROOTFS_POST_SCRIPT_ARGS="cyclops-ostlite"
+
+# Kernel: the Raspberry Pi kernel Buildroot 2026.08 pins for this board, common to the images. Its
+# bcm2711 defconfig builds the camera's drivers as modules, loaded by mdev from the device tree
+# overlay.
+BR2_LINUX_KERNEL=y
+BR2_LINUX_KERNEL_CUSTOM_TARBALL=y
+BR2_LINUX_KERNEL_CUSTOM_TARBALL_LOCATION="$(call github,raspberrypi,linux,21b410140c47ffab5668399f6f143c7d7b935c8b)/linux-21b410140c47ffab5668399f6f143c7d7b935c8b.tar.gz"
+BR2_LINUX_KERNEL_DEFCONFIG="bcm2711"
+BR2_LINUX_KERNEL_DTS_SUPPORT=y
+BR2_LINUX_KERNEL_INTREE_DTS_NAME="broadcom/bcm2710-rpi-zero-2-w"
+BR2_LINUX_KERNEL_NEEDS_HOST_OPENSSL=y
+
+# Busybox: pgrep and pkill for OST (board/zero2w-ostlite/busybox.fragment).
+BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_CYCLOPS_PATH)/board/zero2w-ostlite/busybox.fragment"
+BR2_PACKAGE_BUSYBOX_SHOW_OTHERS=y
+
+# Packages: the board, the wifi, avahi (mDNS: cyclops-ostlite.local), ssh — as in the measurement
+# image. No D-Bus (ostserver no longer announces itself, it does not link avahi).
+BR2_PACKAGE_XZ=y
+BR2_PACKAGE_BRCMFMAC_SDIO_FIRMWARE_RPI=y
+BR2_PACKAGE_BRCMFMAC_SDIO_FIRMWARE_RPI_WIFI=y
+BR2_PACKAGE_RPI_FIRMWARE=y
+BR2_PACKAGE_RPI_FIRMWARE_BOOTCODE_BIN=y
+BR2_PACKAGE_RPI_FIRMWARE_VARIANT_PI=y
+# The firmware's overlays go to the boot partition: the camera's (imx296.dtbo, imx477.dtbo).
+BR2_PACKAGE_RPI_FIRMWARE_INSTALL_DTB_OVERLAYS=y
+BR2_PACKAGE_RPI_FIRMWARE_CONFIG_FILE="$(BR2_EXTERNAL_CYCLOPS_PATH)/board/zero2w-ostlite/config.txt"
+BR2_PACKAGE_RPI_FIRMWARE_CMDLINE_FILE="$(BR2_EXTERNAL_CYCLOPS_PATH)/board/zero2w/cmdline.txt"
+BR2_PACKAGE_KMOD=y
+BR2_PACKAGE_KMOD_TOOLS=y
+BR2_PACKAGE_AVAHI=y
+BR2_PACKAGE_AVAHI_DAEMON=y
+BR2_PACKAGE_WPA_SUPPLICANT=y
+BR2_PACKAGE_WPA_SUPPLICANT_CLI=y
+BR2_PACKAGE_WPA_SUPPLICANT_DEBUG_SYSLOG=y
+# ssh: dropbear, as in the measurement image (board/zero2w/dropbear-localoptions.h, post-build.sh).
+BR2_PACKAGE_DROPBEAR=y
+# BR2_PACKAGE_DROPBEAR_CLIENT is not set
+BR2_PACKAGE_DROPBEAR_DISABLE_REVERSEDNS=y
+BR2_PACKAGE_DROPBEAR_LOCALOPTIONS_FILE="$(BR2_EXTERNAL_CYCLOPS_PATH)/board/zero2w/dropbear-localoptions.h"
+
+# Tools at the console and over ssh (#80), as in the measurement image.
+BR2_PACKAGE_IW=y
+BR2_PACKAGE_NANO=y
+BR2_PACKAGE_OPENSSL=y
+BR2_PACKAGE_CA_CERTIFICATES=y
+BR2_PACKAGE_LIBCURL=y
+BR2_PACKAGE_LIBCURL_CURL=y
+BR2_PACKAGE_LIBCURL_OPENSSL=y
+
+# The wifi's regulatory database (#94): as in the product image.
+BR2_PACKAGE_WIRELESS_REGDB=y
+
+# GNU time: ci/image-camera.sh's checks want it (the camera's stack is the same everywhere).
+BR2_PACKAGE_TIME=y
+
+# The camera: Raspberry Pi's libcamera, its rpi/vc4 pipeline, its tuning files, cam
+# (package/rpi-libcamera/). Buildroot's own libcamera stays off.
+# BR2_PACKAGE_LIBCAMERA is not set
+BR2_PACKAGE_RPI_LIBCAMERA=y
+
+# OST: Qt6 (the modules ostserver needs are selected by the ostserver package), INDI, the
+# libraries Buildroot lacks (package/: libnova, cfitsio, wcslib, indi), OpenCV's core and imgproc
+# (the module focus only: the Laplacian of a frame), and OST with the modules navigator and focus.
+BR2_PACKAGE_QT6=y
+BR2_PACKAGE_OPENCV4=y
+BR2_PACKAGE_OPENCV4_LIB_IMGPROC=y
+BR2_PACKAGE_OSTSERVER=y
+BR2_PACKAGE_OSTSERVER_MODULES="navigator focus"
+
+# Filesystem and SD card image (genimage, through Buildroot's post-image.sh).
+BR2_TARGET_ROOTFS_EXT2=y
+BR2_TARGET_ROOTFS_EXT2_4=y
+# 1 GB, as in the other images: decision 6 of the plan, the budget is the partition's use
+# (BUILD-INFO.txt), not its size. ci/image-ostlite.sh fails below 256 MB free (ROOTFS_MIN_FREE_MB).
+BR2_TARGET_ROOTFS_EXT2_SIZE="1G"
+# BR2_TARGET_ROOTFS_TAR is not set
+BR2_PACKAGE_HOST_DOSFSTOOLS=y
+BR2_PACKAGE_HOST_GENIMAGE=y
+BR2_PACKAGE_HOST_KMOD_XZ=y
+BR2_PACKAGE_HOST_MTOOLS=y
+
+# Ours: cyclops-capture and cyclops-solve, built against that libcamera by the workspace's pinned
+# rustc (package/cyclops-camera/); the measurement program, its frames (package/cyclops-ostlite-bench/).
+BR2_PACKAGE_CYCLOPS_CAMERA=y
+BR2_PACKAGE_CYCLOPS_OSTLITE_BENCH=y

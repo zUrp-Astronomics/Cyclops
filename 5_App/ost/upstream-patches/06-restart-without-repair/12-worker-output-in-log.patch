@@ -1,0 +1,182 @@
+From cdf620c85c124682e7cb2eefc2fbec76e98e5902 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Mon, 16 Nov 2026 23:44:33 +0100
+Subject: [PATCH] controller, worker: read a worker's standard error into
+ ostserver's log
+
+Problem: what a module's worker writes to its standard error - Qt's
+messages, a library's, the host's own, a module's qWarning() - reaches no
+log. L7's comment says it "shows up interleaved in ostserver's own
+log/journal": it does not. QProcess's default mode keeps a child's channels
+in buffers that nobody reads. A worker that cannot load its module's library
+says why there ("failed to load library"), and that reason is lost: the log
+says only that the module crashed.
+
+Root cause: the proxy starts the worker in QProcess's SeparateChannels mode
+and never reads it.
+
+Fix: the worker's standard error read by the proxy, line by line, into
+ostserver's log under the module's name, from the worker's start (before its
+registration too) to its end, what remains read before the end is handled.
+ost-worker writes Qt's messages as "<type> <message>" (qSetMessagePattern()),
+and the type gives the level (critical as an error, fatal as critical); any
+other line is a warning. The lines go to ostserver's log only, not to the
+pages: they are not the module's logs. The worker's standard output is
+forwarded to ostserver's own, as the comment meant.
+
+Verification: OST's bench, part workerlog (workerlog.output): a module whose
+library does not exist leaves in ostserver's log, under its name, the line
+its worker wrote ("failed to load library"), at the error level, before the
+line of its fall. Without this patch: no such line.
+
+Rebased on 2579a243 without change.
+
+Lot: L6
+Depends on: L17.8 17-workers-on-demand/08-rest-answer-read-at-the-end.patch (the proxy's end of process, as the rest leaves it)
+Depends on: L16.1 16-thin-worker-host/01-worker-host.patch (ost-worker's main())
+---
+ src/controller.cpp         |  2 ++
+ src/moduleprocessproxy.cpp | 50 +++++++++++++++++++++++++++++++++-----
+ src/moduleprocessproxy.h   |  8 ++++++
+ src/ostworker.cpp          |  5 ++++
+ 4 files changed, 59 insertions(+), 6 deletions(-)
+
+diff --git a/src/controller.cpp b/src/controller.cpp
+index 27328194..f38e0f31 100644
+--- a/src/controller.cpp
++++ b/src/controller.cpp
+@@ -399,6 +399,8 @@ bool Controller::loadModule(QString lib, QString label, QString profile, bool on
+         // no lambda needed, straight signal->slot like the original.
+         connect(proxy, &ModuleProcessProxy::logMessage, mLogger, &OST::Logger::onLog);
+         connect(proxy, &ModuleProcessProxy::logMessage, wshandler, &WShandler::onLog);
++        // Its worker's standard error, to the log alone: not the module's words.
++        connect(proxy, &ModuleProcessProxy::workerOutput, mLogger, &OST::Logger::onLog);
+ 
+         // Issue #235 - same signal an in-process module's own
+         // onOtherModuleEvent slot connects to (further down this same
+diff --git a/src/moduleprocessproxy.cpp b/src/moduleprocessproxy.cpp
+index 67caed8c..85831b97 100644
+--- a/src/moduleprocessproxy.cpp
++++ b/src/moduleprocessproxy.cpp
+@@ -78,12 +78,12 @@ ModuleProcessProxy::ModuleProcessProxy(const QString &executablePath, const QStr
+         if (isRunning()) _process->kill();
+         else emit crashed(_name, -1);
+     });
+-    // Isolated module's own stdout/stderr: left attached to this
+-    // process's own (same as every other QProcess already spawned by
+-    // Controller, e.g. the embedded indiserver) - shows up interleaved
+-    // in ostserver's own log/journal, prefixed by nothing special yet.
+-    // Good enough for this first pass; a future pass could capture and
+-    // tag it per module if that turns out to matter in practice.
++    // The worker's standard error read, line by line, into ostserver's log
++    // under the module's name (readWorkerOutput()): what Qt, a library or the
++    // host write there, before the module's registration too - a library that
++    // does not load says why. Its standard output goes to ostserver's own.
++    _process->setProcessChannelMode(QProcess::ForwardedOutputChannel);
++    connect(_process, &QProcess::readyReadStandardError, this, &ModuleProcessProxy::readWorkerOutput);
+     startWorker(false);
+ }
+ 
+@@ -255,6 +255,42 @@ void ModuleProcessProxy::flushPendingOrders()
+     for (const PendingOrder &order : orders) sendExternalEvent(order.event);
+ }
+ 
++// What the worker wrote to its standard error, each whole line in ostserver's
++// log, the module's name as its context; at the worker's end, what remains
++// (onProcessFinished()). ost-worker writes Qt's messages as "<type> <message>"
++// (qSetMessagePattern()), whose type gives the level; a line without it, a
++// library's or the host's own, is a warning.
++void ModuleProcessProxy::readWorkerOutput()
++{
++    if (!_process) return;
++    _outputBuffer += _process->readAllStandardError();
++    const bool ended = _process->state() == QProcess::NotRunning;
++    while (!_outputBuffer.isEmpty())
++    {
++        int end = _outputBuffer.indexOf('\n');
++        if (end < 0 && !ended) return;
++        if (end < 0) end = _outputBuffer.size();
++        QString line = QString::fromLocal8Bit(_outputBuffer.left(end));
++        _outputBuffer.remove(0, end + 1);
++        while (line.endsWith('\r')) line.chop(1);
++        if (line.trimmed().isEmpty()) continue;
++        static const QList<QPair<QString, OST::LogLevel>> types =
++        {
++            {"debug ", OST::LogLevel::Debug}, {"info ", OST::LogLevel::Info}, {"warning ", OST::LogLevel::Warning},
++            {"critical ", OST::LogLevel::Error}, {"fatal ", OST::LogLevel::Critical}
++        };
++        OST::LogLevel level = OST::LogLevel::Warning;
++        for (const auto &type : types)
++        {
++            if (!line.startsWith(type.first)) continue;
++            level = type.second;
++            line.remove(0, type.first.size());
++            break;
++        }
++        emit workerOutput(level, "Worker's output: %1", {line}, _name);
++    }
++}
++
+ bool ModuleProcessProxy::isRunning() const
+ {
+     return _process && _process->state() != QProcess::NotRunning;
+@@ -610,6 +646,8 @@ void ModuleProcessProxy::onProcessFinished(int exitCode, QProcess::ExitStatus ex
+     // already removed this proxy from its own bookkeeping by now. Self-
+     // delete here rather than make every caller of requestTerminate()
+     // juggle the lifetime of a QProcess that might still be finishing up.
++    // What it wrote last, its reason to end among it, before what its end does.
++    readWorkerOutput();
+     removeRestoreFile();
+     if (_terminateRequested)
+     {
+diff --git a/src/moduleprocessproxy.h b/src/moduleprocessproxy.h
+index 3496f443..bc5fae34 100644
+--- a/src/moduleprocessproxy.h
++++ b/src/moduleprocessproxy.h
+@@ -163,12 +163,18 @@ class ModuleProcessProxy : public QObject
+         // (controller.cpp's loadModule()).
+         void logMessage(OST::LogLevel level, const QString &message,
+                         const QVariantList &args, const QString &context);
++        // A line of what its worker writes to its standard error (Qt's
++        // messages, a library's, the host's), for ostserver's log only: not a
++        // log of the module's, the pages do not receive it.
++        void workerOutput(OST::LogLevel level, const QString &message,
++                          const QVariantList &args, const QString &context);
+ 
+     private slots:
+         void onNewConnection();
+         void onSocketReadyRead();
+         void onProcessFinished(int exitCode, QProcess::ExitStatus exitStatus);
+         void onProcessError(QProcess::ProcessError error);
++        void readWorkerOutput();
+ 
+     private:
+         void handleMessage(const QJsonObject &message);
+@@ -195,6 +201,8 @@ class ModuleProcessProxy : public QObject
+         bool _reportsItsState = false;
+         QLocalSocket *_socket = nullptr;
+         QByteArray _recvBuffer;
++        // What its worker wrote to its standard error, not yet a whole line.
++        QByteArray _outputBuffer;
+         QString _className;
+         QStringList _families;
+         bool _registered = false;
+diff --git a/src/ostworker.cpp b/src/ostworker.cpp
+index 74b1de9d..d66850e4 100644
+--- a/src/ostworker.cpp
++++ b/src/ostworker.cpp
+@@ -131,6 +131,11 @@ static bool needsNoGuiApplication(const QString &lib)
+ 
+ int main(int argc, char *argv[])
+ {
++    // Qt's messages as "<type> <message>": ostserver reads this process's
++    // standard error into its log, at the level the type says
++    // (ModuleProcessProxy::readWorkerOutput()).
++    qSetMessagePattern(QStringLiteral("%{type} %{message}"));
++
+     // Parsed before the application exists, as ost.cpp does and for the
+     // same reason: an argument refused returns from main() without one ever
+     // having been constructed.
+-- 
+2.53.0
+

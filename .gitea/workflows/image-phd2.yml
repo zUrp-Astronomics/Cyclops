@@ -1,0 +1,64 @@
+# SOURCE: cyclops — .gitea/workflows/image-phd2.yml
+# AUTHOR: engineer
+# DATE: 2026-10-18 (#195)
+# STATUS: active
+#
+# THE PHD2 MEASUREMENT IMAGE — packaging, not CI. It builds the PHD2 measurement image for the
+# Raspberry Pi Zero 2 W (4_Firmware/image/, script `4_Firmware/ci/build-image.sh phd2`, #195): PHD2
+# v2.6.14 without a screen, on Xvfb, with the profile the build writes (camera Simulator, mount
+# On-camera), and cyclops-phd2-bench, which plays the scenarios through PHD2's JSON-RPC API —
+# a loop of exposures; a calibration and 20 minutes of guiding; the same with cyclops-solve beside
+# it — samples every process and the board every second, and serves the results over http. It
+# publishes the image as an artifact, `cyclops-phd2-zero2w`, compressed, with its BUILD-INFO.txt
+# (Buildroot, the commit, rustc, PHD2 and its tag's commit, the versions and sums of its
+# dependencies, PHD2 and its scenarios run under qemu, ssh, the root filesystem's use, the sizes).
+#
+# ⚠ THE NAME IS A GUARD. It is not `CI`: the jobs of the `CI` workflow (`CI / *`) are statuses
+# required on `main`, and a build of one to three hours must neither block nor gate a PR. For the
+# same reason it is started by hand only (`workflow_dispatch`), never on a push or a PR.
+#
+# It runs on the `images` runner, dedicated to long builds (`BR2_DL_DIR` and the ccache kept
+# between jobs), so that the single runner of the code CI stays free. `ubuntu:24.04` has no node,
+# which `actions/checkout` and `actions/upload-artifact` need: the first step installs it, as
+# image.yml does.
+#
+# The wifi credentials come from the repository's secrets WIFI_SSID and WIFI_PSK, written into the
+# image (on purpose: it joins the network by itself), never into the repository or the log.
+# SSH_AUTHORIZED_KEYS, a secret too, is optional: the public keys allowed to log in as root over
+# ssh (to start a run again, to read PHD2's own logs).
+#
+# 180 minutes, the runner's bound: X, GTK 3, Mesa, OpenCV, wxWidgets, INDI and PHD2 are built from
+# nothing the first time, and PHD2 then runs under qemu, twice, for the checks. Timed (#195, trial
+# run 2114, on the runner's downloads and ccache): Buildroot's make 3044 s, the whole script 3559 s,
+# about an hour. A run that comes near the limit says to look at image/README.md.
+
+name: image-phd2
+
+on:
+  workflow_dispatch:
+
+jobs:
+  zero2w-phd2:
+    runs-on: images
+    container: ubuntu:24.04
+    timeout-minutes: 180
+    steps:
+      - name: node and git for actions/checkout
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            nodejs git ca-certificates >/dev/null
+      - uses: actions/checkout@v4
+      - name: Buildroot PHD2 measurement image, checked, PHD2 run under qemu on its profile
+        env:
+          WIFI_SSID: ${{ secrets.WIFI_SSID }}
+          WIFI_PSK: ${{ secrets.WIFI_PSK }}
+          SSH_AUTHORIZED_KEYS: ${{ secrets.SSH_AUTHORIZED_KEYS }}
+        run: bash 4_Firmware/ci/build-image.sh phd2
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cyclops-phd2-zero2w
+          path: 4_Firmware/target/image-phd2/artifact/
+          if-no-files-found: error
+          # The image is already xz-compressed.
+          compression-level: 0

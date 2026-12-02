@@ -1,0 +1,242 @@
+From 7c19d761967c8e1eb04bc6797115598cfd575138 Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Thu, 5 Nov 2026 09:56:23 +0100
+Subject: [PATCH] controller: restart a module whose worker fell, with a
+ backoff and a cap
+
+Problem: a module whose worker falls stays absent until someone loads it
+again by hand. On a night without anyone watching, that is the night lost.
+A worker that falls at each start must not loop either: issue #234 prefers
+"just disabling that one module".
+
+Root cause: ModuleProcessProxy::crashed() was left as the point a restart
+policy would hang on, and nothing hangs on it.
+
+Fix: on crashed(), the controller starts the module again by its usual
+path (loadModule()), on the proxy's library, label and current profile:
+what the module runs on, not what the configuration says. The first
+restart after 1 s, each next one twice later (1, 2, 4, 8, 16 s). After 5 in
+a row its next fall sets the module aside, a critical line says so, and
+no process starts for it until it is loaded again by hand. A fall counts in
+a row unless its worker had been registered for 60 s. Any end nobody asked
+for is a fall, before or after the registration, exit code 0 included. An
+end asked for is not (requestTerminate(): MK); nothing else ends a worker,
+a configuration loaded again adds what is missing, and a dead ostserver
+restarts nothing. ML, a configuration's load and MK forget what a fall had
+started, the restart to come and the count. A host gone when the restart
+is due (loadModule() false, logged) is not tried again.
+
+The protocol between the controller and the worker does not change.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository): the drop of
+the inspector's worker, it comes back alone as a process, one connection to
+indiserver of its own, a shot works (drops.worker fails without this patch);
+the part restart, on a worker's host of the bench's that counts the processes
+started: the profile loaded kept, the count forgotten after 60 s, the cap
+after and before the registration, ML after it, MK, a configuration loaded
+again, ostserver stopped and started again, the host gone. Proved on the base,
+L5.1, L6.6 and their dependencies, and stacked with the series.
+
+Rebased on 2579a243 without change.
+
+Lot: L6
+Depends on: L7.8 07-out-of-process-modules/08-relay-globaldatastore-grid-reads.patch (the proxy and crashed() as L7 leaves them)
+Depends on: L5.1 05-core-module-boundary/01-save-isolated-modules-with-profile.patch (the proxy's current profile)
+Depends on: L6.6 06-restart-without-repair/06-worker-without-inherited-descriptors.patch (a worker started while ostserver holds its connection to indiserver)
+---
+ src/controller.cpp         | 58 ++++++++++++++++++++++++++++++++++++++
+ src/controller.h           | 11 ++++++++
+ src/moduleprocessproxy.cpp |  6 ++--
+ src/moduleprocessproxy.h   | 14 +++++----
+ 4 files changed, 80 insertions(+), 9 deletions(-)
+
+diff --git a/src/controller.cpp b/src/controller.cpp
+index 4427dcec..fdd80690 100644
+--- a/src/controller.cpp
++++ b/src/controller.cpp
+@@ -456,6 +456,7 @@ bool Controller::loadModule(QString lib, QString label, QString profile)
+                 }
+             }
+             broadcastIsolatedModuleRemoved(crashedName);
++            if (p) restartFallenModule(crashedName, p->lib(), p->label(), p->profile(), p->registeredForMs());
+             if (p) p->deleteLater();
+         });
+ 
+@@ -579,6 +580,60 @@ void Controller::rememberLastConfiguration(const QString &pConf)
+     f.write(pConf.toUtf8());
+     f.close();
+ }
++// A module whose worker fell comes back alone, on its current profile. The
++// first restart after 1 s, each next one twice later; after 5 in a row, its
++// next fall sets the module aside: it stays absent until it is loaded again
++// (ML, or a configuration). A fall counts in a row unless its worker had been
++// registered for 60 s: longer than the longest wait and than a worker's whole
++// start on the smallest host, so a module that falls at each start never gets
++// there.
++static const int MODULE_RESTART_CAP = 5;
++static const int MODULE_RESTART_FIRST_DELAY_MS = 1000;
++static const qint64 MODULE_RESTART_RESET_MS = 60000;
++
++void Controller::restartFallenModule(const QString &name, const QString &lib, const QString &label,
++                                     const QString &profile, qint64 registeredForMs)
++{
++    ModuleRestart &restart = mModuleRestarts[name];
++    if (registeredForMs >= MODULE_RESTART_RESET_MS) restart.falls = 0;
++    if (restart.falls >= MODULE_RESTART_CAP)
++    {
++        logCritical("Module %1 fell %2 times in a row - set aside: nothing restarts it until it is loaded again",
++        {name, QString::number(restart.falls + 1)});
++        mModuleRestarts.remove(name);
++        return;
++    }
++    const int delayMs = MODULE_RESTART_FIRST_DELAY_MS << restart.falls;
++    restart.falls++;
++    logInfo("Module %1 restarts in %2 s on its profile %3 (restart %4 of %5 in a row)",
++    {name, QString::number(delayMs / 1000), profile, QString::number(restart.falls), QString::number(MODULE_RESTART_CAP)});
++    restart.timer = new QTimer(this);
++    restart.timer->setSingleShot(true);
++    connect(restart.timer, &QTimer::timeout, this, [this, name, lib, label, profile]()
++    {
++        ModuleRestart &due = mModuleRestarts[name];
++        due.timer->deleteLater();
++        due.timer = nullptr;
++        // Not started (its worker's host gone, which loadModule() logs): nothing
++        // fell, nothing is tried again.
++        if (!loadModule(lib, label, profile)) mModuleRestarts.remove(name);
++    });
++    restart.timer->start(delayMs);
++}
++
++// A load or an unload by hand ends what a fall had started: the restart to come,
++// and the count.
++void Controller::forgetModuleRestart(const QString &name)
++{
++    auto restart = mModuleRestarts.find(name);
++    if (restart == mModuleRestarts.end()) return;
++    if (restart->timer)
++    {
++        delete restart->timer;
++        logInfo("Module %1: its restart is cancelled", {name});
++    }
++    mModuleRestarts.erase(restart);
++}
+ void Controller::loadConf(const QString &pConf)
+ {
+     QVariantMap result;
+@@ -621,6 +676,7 @@ void Controller::loadConf(const QString &pConf)
+         QVariantMap line = iter.value().toMap();
+         QString namewithoutblanks = iter.key();
+         namewithoutblanks.replace(" ", "");
++        forgetModuleRestart(namewithoutblanks);
+         loadModule(line["moduletype"].toString(), iter.key(), line["profilename"].toString());
+     }
+     logInfo("Load configuration %1 sucessfull", {pConf});
+@@ -950,6 +1006,7 @@ void Controller::onExternalEvent(OST::ExtEvent event)
+         }
+         case OST::ExtEvType::ML:
+         {
++            forgetModuleRestart(QString(event.data["label"].toString()).remove(' '));
+             loadModule(event.data["lib"].toString(), event.data["label"].toString(), event.data["profile"].toString());
+             return;
+         }
+@@ -961,6 +1018,7 @@ void Controller::onExternalEvent(OST::ExtEvent event)
+                 logError("GlobalDatastore cannot be killed", {});
+                 return;
+             }
++            forgetModuleRestart(n);
+             if (mIsolatedModules.contains(n))
+             {
+                 // Issue #234 step 1 - same LOV cleanup as the in-process
+diff --git a/src/controller.h b/src/controller.h
+index 7c0b6ccc..81c946b5 100644
+--- a/src/controller.h
++++ b/src/controller.h
+@@ -162,6 +162,17 @@ class Controller : public QObject
+         QMap<QString, ModuleProcessProxy*> mIsolatedModules;
+         bool isModuleTypeIsolated(const QString &lowerlib) const;
+         void broadcastIsolatedModuleRemoved(const QString &name);
++        // The restart of a module whose worker fell: how many times it fell in
++        // a row, and the timer of its restart to come, if any.
++        struct ModuleRestart
++        {
++            int falls = 0;
++            QTimer *timer = nullptr;
++        };
++        QMap<QString, ModuleRestart> mModuleRestarts;
++        void restartFallenModule(const QString &name, const QString &lib, const QString &label,
++                                 const QString &profile, qint64 registeredForMs);
++        void forgetModuleRestart(const QString &name);
+ 
+         bool loadModule(QString lib, QString label, QString profile);
+         void loadConf(const QString &pConf);
+diff --git a/src/moduleprocessproxy.cpp b/src/moduleprocessproxy.cpp
+index 1c5693be..af255fbf 100644
+--- a/src/moduleprocessproxy.cpp
++++ b/src/moduleprocessproxy.cpp
+@@ -124,6 +124,7 @@ void ModuleProcessProxy::handleIncomingLine(const QByteArray &line)
+ 
+     if (obj["evt"].toString() == "register")
+     {
++        _sinceRegistration.start();
+         _className = obj["className"].toString();
+         _families.clear();
+         for (const QJsonValue &v : obj["families"].toArray()) _families << v.toString();
+@@ -299,7 +300,6 @@ void ModuleProcessProxy::onProcessFinished(int exitCode, QProcess::ExitStatus ex
+     // way from Controller's side.
+     Q_UNUSED(exitStatus);
+     emit crashed(_name, exitCode);
+-    // No restart attempted here - see this class's header comment and
+-    // the design note's own "auto-restart ... pas activé dans cette
+-    // étape" for why this stays a one-shot notification for now.
++    // A one-shot notification: the restart, if any, is a new proxy of the
++    // controller's (Controller::restartFallenModule()).
+ }
+diff --git a/src/moduleprocessproxy.h b/src/moduleprocessproxy.h
+index 00f38c4c..86e99357 100644
+--- a/src/moduleprocessproxy.h
++++ b/src/moduleprocessproxy.h
+@@ -2,6 +2,7 @@
+ #define MODULEPROCESSPROXY_h_
+ #include <QObject>
+ #include <QProcess>
++#include <QElapsedTimer>
+ #include <fcntl.h>  // the worker's descriptors, ModuleProcessProxy's constructor
+ #include <unistd.h>
+ #include <QLocalServer>
+@@ -77,6 +78,8 @@ class ModuleProcessProxy : public QObject
+         QString lib() const { return _lib; }
+         QString label() const { return _label; }
+         QString profile() const { return _profile; }
++        // How long ago its worker registered, in ms; -1 when it never did.
++        qint64 registeredForMs() const { return _registered ? _sinceRegistration.elapsed() : -1; }
+         // Asks the worker to exit cleanly (graceful "cmd":"terminate"
+         // message, same socket); falls back to QProcess::terminate()/
+         // kill() after a short grace period if it doesn't.
+@@ -100,12 +103,10 @@ class ModuleProcessProxy : public QObject
+         // same loadedModules-*/loadedFamilies-* LOV bookkeeping
+         // loadModule() does in-process, right after this fires.
+         void registered();
+-        // QProcess::finished() with a crash/non-zero exit AFTER
+-        // registration completed (a clean requestTerminate()-initiated
+-        // exit does not emit this). The sole entry point for a future
+-        // restart policy - see this class's own .cpp for why it's kept
+-        // this narrow on purpose (design note: "auto-restart ... pas
+-        // activé dans cette étape, mais prévu dans la structure").
++        // QProcess::finished() of any end nobody asked for, before or
++        // after its registration, exit code 0 included (the end
++        // requestTerminate() asks for does not emit this). The controller's
++        // restart policy hangs on it (Controller::restartFallenModule()).
+         void crashed(QString moduleName, int exitCode);
+         // Issue #234/#235 - the worker's own module called one of
+         // Basemodule's otherModule*() helpers (otherModuleSetValue() and
+@@ -144,6 +145,7 @@ class ModuleProcessProxy : public QObject
+         QStringList _families;
+         bool _registered = false;
+         bool _terminateRequested = false;
++        QElapsedTimer _sinceRegistration;
+ 
+         // Issue #234 - set only for the duration of a
+         // requestFreshDump() call, same pattern as the GlobalDatastore
+-- 
+2.53.0
+

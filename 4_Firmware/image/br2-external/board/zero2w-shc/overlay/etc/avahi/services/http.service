@@ -1,0 +1,21 @@
+<?xml version="1.0" standalone='no'?>
+<!DOCTYPE service-group SYSTEM "avahi-service.dtd">
+<!--
+  SOURCE: cyclops — 4_Firmware/image/br2-external/board/zero2w-shc/overlay/etc/avahi/services/http.service
+  AUTHOR: engineer
+  DATE: 2026-10-17 (#151)
+  STATUS: active — an anchor of camview-bench, a bench tool, throwaway (4_Firmware/camview-bench/src/main.rs)
+
+  Announces the live camera view of the hand controller's image over mDNS/DNS-SD (_http._tcp,
+  port 808: camview-bench, /etc/init.d/S60camview-bench), beside the host name cyclops-shc.local
+  that avahi-daemon publishes by itself. Replaces, in this image only, the measurement image's file
+  of the same path (board/zero2w/, port 80, where nothing listens here): this overlay comes after
+  it. When camview-bench leaves, this file leaves with it.
+-->
+<service-group>
+  <name replace-wildcards="yes">Cyclops camera view (bench) on %h</name>
+  <service>
+    <type>_http._tcp</type>
+    <port>808</port>
+  </service>
+</service-group>

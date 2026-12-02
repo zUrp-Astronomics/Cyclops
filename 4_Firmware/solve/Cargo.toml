@@ -1,0 +1,51 @@
+# SOURCE: cyclops — 4_Firmware/solve/Cargo.toml
+# AUTHOR: engineer
+# DATE: 2026-10-11 (revised 2026-10-19, #228: tetra3's `parallel`, rayon; #268: no
+# JPEG decoder, `image` gone)
+# STATUS: active
+
+[package]
+name = "cyclops-solve"
+version = "0.1.0"
+description = "Plate-solves one image at a time with tetra3: a valid solution or a typed failure, with its timings"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+# tetra3 (tetra3rs): the plate solver of Cyclops, and its star extraction (feature `image`, which
+# holds `centroid_extraction`). The same exact version as cyclops-stardb: the databases are made by
+# its generator, and there is one tetra3 in Cargo.lock. Licence: MIT AND Apache-2.0; the `image`
+# feature pulls the `image` crate (MIT OR Apache-2.0) without its codecs.
+#
+# Its feature `parallel` spreads the extraction over threads (its background grid, detection mask,
+# run sweep and per-region measures), and the check of a database at its loading (the
+# `max_star_index` of `SolverDatabase::validate`); the search is not parallel. Results do not
+# depend on the thread count (tetra3's `centroid_extraction::par`, numeris's `par`; asserted by
+# `tests/threads.rs`). How many threads is `Params::threads`, 1 by default, in a pool of the
+# solver's own (`src/solver.rs`). It pulls rayon (below) and numeris's `rayon` feature.
+# Features unify: every build that has cyclops-solve compiles cyclops-stardb's tetra3 with it too
+# (the workspace, the corpus, the bench data). That does not change a database's bytes: the only
+# parallel step of a generation is its self-check after the bytes are written (`generate.rs`,
+# `record.check`, `validate`, `max_star_index`, a maximum of integers), and the numeris paths
+# that compute differently under rayon (`imageproc`, `fft`) are not called by a generation.
+tetra3 = { version = "=0.14.0", default-features = false, features = ["image", "parallel"] }
+# rayon: the thread pool of the solver (`ThreadPoolBuilder`, `ThreadPool::install`), the one
+# tetra3 and numeris already use under `parallel`, so that every call of theirs runs in a pool of
+# `Params::threads` threads and none in rayon's global pool. Licence: MIT OR Apache-2.0.
+rayon = "=1.11.0"
+# cyclops-capture: the reader of the `.cyraw` frame files the camera writes (`frame_file`), and
+# the header types to write synthetic ones. Its library has no dependency without its `camera`
+# feature, which is not asked for here.
+cyclops-capture = { path = "../capture" }
+# cyclops-stardb: the record of a database and its check (`record::Record::check`), so that a
+# database is used only if it is the file its record describes.
+cyclops-stardb = { path = "../stardb" }
+
+[[bin]]
+name = "cyclops-solve"
+path = "src/main.rs"
+
+[lints]
+workspace = true

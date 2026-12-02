@@ -1,0 +1,15 @@
+messages/src/framing.rs:91:5: replace read_message -> io::Result<Option<Message>> with Ok(None)
+messages/src/framing.rs:93:49: replace == with != in read_message
+messages/src/heartbeat.rs:50:18: replace += with *= in HeartbeatSender::beat
+messages/src/outbox.rs:104:39: replace > with == in Outbox::push_state
+messages/src/outbox.rs:110:36: replace == with != in Outbox::push_state
+messages/src/outbox.rs:112:37: replace - with / in Outbox::push_state
+messages/src/outbox.rs:112:37: replace - with + in Outbox::push_state
+messages/src/outbox.rs:114:27: replace += with *= in Outbox::push_state
+messages/src/outbox.rs:135:36: replace > with == in Outbox::push
+messages/src/outbox.rs:135:23: replace + with * in Outbox::push
+messages/src/outbox.rs:159:27: replace match guard e.kind() == io::ErrorKind::Interrupted with false in Outbox::flush
+messages/src/outbox.rs:168:9: replace Outbox::bytes -> usize with 0
+messages/src/outbox.rs:168:9: replace Outbox::bytes -> usize with 1
+messages/src/outbox.rs:173:9: replace Outbox::dropped -> u64 with 1
+messages/src/outbox.rs:178:9: replace Outbox::replaced -> u64 with 0

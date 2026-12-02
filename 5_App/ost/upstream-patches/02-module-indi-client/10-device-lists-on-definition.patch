@@ -1,0 +1,81 @@
+From 6c8c993214bc1fab6f12537ff213688d6b805a2f Mon Sep 17 00:00:00 2001
+From: captain <captain@lcars.local>
+Date: Thu, 12 Nov 2026 21:47:03 +0100
+Subject: [PATCH] indimodule: list a device discovered already connected
+
+Problem: a module's lists of devices (DRIVER_INTERFACE-CCD_INTERFACE and
+the others, refreshDeviceslovs()) can leave out a device that is
+connected, for good. On OST's bench, the GlobalDatastore's
+DRIVER_INTERFACE-CCD_INTERFACE and -FILTER_INTERFACE stay empty through
+the whole session while the CCD Simulator is connected; the pickers that
+read those lists (devices.camera's globallov) offer no camera.
+
+Root cause: the lists hold the devices that are connected, read from
+each device's CONNECTION and DRIVER_INFO. libindi 2.x calls newDevice()
+before any property of the device is defined (seen on the bench: the
+device has no property, isConnected() false, its interface 0), so the
+refresh there leaves it out; updateProperty() refreshes on a CONNECTION
+that changes, not on one defined. A device that another client connected
+before this one discovered it - the controller's own bus client
+(13d54d53) connects each device 300 ms after its driver registers,
+before the GlobalDatastore joins indiserver, 2.5 s after the start - is
+then listed only if some later refresh comes: another device's
+newDevice(), or OnAfterIndiConnectIndiTimer() 500 ms after the
+connection. When its properties come later than that, as when the
+driver is busy loading its saved configuration (the controller's
+CONFIG_LOAD), nothing lists it.
+
+Fix: newDevice() watches the device's CONNECTION (its definition) and
+DRIVER_INFO (its definition and its changes: a driver may announce its
+interfaces again once connected), and each refreshes the lists, on
+libindi's thread as newDevice() itself.
+
+Verification: OST's bench (5_App/ost of the Cyclops repository), its
+part envelope.client_flow, the simulators' configurations saved before
+(as earlier parts of the bench leave them): without this patch, 11 sets
+of 12 end with the CCD Simulator connected and both lists empty (the
+CCD's definitions reach the GlobalDatastore 0.9 s after its 500 ms
+refresh); with it, 12 of 12 hold the CCD Simulator (trial run 4972 of
+the Cyclops repository, jobs without and with). Proved on the base and
+at every position of the series.
+
+Rebased on 2579a243: the same lines, their context moved (libs/indimodule.cpp, newProperty() and updateProperty() as 2e1736d0 and 9e4d36c3 left them).
+
+Lot: L2
+Depends on: none
+---
+ libs/indimodule.cpp | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+diff --git a/libs/indimodule.cpp b/libs/indimodule.cpp
+index 4cf226b2..1203fb0f 100644
+--- a/libs/indimodule.cpp
++++ b/libs/indimodule.cpp
+@@ -581,6 +581,24 @@ void IndiModule::newDevice(INDI::BaseDevice dp)
+     // every connect). newProperty() below does the actual connect
+     // attempt, once CONNECTION itself is the property that just arrived.
+     refreshDeviceslovs();
++    // The lists of devices (DRIVER_INTERFACE-*) hold the connected devices of
++    // each interface: they read the device's CONNECTION and DRIVER_INFO, which
++    // libindi defines only after this call - the device has no property yet.
++    // A device already connected when this client discovers it (another
++    // client connected it first, as the controller's own bus client does
++    // 300 ms after its driver registers) was then listed only if some later
++    // refresh happened to come, and updateProperty() refreshes on a
++    // CONNECTION that changes, not on one defined. Both definitions refresh
++    // the lists, and DRIVER_INFO's changes too: a driver may announce its
++    // interfaces again once connected. Called on libindi's thread, as this is.
++    dp.watchProperty("CONNECTION", [this](INDI::Property)
++    {
++        refreshDeviceslovs();
++    }, INDI::BaseDevice::WATCH_NEW);
++    dp.watchProperty("DRIVER_INFO", [this](INDI::Property)
++    {
++        refreshDeviceslovs();
++    }, INDI::BaseDevice::WATCH_NEW_OR_UPDATE);
+     onNewDevice(dp);
+ }
+ void IndiModule::removeDevice(INDI::BaseDevice dp)
+-- 
+2.53.0
+
